@@ -27,6 +27,12 @@ extension EditorModel {
             let q = currentQuestion
             indices = manifest.pages.indices.filter { manifest.effectiveQuestion(ofPageAt: $0) == q }
         }
+        // A notebook's last page(s) that were never written on (the page that grew automatically)
+        // aren't exported or printed.
+        if options.scope == .all {
+            let withInk = canvasController.pagesWithInk()
+            indices = AutoPagePolicy.droppingTrailingBlankPages(indices, kind: manifest.kind) { withInk.contains($0) }
+        }
         if options.handIn {
             let order = manifest.handInPageOrder()
             let wanted = Set(indices)

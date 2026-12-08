@@ -74,7 +74,9 @@ struct PageTemplate: Codable, Hashable, Sendable {
     var spacingMM: Double
     var paper: PaperColour
 
-    static let `default` = PageTemplate(kind: .dotGrid, spacingMM: 5, paper: .white)
+    /// Plain white paper. Notebooks made before this change keep the template stored in their
+    /// manifest (usually the old dot grid); only new notebooks and new pages start blank.
+    static let `default` = PageTemplate(kind: .blank, spacingMM: 5, paper: .white)
     static let answerSheet = PageTemplate(kind: .answerSheet, spacingMM: 5, paper: .white)
 }
 

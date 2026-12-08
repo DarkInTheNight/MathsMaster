@@ -192,6 +192,16 @@ private struct EditorScreen: View {
             Button("Insert page after this one", systemImage: "doc.badge.plus") {
                 model.insertPage(at: model.currentPageIndex + 1)
             }
+            Menu("Add pages at the end", systemImage: "plus.rectangle.on.rectangle") {
+                ForEach([1, 5, 10, 20], id: \.self) { count in
+                    Button(count == 1 ? "1 page" : "\(count) pages") { model.addPagesAtEnd(count: count) }
+                }
+            }
+            if model.pageCount > 1 {
+                Button("Delete this page", systemImage: "trash", role: .destructive) {
+                    model.deleteCurrentPage()
+                }
+            }
             TemplateMenu(title: "Paper for all pages", current: model.currentTemplate) { template in
                 model.setTemplate(template, forPageAt: nil)
             }

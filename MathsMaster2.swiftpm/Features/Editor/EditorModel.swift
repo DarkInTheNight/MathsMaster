@@ -48,6 +48,7 @@ final class EditorModel {
     @ObservationIgnored private var savedDrawings: [UUID: PKDrawing] = [:]
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var manifestDirty = false
+    @ObservationIgnored private var autoAppendTask: Task<Void, Never>?
 
     private static let drawWithFingerKey = "editor.drawWithFinger"
     static let autosaveDelay: Duration = .seconds(2)
@@ -244,10 +245,54 @@ final class EditorModel {
         }
     }
 
+    // MARK: Growing notebooks
+
+    /// Waits for a pause in the writing (so nothing happens between two strokes), then looks at
+    /// the last page. Only notebooks grow: lecture notes follow their PDF, and example sheets
+    /// add answer pages per question.
+    private func scheduleAutoAppend() {
+        guard document.kind == .notebook, phase == .ready else { return }
+        autoAppendTask?.cancel()
+        autoAppendTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            self?.appendPageIfNeeded()
+        }
+    }
+
+    /// Appends one blank page after the last when there is real writing on the last page
+    /// (`AutoPagePolicy`). The decision depends only on what is on the canvas now, so undo,
+    /// erasing and a quick burst of strokes can't add more than one page per page written on.
+    func appendPageIfNeeded() {
+        guard phase == .ready, !manifest.pages.isEmpty else { return }
+        let last = manifest.pages.count - 1
+        let ink = canvasController.inkSummary(ofPage: last)
+        guard AutoPagePolicy.shouldAppendPage(kind: manifest.kind, pageCount: manifest.pages.count,
+                                              lastPageIsTemplate: manifest.lastPageIsTemplate, lastPageInk: ink) else { return }
+        var updated = manifest
+        let page = updated.appendBlankPage()
+        guard let source = sources?.source(for: page) else { return }
+        if canvasController.appendPages(ids: [page.id], sources: [source]) {
+            manifest = updated
+            manifestDirty = true
+            Task { [weak self] in await self?.saveManifest() }
+        } else {
+            insertPage(at: manifest.pages.count)  // the page didn't fit the stack: reload it
+        }
+    }
+
     func insertPage(at index: Int, template: PageTemplate? = nil) {
         editPages(scrollTo: { _ in index }) { m, _ in
             let question = m.kind == .exampleSheet ? m.effectiveQuestion(ofPageAt: max(0, index - 1)) : nil
             m.insertTemplatePage(at: index, template: template, question: question)
+        }
+    }
+
+    /// Adds `count` blank pages after the last one in one go (the "Add pages" menu).
+    func addPagesAtEnd(count: Int) {
+        guard count > 0 else { return }
+        editPages { m, _ in
+            for _ in 0..<min(count, max(0, AutoPagePolicy.maximumPages - m.pages.count)) { m.appendBlankPage() }
         }
     }
 
@@ -288,6 +333,13 @@ final class EditorModel {
         guard manifest.pages.indices.contains(currentPageIndex),
               case .template(let t) = manifest.pages[currentPageIndex].background else { return nil }
         return t
+    }
+
+    /// Deletes the page on screen (its ink file goes to the library's .trash). A document keeps
+    /// at least one page.
+    func deleteCurrentPage() {
+        guard pageCount > 1 else { return }
+        deletePages(at: IndexSet(integer: currentPageIndex))
     }
 
     func goToPage(_ index: Int) {
@@ -401,6 +453,7 @@ extension EditorModel: InkCanvasControllerDelegate {
     func inkCanvasDrawingDidChange() {
         refreshUndoState()
         scheduleSave()
+        scheduleAutoAppend()
     }
 
     func inkCanvasCurrentPageDidChange(_ index: Int) {
