@@ -4,8 +4,9 @@ import Foundation
 extension LibraryManifest {
     /// Adds a course, choosing a colour and a unique folder. Returns the new course.
     @discardableResult
-    mutating func addCourse(name: String, term: TermName, lectures: Int? = nil, colour: CourseColour? = nil) -> Course {
-        guard let year = currentYear else {
+    mutating func addCourse(name: String, term: TermName, lectures: Int? = nil, colour: CourseColour? = nil, startYear: Int? = nil) -> Course {
+        let chosen = startYear.flatMap { ensureYear(startYear: $0) }
+        guard let year = chosen ?? currentYear else {
             preconditionFailure("A library always has at least one academic year")
         }
         var folder = LibraryLayout.courseFolder(for: name)

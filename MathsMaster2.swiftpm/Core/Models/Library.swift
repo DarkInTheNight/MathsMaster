@@ -11,8 +11,34 @@ struct LibraryManifest: Codable, Hashable, Sendable {
     var courses: [Course]
     var createdAt: Date
 
-    /// The year new courses go into by default (the latest one).
-    var currentYear: AcademicYear? { years.last }
+    /// The year that contains `day` (or the latest year that started before it, else the first).
+    func year(containing day: CalendarDate) -> AcademicYear? {
+        let sorted = years.sorted { ($0.firstDay ?? .distantPast) < ($1.firstDay ?? .distantPast) }
+        return sorted.last { ($0.firstDay ?? .distantPast) <= day } ?? sorted.first
+    }
+
+    /// The year the sidebar and Today treat as current: the one containing today.
+    var currentYear: AcademicYear? { year(containing: CalendarDate(Date())) ?? years.last }
+
+    /// Years shown in the sidebar: the current year always, others only when they have courses.
+    var sidebarYears: [AcademicYear] {
+        let current = currentYear?.id
+        return years
+            .filter { $0.id == current || courses.contains { c in c.yearID == $0.id && !c.archived } }
+            .sorted { ($0.firstDay ?? .distantPast) < ($1.firstDay ?? .distantPast) }
+    }
+
+    func year(id: UUID) -> AcademicYear? { years.first { $0.id == id } }
+
+    /// Adds the standard year starting in `startYear` (Michaelmas) if absent; returns it.
+    @discardableResult
+    mutating func ensureYear(startYear: Int) -> AcademicYear? {
+        if let existing = years.first(where: { $0.startYear == startYear }) { return existing }
+        guard let year = AcademicYear.standard(startYear: startYear) else { return nil }
+        years.append(year)
+        years.sort { ($0.firstDay ?? .distantPast) < ($1.firstDay ?? .distantPast) }
+        return year
+    }
 
     func courses(in term: TermName, yearID: UUID? = nil) -> [Course] {
         courses
@@ -35,18 +61,21 @@ struct AcademicYear: Codable, Hashable, Identifiable, Sendable {
 
     func term(_ name: TermName) -> Term? { terms.first { $0.name == name } }
 
-    /// Part IB 2026–27 with Full Term dates (editable in Settings).
-    static var partIB2026: AcademicYear {
-        AcademicYear(
-            id: UUID(),
-            name: "Part IB 2026–27",
-            terms: [
-                Term(name: .michaelmas, start: CalendarDate(year: 2026, month: 10, day: 6), end: CalendarDate(year: 2026, month: 12, day: 4)),
-                Term(name: .lent, start: CalendarDate(year: 2027, month: 1, day: 19), end: CalendarDate(year: 2027, month: 3, day: 19)),
-                Term(name: .easter, start: CalendarDate(year: 2027, month: 4, day: 27), end: CalendarDate(year: 2027, month: 6, day: 18)),
-            ]
-        )
+    /// Year in which Michaelmas starts, e.g. 2026 for 2026–27.
+    var startYear: Int? { term(.michaelmas)?.start.year ?? terms.map(\.start.year).min() }
+    var firstDay: CalendarDate? { terms.map(\.start).min() }
+
+    /// "2026–27"
+    static func label(startYear: Int) -> String { "\(startYear)–\(String(format: "%02d", (startYear + 1) % 100))" }
+
+    /// A year from the built-in Full Term table (`CambridgeCalendar.knownTerms`), nil if not covered.
+    static func standard(startYear: Int, name: String? = nil) -> AcademicYear? {
+        guard let terms = CambridgeCalendar.knownTerms[startYear] else { return nil }
+        return AcademicYear(id: UUID(), name: name ?? label(startYear: startYear), terms: terms)
     }
+
+    /// Part IB 2026–27 with Full Term dates (editable in Settings).
+    static var partIB2026: AcademicYear { standard(startYear: 2026, name: "Part IB 2026–27")! }
 }
 
 enum TermName: String, Codable, CaseIterable, Hashable, Sendable {

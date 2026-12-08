@@ -24,6 +24,8 @@ struct CalendarDate: Codable, Hashable, Comparable, Sendable, CustomStringConver
         self.init(year: c.year ?? 1970, month: c.month ?? 1, day: c.day ?? 1)
     }
 
+    static let distantPast = CalendarDate(year: 0, month: 1, day: 1)
+
     var description: String { String(format: "%04d-%02d-%02d", year, month, day) }
 
     /// Midnight at the start of this day in `calendar`'s time zone.

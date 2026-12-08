@@ -31,6 +31,82 @@ import Testing
     }
 }
 
+@Suite struct TermTableTests {
+    let gregorian: Calendar = {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "Europe/London")!
+        return c
+    }()
+    let terms = CambridgeCalendar.allTerms(libraryYears: [])
+
+    @Test func tableCoversThreeYearsAndStartsOnTuesdays() {
+        #expect(CambridgeCalendar.knownTerms.keys.sorted() == [2025, 2026, 2027])
+        for (_, ts) in CambridgeCalendar.knownTerms {
+            #expect(ts.count == 3)
+            for t in ts {
+                #expect(gregorian.component(.weekday, from: t.start.date(in: gregorian)) == 3, "\(t.name) start is not a Tuesday")
+                #expect(gregorian.component(.weekday, from: t.end.date(in: gregorian)) == 6, "\(t.name) end is not a Friday")
+                #expect(t.start.days(to: t.end, calendar: gregorian) == (t.name == .easter ? 52 : 59))
+            }
+        }
+        #expect(CambridgeCalendar.knownTerms[2027]!.last!.end == CalendarDate(year: 2028, month: 6, day: 16))
+    }
+
+    @Test func weeksAcrossYears() {
+        #expect(CambridgeCalendar.position(of: CalendarDate(year: 2025, month: 11, day: 20), in: terms, calendar: gregorian)
+            == .init(term: .michaelmas, week: 7, inFullTerm: true))
+        #expect(CambridgeCalendar.position(of: CalendarDate(year: 2028, month: 5, day: 1), in: terms, calendar: gregorian)
+            == .init(term: .easter, week: 1, inFullTerm: true))
+    }
+
+    @Test func betweenTerms() {
+        // Christmas vacation: after Michaelmas, current term is the next one (Lent)
+        let xmas = CalendarDate(year: 2026, month: 12, day: 25)
+        #expect(CambridgeCalendar.position(of: xmas, in: terms, calendar: gregorian)?.inFullTerm == false)
+        #expect(CambridgeCalendar.position(of: xmas, in: terms, calendar: gregorian)?.term == .michaelmas)
+        #expect(CambridgeCalendar.currentTerm(on: xmas, in: terms) == .lent)
+        // Long vacation: current term is the coming Michaelmas
+        let sept = CalendarDate(year: 2026, month: 9, day: 1)
+        #expect(CambridgeCalendar.currentTerm(on: sept, in: terms) == .michaelmas)
+        #expect(CambridgeCalendar.position(of: sept, in: terms, calendar: gregorian)?.term == .easter)
+        // Before the table / after the table
+        #expect(CambridgeCalendar.currentTerm(on: CalendarDate(year: 2025, month: 1, day: 1), in: terms) == .michaelmas)
+        #expect(CambridgeCalendar.currentTerm(on: CalendarDate(year: 2030, month: 1, day: 1), in: terms) == .easter)
+        #expect(CambridgeCalendar.currentTerm(on: xmas, in: []) == .michaelmas)
+    }
+
+    @Test func libraryYearsWinAndMissingOnesAreFilledIn() {
+        var edited = AcademicYear.partIB2026
+        edited.terms[0].end = CalendarDate(year: 2026, month: 12, day: 11)
+        let merged = CambridgeCalendar.allTerms(libraryYears: [edited])
+        #expect(merged.count == 9)
+        #expect(merged.contains { $0.end == CalendarDate(year: 2026, month: 12, day: 11) })
+        #expect(!merged.contains { $0.end == CalendarDate(year: 2026, month: 12, day: 4) })
+    }
+
+    @Test func addCourseIntoChosenYear() {
+        var lib = LibraryManifest.makeNew()
+        #expect(lib.years.count == 1)
+        let c = lib.addCourse(name: "Algebraic Topology", term: .michaelmas, startYear: 2027)
+        #expect(lib.years.count == 2)
+        #expect(lib.year(id: c.yearID)?.startYear == 2027)
+        // reusing the year doesn't duplicate it
+        _ = lib.addCourse(name: "Linear Analysis", term: .michaelmas, startYear: 2027)
+        #expect(lib.years.count == 2)
+        // unknown year falls back to the current one
+        let d = lib.addCourse(name: "X", term: .lent, startYear: 2040)
+        #expect(lib.year(id: d.yearID) != nil)
+    }
+
+    @Test func catalogue() {
+        let ib = CourseTemplate.partIB.map(\.name)
+        #expect(ib.contains("Variational Principles") && ib.contains("Optimisation"))
+        #expect(Set(CourseTemplate.all.map(\.name)).count == CourseTemplate.all.count)
+        #expect(CourseTemplate.partII.allSatisfy { $0.part == .partII })
+        #expect(CourseTemplate.partIB.count == 15)
+    }
+}
+
 @Suite struct LayoutTests {
     @Test func safeNames() {
         #expect(LibraryLayout.safeFileName("Groups: Rings/Modules?") == "Groups- Rings-Modules-")
