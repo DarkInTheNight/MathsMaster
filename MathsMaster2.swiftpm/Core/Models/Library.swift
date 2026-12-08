@@ -24,7 +24,7 @@ struct LibraryManifest: Codable, Hashable, Sendable {
     var sidebarYears: [AcademicYear] {
         let current = currentYear?.id
         return years
-            .filter { $0.id == current || courses.contains { c in c.yearID == $0.id && !c.archived } }
+            .filter { y in y.id == current || courses.contains { c in c.yearID == y.id && !c.archived } }
             .sorted { ($0.firstDay ?? .distantPast) < ($1.firstDay ?? .distantPast) }
     }
 
