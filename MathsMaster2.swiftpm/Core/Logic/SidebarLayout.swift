@@ -1,6 +1,6 @@
 import Foundation
 
-/// One Michaelmas / Lent / Easter block of one Tripos part in the sidebar.
+/// One Michaelmas / Lent / Easter block of the selected academic year in the sidebar.
 struct SidebarTermSection: Identifiable, Hashable, Sendable {
     var part: TriposPart
     var term: TermName
@@ -10,26 +10,34 @@ struct SidebarTermSection: Identifiable, Hashable, Sendable {
     var courses: [Course]
 
     var id: String { "\(startYear)-\(part.rawValue)-\(term.rawValue)" }
-    /// Open/closed state is remembered per part and term, so it survives switching academic year.
-    var expandKey: String { "\(part.rawValue)-\(term.rawValue)" }
+    /// Open/closed state is remembered per term, so it survives switching academic year.
+    var expandKey: String { term.rawValue }
     var header: String { "\(part.displayName) · \(term.displayName) \(calendarYear)" }
 }
 
-struct SidebarPartGroup: Identifiable, Hashable, Sendable {
+/// What the sidebar shows for one academic year: that year's single part, its three terms, and
+/// (so nothing is ever hidden) courses of other parts that sit in this year.
+struct SidebarYear: Hashable, Sendable {
+    var startYear: Int
     var part: TriposPart
     var sections: [SidebarTermSection]
-    var id: TriposPart { part }
+    var otherCourses: [Course]
 }
 
-/// What the sidebar shows, as a pure function of the library manifest and the selected academic
-/// year. The terms and both Tripos parts are always present, whether or not any course has been
-/// added, so a fresh library already has Part IA and Part IB × Michaelmas, Lent, Easter.
+/// The sidebar as a pure function of the library manifest and the selected academic year. The
+/// terms are always present, whether or not any course has been added.
 enum SidebarLayout {
-    /// Academic years the sidebar can show: the built-in Full Term table plus the library's own years.
+    /// Academic years the sidebar can show: the mapped years plus any year the library holds courses in.
     static func startYears(in manifest: LibraryManifest) -> [Int] {
-        Set(CambridgeCalendar.knownTerms.keys)
-            .union(manifest.years.compactMap(\.startYear))
+        Set(manifest.mappedStartYears)
+            .union(manifest.years.filter { y in manifest.courses.contains { $0.yearID == y.id && !$0.archived } }
+                .compactMap(\.startYear))
             .sorted()
+    }
+
+    /// "2026–27 · Part IB"
+    static func yearLabel(startYear: Int, in manifest: LibraryManifest) -> String {
+        "\(AcademicYear.label(startYear: startYear)) · \(resolvedPart(startYear: startYear, in: manifest).displayName)"
     }
 
     /// Full Term dates for `startYear`: the library's (possibly edited) year first, else the built-in table.
@@ -37,46 +45,49 @@ enum SidebarLayout {
         manifest.years.first { $0.startYear == startYear }?.terms ?? CambridgeCalendar.knownTerms[startYear]
     }
 
-    /// Courses (not archived) that belong to `startYear`.
+    /// Courses (not archived) that sit in `startYear`.
     static func activeCourses(startYear: Int, in manifest: LibraryManifest) -> [Course] {
         manifest.courses.filter { c in
             !c.archived && manifest.year(id: c.yearID)?.startYear == startYear
         }
     }
 
-    /// The year to show first: the academic year containing `today`; but if that has no courses yet
-    /// and another year does, the latest year with courses (so existing courses are never hidden).
-    static func defaultStartYear(in manifest: LibraryManifest, today: CalendarDate) -> Int {
+    /// The part of `startYear`: the mapping, else (unmapped year holding courses) the commonest part
+    /// among its courses, else Part IB.
+    static func resolvedPart(startYear: Int, in manifest: LibraryManifest) -> TriposPart {
+        if let mapped = manifest.part(forStartYear: startYear) { return mapped }
+        let counts = Dictionary(grouping: activeCourses(startYear: startYear, in: manifest).compactMap(\.knownPart), by: { $0 })
+            .mapValues(\.count)
+        return counts.max { $0.value < $1.value }?.key ?? .partIB
+    }
+
+    /// The academic year containing `today` (the latest year that has started; the first year if
+    /// today is before all of them).
+    static func currentStartYear(in manifest: LibraryManifest, today: CalendarDate) -> Int {
         let years = startYears(in: manifest)
-        guard !years.isEmpty else { return Self.fallbackStartYear(today) }
-        let containing = years.last { y in
+        guard !years.isEmpty else { return today.month >= 8 ? today.year : today.year - 1 }
+        let started = years.last { y in
             (terms(startYear: y, in: manifest)?.map(\.start).min() ?? .distantPast) <= today
-        } ?? years[0]
-        if !activeCourses(startYear: containing, in: manifest).isEmpty { return containing }
-        if let withCourses = years.last(where: { !activeCourses(startYear: $0, in: manifest).isEmpty }) {
-            return withCourses
         }
-        return containing
+        return started ?? years[0]
     }
 
-    private static func fallbackStartYear(_ today: CalendarDate) -> Int {
-        today.month >= 8 ? today.year : today.year - 1
-    }
-
-    /// Part IA then Part IB, each with Michaelmas, Lent and Easter, for `startYear`.
-    static func partGroups(in manifest: LibraryManifest, startYear: Int) -> [SidebarPartGroup] {
+    /// `startYear`'s part with Michaelmas, Lent and Easter, plus any courses of another part.
+    static func year(in manifest: LibraryManifest, startYear: Int) -> SidebarYear {
+        let part = resolvedPart(startYear: startYear, in: manifest)
         let yearTerms = terms(startYear: startYear, in: manifest) ?? []
         let courses = activeCourses(startYear: startYear, in: manifest)
-        return TriposPart.allCases.map { part in
-            SidebarPartGroup(part: part, sections: TermName.allCases.map { term in
-                let inSection = courses
-                    .filter { $0.effectivePart == part && $0.term == term }
-                    .sorted { ($0.order, $0.name) < ($1.order, $1.name) }
-                let calendarYear = yearTerms.first { $0.name == term }?.start.year
-                    ?? (term == .michaelmas ? startYear : startYear + 1)
-                return SidebarTermSection(part: part, term: term, startYear: startYear,
-                                          calendarYear: calendarYear, courses: inSection)
-            })
+        func order(_ a: Course, _ b: Course) -> Bool { (a.order, a.name) < (b.order, b.name) }
+        // A course with no known part (a custom one) takes the year's part.
+        let mine = courses.filter { ($0.knownPart ?? part) == part }
+        let sections = TermName.allCases.map { term in
+            SidebarTermSection(
+                part: part, term: term, startYear: startYear,
+                calendarYear: yearTerms.first { $0.name == term }?.start.year
+                    ?? (term == .michaelmas ? startYear : startYear + 1),
+                courses: mine.filter { $0.term == term }.sorted(by: order))
         }
+        let others = courses.filter { ($0.knownPart ?? part) != part }.sorted(by: order)
+        return SidebarYear(startYear: startYear, part: part, sections: sections, otherCourses: others)
     }
 }

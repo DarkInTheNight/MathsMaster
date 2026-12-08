@@ -159,6 +159,12 @@ final class LibraryStore {
         return course
     }
 
+    /// Settings › "Which part are you doing in each year?"
+    func setPart(_ part: TriposPart, forStartYear startYear: Int) async {
+        manifest.setPart(part, forStartYear: startYear)
+        await saveManifest()
+    }
+
     func updateCourse(_ course: Course) async {
         manifest.updateCourse(course)
         await saveManifest()

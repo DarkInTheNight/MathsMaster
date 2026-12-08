@@ -10,6 +10,7 @@ import Testing
         #expect(Set(names).count == names.count)
         #expect(CourseTemplate.partIA.allSatisfy { $0.part == .partIA })
         #expect(CourseTemplate.partIB.allSatisfy { $0.part == .partIB })
+        #expect(CourseTemplate.partII.allSatisfy { $0.part == .partII })
         for t in CourseTemplate.all {
             #expect(!t.name.isEmpty)
             #expect(TermName.allCases.contains(t.term))
@@ -41,79 +42,145 @@ import Testing
         #expect(names(.easter).isEmpty)
     }
 
+    @Test func partIIMatchesTheOfficial2025_26List() {
+        func names(_ term: TermName) -> Set<String> { Set(CourseTemplate.partII.filter { $0.term == term }.map(\.name)) }
+        // 10 C courses + 27 D courses
+        #expect(CourseTemplate.partII.count == 37)
+        #expect(names(.easter).isEmpty)
+        #expect(names(.michaelmas).count == 19)
+        #expect(names(.lent).count == 18)
+        #expect(names(.michaelmas).isSuperset(of: ["Number Theory", "Algebraic Topology", "Probability and Measure", "Fluid Dynamics II"]))
+        #expect(names(.lent).isSuperset(of: ["Topics in Analysis", "Algebraic Geometry", "General Relativity", "Waves", "Quantum Information and Computation"]))
+        // the 16-lecture courses: Number Fields, Riemann Surfaces, Maths of ML, Integrable Systems, Asymptotic Methods, Electrodynamics
+        let sixteen = Set(CourseTemplate.partII.filter { $0.lectures == 16 }.map(\.name))
+        #expect(sixteen == ["Number Fields", "Riemann Surfaces", "Mathematics of Machine Learning", "Integrable Systems", "Asymptotic Methods", "Electrodynamics"])
+        #expect(CourseTemplate.partII.filter { $0.lectures == 24 }.count == 31)
+        // Part II "Numerical Analysis" must not collide with the Part IB id
+        #expect(CourseTemplate.template(named: "Numerical Analysis")?.part == .partIB)
+    }
+
+    // MARK: Year → part mapping
+
+    @Test func defaultMappingIsIA_IB_IIForTheOwnersYears() {
+        let m = LibraryManifest.makeNew()
+        #expect(m.part(forStartYear: 2025) == .partIA)
+        #expect(m.part(forStartYear: 2026) == .partIB)
+        #expect(m.part(forStartYear: 2027) == .partII)
+        #expect(m.part(forStartYear: 2040) == nil)
+        #expect(m.startYear(for: .partIB) == 2026)
+    }
+
+    @Test func settingAPartSwapsSoEachPartIsTakenOnce() {
+        var m = LibraryManifest.makeNew()
+        m.setPart(.partIB, forStartYear: 2025)  // 2025 was IA, 2026 had IB
+        #expect(m.part(forStartYear: 2025) == .partIB)
+        #expect(m.part(forStartYear: 2026) == .partIA)
+        #expect(m.part(forStartYear: 2027) == .partII)
+        let parts = m.mappedStartYears.compactMap { m.part(forStartYear: $0) }
+        #expect(Set(parts).count == parts.count)
+    }
+
+    @Test func mappingRoundTripsThroughJSON() throws {
+        var m = LibraryManifest.makeNew()
+        m.setPart(.partII, forStartYear: 2026)
+        let back = try JSONCoding.decode(LibraryManifest.self, from: try JSONCoding.encode(m))
+        #expect(back.part(forStartYear: 2026) == .partII)
+        #expect(back.part(forStartYear: 2027) == .partIB)
+        // an old library.json has no mapping at all and falls back to the defaults
+        let old = LibraryManifest.makeNew()
+        #expect(old.yearParts == nil && old.part(forStartYear: 2026) == .partIB)
+    }
+
     // MARK: Sidebar
 
-    @Test func sidebarShowsAllTermsOfBothPartsWithNoCourses() {
+    @Test func eachYearShowsOnlyItsOwnPartWithAllThreeTermsAndNoCourses() {
         let manifest = LibraryManifest.makeNew()
         #expect(manifest.courses.isEmpty)
-        for startYear in [2025, 2026, 2027] {
-            let groups = SidebarLayout.partGroups(in: manifest, startYear: startYear)
-            #expect(groups.map(\.part) == [.partIA, .partIB])
-            for g in groups {
-                #expect(g.sections.map(\.term) == [.michaelmas, .lent, .easter])
-                #expect(g.sections.allSatisfy { $0.courses.isEmpty })
-            }
+        let expected: [Int: (TriposPart, String)] = [
+            2025: (.partIA, "2025"), 2026: (.partIB, "2026"), 2027: (.partII, "2027"),
+        ]
+        for (startYear, (part, calendar)) in expected {
+            let y = SidebarLayout.year(in: manifest, startYear: startYear)
+            #expect(y.part == part)
+            #expect(y.sections.map(\.term) == [.michaelmas, .lent, .easter])
+            #expect(y.sections.allSatisfy { $0.courses.isEmpty && $0.part == part })
+            #expect(y.sections[0].header == "\(part.displayName) · Michaelmas \(calendar)")
+            #expect(y.otherCourses.isEmpty)
         }
-        // 2025–26 is not one of the library's own years yet it still shows, with the right calendar years
-        let headers = SidebarLayout.partGroups(in: manifest, startYear: 2025).flatMap(\.sections).map(\.header)
-        #expect(headers == [
-            "Part IA · Michaelmas 2025", "Part IA · Lent 2026", "Part IA · Easter 2026",
-            "Part IB · Michaelmas 2025", "Part IB · Lent 2026", "Part IB · Easter 2026",
-        ])
+        let headers = SidebarLayout.year(in: manifest, startYear: 2025).sections.map(\.header)
+        #expect(headers == ["Part IA · Michaelmas 2025", "Part IA · Lent 2026", "Part IA · Easter 2026"])
         #expect(SidebarLayout.startYears(in: manifest) == [2025, 2026, 2027])
+        #expect(SidebarLayout.yearLabel(startYear: 2027, in: manifest) == "2027–28 · Part II")
     }
 
     @Test func sidebarSectionIDsAreUnique() {
         let manifest = LibraryManifest.makeNew()
-        let all = SidebarLayout.startYears(in: manifest).flatMap { SidebarLayout.partGroups(in: manifest, startYear: $0).flatMap(\.sections) }
+        let all = SidebarLayout.startYears(in: manifest).flatMap { SidebarLayout.year(in: manifest, startYear: $0).sections }
         #expect(Set(all.map(\.id)).count == all.count)
     }
 
-    @Test func coursesLandInTheirPartTermAndYear() {
+    @Test func coursesShowOnlyUnderTheirOwnYear() {
         var manifest = LibraryManifest.makeNew()
-        manifest.addCourse(name: "Vectors and Matrices", term: .michaelmas, startYear: 2025, part: .partIA)
-        manifest.addCourse(name: "Linear Algebra", term: .michaelmas, startYear: 2025, part: .partIB)
-        manifest.addCourse(name: "My own topic", term: .lent, startYear: 2025, part: .partIA)
-        manifest.addCourse(name: "Statistics", term: .lent, startYear: 2026)
-        let groups = SidebarLayout.partGroups(in: manifest, startYear: 2025)
-        func courses(_ part: TriposPart, _ term: TermName) -> [String] {
-            groups.first { $0.part == part }!.sections.first { $0.term == term }!.courses.map(\.name)
+        manifest.addCourse(name: "Vectors and Matrices", term: .michaelmas, startYear: 2025)
+        manifest.addCourse(name: "Linear Algebra", term: .michaelmas, startYear: 2026)
+        manifest.addCourse(name: "Number Theory", term: .michaelmas, startYear: 2027)
+        manifest.addCourse(name: "My own topic", term: .lent, startYear: 2026, part: .partIB)
+        func names(_ startYear: Int, _ term: TermName) -> [String] {
+            SidebarLayout.year(in: manifest, startYear: startYear).sections.first { $0.term == term }!.courses.map(\.name)
         }
-        #expect(courses(.partIA, .michaelmas) == ["Vectors and Matrices"])
-        #expect(courses(.partIB, .michaelmas) == ["Linear Algebra"])
-        #expect(courses(.partIA, .lent) == ["My own topic"])
-        #expect(courses(.partIB, .lent).isEmpty)  // Statistics is in 2026–27
-        let next = SidebarLayout.partGroups(in: manifest, startYear: 2026)
-        #expect(next.first { $0.part == .partIB }!.sections.first { $0.term == .lent }!.courses.map(\.name) == ["Statistics"])
-        // a catalogue course picks its part up even when none is passed
-        #expect(manifest.courses.first { $0.name == "Statistics" }?.part == .partIB)
+        #expect(names(2025, .michaelmas) == ["Vectors and Matrices"])
+        #expect(names(2026, .michaelmas) == ["Linear Algebra"])
+        #expect(names(2027, .michaelmas) == ["Number Theory"])
+        #expect(names(2026, .lent) == ["My own topic"])
+        #expect(names(2025, .lent).isEmpty && names(2027, .lent).isEmpty)
+    }
+
+    @Test func aCourseOfAnotherPartIsNeverHidden() {
+        var manifest = LibraryManifest.makeNew()
+        manifest.addCourse(name: "Linear Algebra", term: .michaelmas, startYear: 2025)  // an IB course in the IA year
+        let y = SidebarLayout.year(in: manifest, startYear: 2025)
+        #expect(y.sections.allSatisfy { $0.courses.isEmpty })
+        #expect(y.otherCourses.map(\.name) == ["Linear Algebra"])
+        // a custom course with no part takes the year's part rather than being "other"
+        var m2 = LibraryManifest.makeNew()
+        m2.addCourse(name: "My own topic", term: .lent, startYear: 2025)
+        let y2 = SidebarLayout.year(in: m2, startYear: 2025)
+        #expect(y2.sections[1].courses.map(\.name) == ["My own topic"])
+        #expect(y2.otherCourses.isEmpty)
+    }
+
+    @Test func changingTheMappingMovesTheYearsPartNotTheCourses() {
+        var manifest = LibraryManifest.makeNew()
+        manifest.addCourse(name: "Linear Algebra", term: .michaelmas, startYear: 2026)
+        manifest.setPart(.partIA, forStartYear: 2026)   // 2026 is now IA, 2025 is IB
+        let y = SidebarLayout.year(in: manifest, startYear: 2026)
+        #expect(y.part == .partIA)
+        #expect(y.otherCourses.map(\.name) == ["Linear Algebra"])  // kept, not lost
     }
 
     @Test func archivedCoursesAreHidden() {
         var manifest = LibraryManifest.makeNew()
-        var c = manifest.addCourse(name: "Probability", term: .lent, startYear: 2025, part: .partIA)
+        var c = manifest.addCourse(name: "Probability", term: .lent, startYear: 2025)
         c.archived = true
         manifest.updateCourse(c)
-        let lent = SidebarLayout.partGroups(in: manifest, startYear: 2025)[0].sections[1]
-        #expect(lent.courses.isEmpty)
+        #expect(SidebarLayout.year(in: manifest, startYear: 2025).sections[1].courses.isEmpty)
     }
 
-    @Test func defaultYearIsTheCurrentOneUnlessOnlyAnotherYearHasCourses() {
-        var manifest = LibraryManifest.makeNew()
-        let dec2026 = CalendarDate(year: 2026, month: 12, day: 8)
-        #expect(SidebarLayout.defaultStartYear(in: manifest, today: dec2026) == 2026)
-        #expect(SidebarLayout.defaultStartYear(in: manifest, today: CalendarDate(year: 2026, month: 8, day: 1)) == 2025)
-        #expect(SidebarLayout.defaultStartYear(in: manifest, today: CalendarDate(year: 2020, month: 1, day: 1)) == 2025)
-        // the owner's existing courses live in 2025–26: don't hide them behind an empty 2026–27
-        manifest.addCourse(name: "Linear Algebra", term: .michaelmas, startYear: 2025)
-        #expect(SidebarLayout.defaultStartYear(in: manifest, today: dec2026) == 2025)
-        // once the current year has courses it wins
-        manifest.addCourse(name: "Quantum Mechanics", term: .michaelmas, startYear: 2026)
-        #expect(SidebarLayout.defaultStartYear(in: manifest, today: dec2026) == 2026)
+    @Test func currentYearComesFromTodaysDate() {
+        let manifest = LibraryManifest.makeNew()
+        #expect(SidebarLayout.currentStartYear(in: manifest, today: CalendarDate(year: 2026, month: 12, day: 8)) == 2026)
+        #expect(SidebarLayout.currentStartYear(in: manifest, today: CalendarDate(year: 2026, month: 8, day: 1)) == 2025)
+        #expect(SidebarLayout.currentStartYear(in: manifest, today: CalendarDate(year: 2027, month: 10, day: 6)) == 2027)
+        #expect(SidebarLayout.currentStartYear(in: manifest, today: CalendarDate(year: 2020, month: 1, day: 1)) == 2025)
+        // courses elsewhere don't change it
+        var m2 = manifest
+        m2.addCourse(name: "Vectors and Matrices", term: .michaelmas, startYear: 2025)
+        #expect(SidebarLayout.currentStartYear(in: m2, today: CalendarDate(year: 2026, month: 12, day: 8)) == 2026)
     }
 
     // MARK: Migration
 
+    /// A v0.2 library as the owner has it: everything in the year the library was made with.
     private func legacyLibrary() -> LibraryManifest {
         var m = LibraryManifest.makeNew()
         let year = m.years[0]
@@ -141,17 +208,49 @@ import Testing
         #expect(m.courses.map(\.folder) == before.map(\.folder))
         #expect(m.courses.map(\.name) == ["Linear Algebra", "Quantum Mechanics", "Groups", "Analysis II", "Dynamics and Relativity", "My own thing"])
         #expect(m.courses[4].term == .lent)
-        #expect(m.courses.map(\.part) == [.partIB, .partIB, .partIA, .partIB, .partIA, nil])
-        #expect(m.courses[5].effectivePart == .partIB)
+        #expect(m.courses.map(\.part) == [.partIB, .partIB, .partIA, .partIB, .partIA, .partIB])
     }
 
-    @Test func migrationIsIdempotent() {
+    @Test func migrationKeepsTheOwnersIBCoursesInTheirIBYearAndMovesIAOnesToIA() {
+        var m = legacyLibrary()   // all sit in 2026–27 = Part IB
+        _ = m.migrateCatalogue()
+        func startYear(_ name: String) -> Int? { m.courses.first { $0.name == name }.flatMap { m.year(id: $0.yearID)?.startYear } }
+        #expect(startYear("Linear Algebra") == 2026)
+        #expect(startYear("Quantum Mechanics") == 2026)
+        #expect(startYear("My own thing") == 2026)
+        #expect(startYear("Groups") == 2025)
+        #expect(startYear("Dynamics and Relativity") == 2025)
+        // and they appear in the right sidebar year
+        let ia = SidebarLayout.year(in: m, startYear: 2025)
+        #expect(Set(ia.sections.flatMap(\.courses).map(\.name)) == ["Groups", "Dynamics and Relativity"])
+        let ib = SidebarLayout.year(in: m, startYear: 2026)
+        #expect(Set(ib.sections.flatMap(\.courses).map(\.name)) == ["Linear Algebra", "Quantum Mechanics", "Analysis II", "My own thing"])
+    }
+
+    @Test func ibCoursesAddedToTheIAYearByTheV02DefaultMoveToIB() {
+        // v0.2's Add sheet defaulted to 2025–26 for everything
+        var m = LibraryManifest.makeNew()
+        _ = m.addCourse(name: "Linear Algebra", term: .michaelmas, startYear: 2025)
+        _ = m.addCourse(name: "Quantum Mechanics", term: .michaelmas, startYear: 2025)
+        for i in m.courses.indices { m.courses[i].part = nil }
+        _ = m.migrateCatalogue()
+        for c in m.courses { #expect(m.year(id: c.yearID)?.startYear == 2026) }
+        #expect(SidebarLayout.year(in: m, startYear: 2025).otherCourses.isEmpty)
+    }
+
+    @Test func migrationIsIdempotentAndLeavesLaterMappingChangesAlone() {
         var m = legacyLibrary()
         _ = m.migrateCatalogue()
         let once = m
         let changedAgain = m.migrateCatalogue()
         #expect(!changedAgain)
         #expect(m == once)
+        #expect(m.catalogueVersion == LibraryManifest.currentCatalogueVersion)
+        // a mapping change after migration doesn't re-home courses on the next open
+        m.setPart(.partIA, forStartYear: 2026)
+        let again = m.migrateCatalogue()
+        #expect(!again)
+        #expect(m.courses == once.courses)
     }
 
     @Test func migrationLeavesAnEditedTermAndAClashingNameAlone() {
