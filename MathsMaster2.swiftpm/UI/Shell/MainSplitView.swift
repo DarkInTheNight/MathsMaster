@@ -36,8 +36,33 @@ struct MainSplitView: View {
             }
         }
         .environment(\.openRoute, OpenRouteAction { route in path.append(route) })
-        .task { await cardStore.load(from: library) }
+        .task {
+            await cardStore.load(from: library)
+            await applySmokeScreen()
+        }
         .onChange(of: path.isEmpty) { if path.isEmpty { Task { await cardStore.load(from: library) } } }
+    }
+
+    /// CI screenshots only: `MM_SMOKE_SCREEN` (today | course | notebook | review | cards | settings)
+    /// jumps to a screen after launch. The variable is never set on a real device, so this is inert.
+    private func applySmokeScreen() async {
+        guard let screen = ProcessInfo.processInfo.environment["MM_SMOKE_SCREEN"], !screen.isEmpty else { return }
+        let course = library.manifest.courses.first
+        switch screen {
+        case "course": if let course { selection = .course(course.id) }
+        case "cards": selection = .cards
+        case "settings": selection = .settings
+        case "review":
+            try? await Task.sleep(for: .milliseconds(400))
+            path = [.review(.all)]
+        case "notebook":
+            if let course {
+                selection = .course(course.id)
+                try? await Task.sleep(for: .milliseconds(400))
+                if let doc = await library.createNotebook(in: course, title: "Sample notebook") { path = [.document(doc)] }
+            }
+        default: break
+        }
     }
 
     @ViewBuilder

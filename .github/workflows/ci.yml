@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+  pull-requests: write
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -89,6 +93,27 @@ jobs:
           name: launch-smoke
           path: ${{ runner.temp }}/smoke
           retention-days: 14
+      - name: Upload screenshots
+        id: shots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: ${{ runner.temp }}/smoke/screenshots
+          retention-days: 14
+      - name: Comment screenshots link on the PR
+        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          URL: ${{ steps.shots.outputs.artifact-url }}
+        run: |
+          [ -n "$URL" ] || exit 0
+          BODY="<!-- mm-screenshots -->
+          📱 **iPad Air simulator screenshots** for ${GITHUB_SHA::7}: [download the \`screenshots\` artifact]($URL)
+          (Welcome, Today, course page, notebook, review, cards. Unzip on Windows and look at the PNGs.)"
+          ID=$(gh api "repos/$GITHUB_REPOSITORY/issues/${{ github.event.pull_request.number }}/comments" --jq '[.[] | select(.body | contains("<!-- mm-screenshots -->"))][0].id // empty')
+          if [ -n "$ID" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$ID" -f body="$BODY"
+          else gh pr comment "${{ github.event.pull_request.number }}" --body "$BODY"; fi
 
   core-tests:
     name: Core unit tests (swift test)

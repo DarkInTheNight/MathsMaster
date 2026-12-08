@@ -66,9 +66,9 @@ run() { # name, extra env
   local name=$1 lib=$2
   local before; before=$(ls "$CRASHDIR" 2>/dev/null | sort)
   echo "::group::Launch: $name"
-  SIMCTL_CHILD_MM_SMOKE_LIBRARY="$lib" xcrun simctl launch --terminate-running-process "$UDID" "$BUNDLE" > "$OUT/launch-$name.txt" 2>&1
+  SIMCTL_CHILD_MM_SMOKE_LIBRARY="$lib" SIMCTL_CHILD_MM_SMOKE_SCREEN="${3:-}" xcrun simctl launch --terminate-running-process "$UDID" "$BUNDLE" > "$OUT/launch-$name.txt" 2>&1
   cat "$OUT/launch-$name.txt"
-  sleep 20
+  sleep ${SMOKE_WAIT:-20}
   xcrun simctl io "$UDID" screenshot "$OUT/$name.png" >/dev/null 2>&1
   local alive; alive=$(xcrun simctl spawn "$UDID" launchctl list | grep "UIKitApplication:$BUNDLE" | awk '{print $1}')
   echo "launchctl pid: ${alive:-none}"
@@ -82,6 +82,12 @@ run() { # name, extra env
 }
 run first-launch ""
 run with-library "$LIB"
+# Extra screens for the PR screenshots (MM_SMOKE_SCREEN is a CI-only hook, inert on a device).
+for screen in course notebook review cards; do run "screen-$screen" "$LIB" "$screen"; done
+mkdir -p "$OUT/screenshots"
+cp "$OUT/first-launch.png" "$OUT/screenshots/1-welcome.png" 2>/dev/null
+cp "$OUT/with-library.png" "$OUT/screenshots/2-today.png" 2>/dev/null
+i=3; for screen in course notebook review cards; do cp "$OUT/screen-$screen.png" "$OUT/screenshots/$i-$screen.png" 2>/dev/null; i=$((i+1)); done
 xcrun simctl spawn "$UDID" log show --last 3m --style compact --predicate 'process == "MathsMaster2"' > "$OUT/app-log.txt" 2>/dev/null
 tail -80 "$OUT/app-log.txt"
 xcrun simctl shutdown "$UDID"; xcrun simctl delete "$UDID"
