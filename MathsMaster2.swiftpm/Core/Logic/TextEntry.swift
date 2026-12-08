@@ -128,6 +128,8 @@ struct InAppKeyboard: Sendable, Equatable {
     static let symbolRows: [[String]] = [
         ["[", "]", "{", "}", "#", "%", "^", "*", "+", "="],
         ["_", "\\", "|", "~", "<", ">", "$", "€", "•", "·"],
+        // LaTeX: brackets and the \( \) / \[ \] math delimiters (cards use these, never $).
+        ["(", ")", "\\(", "\\)", "\\[", "\\]", "\\{", "\\}"],
         [".", ",", "?", "!", "'"],
     ]
 
@@ -149,7 +151,7 @@ struct InAppKeyboard: Sendable, Equatable {
             return [chars[0], chars[1], [InAppKey.page(.symbols)] + chars[2] + [InAppKey.backspace], bottom]
         case .symbols:
             let chars = Self.symbolRows.map { $0.map(InAppKey.character) }
-            return [chars[0], chars[1], [InAppKey.page(.numbers)] + chars[2] + [InAppKey.backspace], bottom]
+            return [chars[0], chars[1], chars[2], [InAppKey.page(.numbers)] + chars[3] + [InAppKey.backspace], bottom]
         }
     }
 

@@ -426,10 +426,12 @@ struct NameEntrySheet: View {
     let placeholder: String
     let confirmLabel: String
     var message: String? = nil
+    var initialText = ""
     let onConfirm: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
+    @State private var seeded = false
 
     var body: some View {
         NavigationStack {
@@ -445,6 +447,9 @@ struct NameEntrySheet: View {
                 .padding(20)
             }
             .background(Theme.background)
+            .onAppear {
+                if !seeded { seeded = true; name = initialText }
+            }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
