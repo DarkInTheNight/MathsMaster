@@ -26,7 +26,7 @@ struct CardThreadStorage: Sendable {
     func append(_ record: ThreadRecord, cardID: String) async {
         let url = threadsFolder.appendingPathComponent(ThreadLog.fileName(cardID: cardID, installID: installID))
         do { try await store.append(JSONCoding.encodeLine(record), to: url) } catch {
-            AppLog.shared.error("Saving thread for card \(cardID) failed: \(error)")
+            await AppLog.shared.error("Saving thread for card \(cardID) failed: \(error)")
         }
     }
 
@@ -34,7 +34,7 @@ struct CardThreadStorage: Sendable {
     func saveAttachment(_ data: Data, cardID: String, name: String) async -> String? {
         let url = attachmentFolder(cardID).appendingPathComponent(name)
         do { try await store.writeData(data, to: url); return name } catch {
-            AppLog.shared.error("Saving attachment for card \(cardID) failed: \(error)")
+            await AppLog.shared.error("Saving attachment for card \(cardID) failed: \(error)")
             return nil
         }
     }
