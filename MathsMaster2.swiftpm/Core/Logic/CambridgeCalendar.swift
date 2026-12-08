@@ -4,10 +4,12 @@ import Foundation
 /// (Full Term starts on a Tuesday, so its first Tuesday and Wednesday are "week 0").
 enum CambridgeCalendar {
     /// Full Term dates by the calendar year in which Michaelmas starts (2025 = 2025–26).
-    /// From memory of the University's published dates, so verify against
-    /// https://www.cam.ac.uk/about-the-university/term-dates-and-calendars.
-    /// 2025–26 and 2026–27 are believed to be the published dates; 2027–28 is an ESTIMATE
-    /// (same weekday pattern as earlier years) until the University publishes it.
+    /// Checked on 2026-12-08 against the University's published Full Term dates:
+    ///  * https://www.cam.ac.uk/about-the-university/term-dates-and-calendars (2026–27 and 2027–28)
+    ///  * https://www.undergraduate.study.cam.ac.uk/apply/application-dates-deadlines (2025–26, 2026–27, 2027–28)
+    ///  * Cambridge University Reporter notices (2025–26)
+    /// All three years are published dates; add any later year as an estimate via `estimatedStartYears`
+    /// until the University publishes it.
     static let knownTerms: [Int: [Term]] = [
         2025: [
             term(.michaelmas, 2025, 10, 7, 2025, 12, 5),
@@ -19,7 +21,7 @@ enum CambridgeCalendar {
             term(.lent, 2027, 1, 19, 2027, 3, 19),
             term(.easter, 2027, 4, 27, 2027, 6, 18),
         ],
-        2027: [ // ESTIMATE
+        2027: [
             term(.michaelmas, 2027, 10, 5, 2027, 12, 3),
             term(.lent, 2028, 1, 18, 2028, 3, 17),
             term(.easter, 2028, 4, 25, 2028, 6, 16),
@@ -27,7 +29,7 @@ enum CambridgeCalendar {
     ]
 
     /// Start years in `knownTerms` whose dates are estimates, not published.
-    static let estimatedStartYears: Set<Int> = [2027]
+    static let estimatedStartYears: Set<Int> = []
 
     private static func term(_ name: TermName, _ y1: Int, _ m1: Int, _ d1: Int, _ y2: Int, _ m2: Int, _ d2: Int) -> Term {
         Term(name: name, start: CalendarDate(year: y1, month: m1, day: d1), end: CalendarDate(year: y2, month: m2, day: d2))

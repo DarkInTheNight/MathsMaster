@@ -3,11 +3,26 @@ import SwiftUI
 struct SidebarView: View {
     @Environment(LibraryStore.self) private var library
     @Binding var selection: SidebarItem?
-    @State private var showingAddCourses = false
-    @State private var expanded: Set<TermName> = []
+    /// What the "Add courses" sheet opens with (nil = closed).
+    @State private var addRequest: AddRequest?
+    @State private var expanded: Set<String> = []
     @State private var didSetExpanded = false
+    @State private var pickedStartYear: Int?
+
+    private struct AddRequest: Identifiable {
+        let id = UUID()
+        var startYear: Int
+        var part: TriposPart
+    }
+
+    /// The academic year shown: the picked one, else the year containing today (or the latest with courses).
+    private var startYear: Int {
+        if let picked = pickedStartYear { return picked }
+        return SidebarLayout.defaultStartYear(in: library.manifest, today: library.today)
+    }
 
     var body: some View {
+        let groups = SidebarLayout.partGroups(in: library.manifest, startYear: startYear)
         List(selection: $selection) {
             Section {
                 Label("Today", systemImage: "sun.max").tag(SidebarItem.today)
@@ -16,26 +31,37 @@ struct SidebarView: View {
                 Label("Inbox", systemImage: "tray").tag(SidebarItem.inbox)
             }
 
-            ForEach(library.manifest.sidebarYears) { year in
-              ForEach(TermName.allCases, id: \.self) { term in
-                Section(isExpanded: expandedBinding(term)) {
-                    let courses = library.manifest.courses(in: term, yearID: year.id)
-                    ForEach(courses) { course in
-                        CourseRow(course: course)
-                            .tag(SidebarItem.course(course.id))
+            Section {
+                Picker(selection: Binding(get: { startYear }, set: { pickedStartYear = $0 })) {
+                    ForEach(SidebarLayout.startYears(in: library.manifest), id: \.self) { y in
+                        Text(AcademicYear.label(startYear: y)).tag(y)
                     }
-                    if courses.isEmpty {
-                        Button {
-                            showingAddCourses = true
-                        } label: {
-                            Label("Add courses", systemImage: "plus.circle")
-                                .foregroundStyle(Theme.ink2)
-                        }
-                    }
-                } header: {
-                    Text(termHeader(term, year: year))
+                } label: {
+                    Label("Academic year", systemImage: "calendar")
                 }
-              }
+                .pickerStyle(.menu)
+            }
+
+            // Part IA and Part IB, each with all three terms, whether or not any course exists yet.
+            ForEach(groups) { group in
+                ForEach(group.sections) { section in
+                    Section(isExpanded: expandedBinding(section.expandKey)) {
+                        ForEach(section.courses) { course in
+                            CourseRow(course: course)
+                                .tag(SidebarItem.course(course.id))
+                        }
+                        if section.courses.isEmpty {
+                            Button {
+                                addRequest = AddRequest(startYear: section.startYear, part: section.part)
+                            } label: {
+                                Label("Add courses", systemImage: "plus.circle")
+                                    .foregroundStyle(Theme.ink2)
+                            }
+                        }
+                    } header: {
+                        Text(section.header)
+                    }
+                }
             }
 
             Section("Library") {
@@ -53,37 +79,31 @@ struct SidebarView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
-                    showingAddCourses = true
+                    addRequest = AddRequest(startYear: startYear, part: .partIB)
                 } label: {
                     Label("Add courses", systemImage: "plus")
                 }
             }
         }
-        .sheet(isPresented: $showingAddCourses) {
-            AddCoursesSheet()
+        .sheet(item: $addRequest) { request in
+            AddCoursesSheet(startYear: request.startYear, part: request.part)
         }
         .onAppear {
             if !didSetExpanded {
-                expanded = [library.currentTerm]
+                // Current term of both parts open; the rest collapsed until opened.
+                expanded = Set(groups.flatMap(\.sections).filter { $0.term == library.currentTerm || !$0.courses.isEmpty }.map(\.expandKey))
                 didSetExpanded = true
             }
         }
     }
 
-    private func expandedBinding(_ term: TermName) -> Binding<Bool> {
+    private func expandedBinding(_ id: String) -> Binding<Bool> {
         Binding(
-            get: { expanded.contains(term) },
+            get: { expanded.contains(id) },
             set: { isOn in
-                if isOn { expanded.insert(term) } else { expanded.remove(term) }
+                if isOn { expanded.insert(id) } else { expanded.remove(id) }
             }
         )
-    }
-
-    private func termHeader(_ term: TermName, year: AcademicYear) -> String {
-        if let year = year.term(term)?.start.year {
-            return "\(term.displayName) \(year)"
-        }
-        return term.displayName
     }
 }
 

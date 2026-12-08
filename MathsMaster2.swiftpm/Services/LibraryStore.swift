@@ -107,6 +107,10 @@ final class LibraryStore {
         do {
             let opened = try LibraryBootstrap.openOrCreate(root: root)
             manifest = opened.manifest
+            if manifest.migrateCatalogue() {
+                AppLog.shared.info("Updated course names/terms to the 2025–26 catalogue")
+                await saveManifest()
+            }
             if opened.created { AppLog.shared.info("Created a new library") }
             await registerDevice()
             loadRecents()
@@ -155,8 +159,8 @@ final class LibraryStore {
     /// `startYear`: the academic year (Michaelmas start) to add into; nil = the current year.
     func addCourses(from templates: [CourseTemplate], startYear: Int? = nil) async {
         var added: [Course] = []
-        for t in templates where !manifest.courses.contains(where: { $0.name == t.name && !$0.archived }) {
-            added.append(manifest.addCourse(name: t.name, term: t.term, lectures: t.lectures, startYear: startYear))
+        for t in templates where !manifest.courses.contains(where: { t.matches(courseName: $0.name) && !$0.archived }) {
+            added.append(manifest.addCourse(name: t.name, term: t.term, lectures: t.lectures, startYear: startYear, part: t.part))
         }
         await saveManifest()
         for course in added { await createCourseFolder(course) }
@@ -164,8 +168,8 @@ final class LibraryStore {
     }
 
     @discardableResult
-    func addCourse(name: String, term: TermName, lectures: Int? = nil, colour: CourseColour? = nil, startYear: Int? = nil) async -> Course {
-        let course = manifest.addCourse(name: name, term: term, lectures: lectures, colour: colour, startYear: startYear)
+    func addCourse(name: String, term: TermName, lectures: Int? = nil, colour: CourseColour? = nil, startYear: Int? = nil, part: TriposPart? = nil) async -> Course {
+        let course = manifest.addCourse(name: name, term: term, lectures: lectures, colour: colour, startYear: startYear, part: part)
         await saveManifest()
         await createCourseFolder(course)
         return course

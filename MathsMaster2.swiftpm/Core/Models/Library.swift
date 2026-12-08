@@ -109,6 +109,8 @@ struct Course: Codable, Hashable, Identifiable, Sendable {
     var examDate: CalendarDate?
     var order: Int
     var archived: Bool = false
+    /// Tripos part, for sidebar grouping. nil in libraries saved before v0.3 (see `effectivePart`).
+    var part: TriposPart? = nil
 }
 
 /// The 12 course colours (design plan §6.3). Hex values are sRGB.
