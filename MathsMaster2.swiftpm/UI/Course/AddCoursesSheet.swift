@@ -8,9 +8,16 @@ struct AddCoursesSheet: View {
     @State private var customName = ""
     @State private var customTerm: TermName = .michaelmas
     @State private var saving = false
-    @State private var part: TriposPart = .partIA
-    /// Starts at 2025–26 (Michaelmas 2025 onward), the earliest year in the table.
-    @State private var startYear: Int = CambridgeCalendar.knownTerms.keys.min() ?? 2025
+    @State private var part: TriposPart
+    @State private var customPart: TriposPart
+    @State private var startYear: Int
+
+    /// `startYear` / `part`: what the sidebar is showing, so courses land where the owner is looking.
+    init(startYear: Int? = nil, part: TriposPart = .partIB) {
+        _part = State(initialValue: part)
+        _customPart = State(initialValue: part)
+        _startYear = State(initialValue: startYear ?? CambridgeCalendar.knownTerms.keys.min() ?? 2025)
+    }
 
     var body: some View {
         NavigationStack {
@@ -21,20 +28,18 @@ struct AddCoursesSheet: View {
                     }
                     .pickerStyle(.segmented)
                     Picker("Academic year", selection: $startYear) {
-                        ForEach(CambridgeCalendar.knownTerms.keys.sorted(), id: \.self) { y in
+                        ForEach(SidebarLayout.startYears(in: library.manifest), id: \.self) { y in
                             let estimated = CambridgeCalendar.estimatedStartYears.contains(y)
                             Text(AcademicYear.label(startYear: y) + (estimated ? " (dates estimated)" : "")).tag(y)
                         }
                     }
                 } footer: {
-                    if part == .partIA {
-                        Text("Part IA terms and lecture counts are approximate; edit a course after adding it.")
-                    }
+                    Text("Titles, terms and lecture counts follow the Faculty's \(CourseTemplate.catalogueYear) Schedules. Easter-term courses are examined in Part IB.")
                 }
                 ForEach(TermName.allCases, id: \.self) { term in
                     Section("\(term.displayName) · \(part.displayName)") {
                         ForEach(CourseTemplate.catalogue(for: part).filter { $0.term == term }) { template in
-                            let exists = library.manifest.courses.contains { $0.name == template.name && !$0.archived }
+                            let exists = library.manifest.courses.contains { template.matches(courseName: $0.name) && !$0.archived }
                             Toggle(isOn: binding(for: template.name, exists: exists)) {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(template.name)
@@ -49,6 +54,9 @@ struct AddCoursesSheet: View {
                 }
                 Section {
                     TextEntryField("Course name", text: $customName, kind: .name)
+                    Picker("Part", selection: $customPart) {
+                        ForEach(TriposPart.allCases, id: \.self) { Text($0.displayName).tag($0) }
+                    }
                     Picker("Term", selection: $customTerm) {
                         ForEach(TermName.allCases, id: \.self) { Text($0.displayName).tag($0) }
                     }
@@ -95,7 +103,7 @@ struct AddCoursesSheet: View {
             await library.addCourses(from: templates, startYear: startYear)
         }
         if !trimmedName.isEmpty {
-            await library.addCourse(name: trimmedName, term: customTerm, startYear: startYear)
+            await library.addCourse(name: trimmedName, term: customTerm, startYear: startYear, part: customPart)
         }
     }
 }

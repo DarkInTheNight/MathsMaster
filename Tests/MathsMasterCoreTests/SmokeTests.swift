@@ -107,7 +107,7 @@ import Testing
         for n in ["Variational Principles", "Optimisation"] {
             #expect(CourseTemplate.partIB.first { $0.name == n }?.term == .easter)
         }
-        #expect(CourseTemplate.partIB.count == 15)
+        #expect(CourseTemplate.partIB.count == 16)
     }
 }
 
