@@ -73,6 +73,22 @@ final class LibraryStore {
         }
     }
 
+    /// "Create a new library": makes `parent/name` (or reopens it if it already exists) under the
+    /// parent's security-scoped access, then uses it. An existing library is opened, never overwritten.
+    func createLibrary(named name: String, in parent: URL) async {
+        let scoped = parent.startAccessingSecurityScopedResource()
+        defer { if scoped { parent.stopAccessingSecurityScopedResource() } }
+        do {
+            let made = try LibraryFolderCreator.createFolder(named: name, in: parent)
+            AppLog.shared.info(made.existed ? "Library folder already existed: opening it" : "Created library folder")
+            try location.save(pickedFolder: made.url)
+            await open(made.url)
+        } catch {
+            AppLog.shared.error("Creating library folder failed: \(error)")
+            phase = .failed("Couldn't create the library folder: \(error.localizedDescription)")
+        }
+    }
+
     func forgetFolder() {
         location.forget()
         rootURL = nil

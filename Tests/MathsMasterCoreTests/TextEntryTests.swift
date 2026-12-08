@@ -172,6 +172,20 @@ import Testing
         #expect(letters.count == 26)
     }
 
+    @Test func symbolPageHasLatexKeys() {
+        var kb = InAppKeyboard()
+        kb.page = .symbols
+        let chars = Set(kb.rows().flatMap { $0 }.compactMap { key -> String? in
+            if case .character(let c) = key { return c } else { return nil }
+        })
+        for needed in ["\\", "{", "}", "^", "_", "(", ")", "[", "]", "\\(", "\\)", "\\[", "\\]"] {
+            #expect(chars.contains(needed), "missing \(needed)")
+        }
+        var text = ""
+        kb.press(.character("\\("), text: &text)
+        #expect(text == "\\(")
+    }
+
     @Test func snippetsAppendText() {
         var kb = InAppKeyboard(multiline: true, autoCapitalise: false)
         var text = "x = "
