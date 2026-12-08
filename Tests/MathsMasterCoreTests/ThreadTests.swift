@@ -301,6 +301,9 @@ import Testing
         #expect(m.contains("> \\(\\sum \\int f_n\\)"))
         #expect(m.hasSuffix("why can we swap them?"))
         #expect(ThreadPrompts.compose(question: "", quote: "line").contains("Can you explain this?"))
+        #expect(ThreadPrompts.wireText(question: "", quote: nil, hasInk: true) == ThreadPrompts.inkQuestion)
+        #expect(ThreadPrompts.wireText(question: "why", quote: nil, hasInk: true) == "why\n\n" + ThreadPrompts.inkQuestion)
+        #expect(ThreadPrompts.wireText(question: "why", quote: nil, hasInk: false) == "why")
         #expect(ThreadPrompts.plainText(fromHTML: "Let \\(x\\) be<br>real &lt; 1<b>!</b>") == "Let \\(x\\) be\nreal < 1!")
     }
 }
