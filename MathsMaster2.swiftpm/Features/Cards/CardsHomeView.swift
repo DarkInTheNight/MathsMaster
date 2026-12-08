@@ -5,6 +5,8 @@ struct CardsHomeView: View {
     @Environment(CardStore.self) private var store
     @Environment(LibraryStore.self) private var library
     @Environment(\.openRoute) private var openRoute
+    // CI screenshots only: MM_SMOKE_SCREEN=anki opens the import sheet.
+    @State private var showingAnkiImport = ProcessInfo.processInfo.environment["MM_SMOKE_SCREEN"] == "anki"
 
     var body: some View {
         ScrollView {
@@ -34,6 +36,7 @@ struct CardsHomeView: View {
                 HStack {
                     Button { openRoute(.cardBrowser(courseID: nil)) } label: { Label("All cards", systemImage: "list.bullet.rectangle") }
                     NavigationLink { StatsView() } label: { Label("Statistics", systemImage: "chart.bar") }
+                    Button { showingAnkiImport = true } label: { Label("Import from Anki", systemImage: "square.and.arrow.down") }
                 }.buttonStyle(.bordered)
             }
             .padding(24)
@@ -42,6 +45,7 @@ struct CardsHomeView: View {
         }
         .background(Theme.background)
         .navigationTitle("Cards")
+        .sheet(isPresented: $showingAnkiImport) { AnkiImportView() }
     }
 }
 
