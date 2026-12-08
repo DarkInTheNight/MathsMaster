@@ -1,0 +1,209 @@
+import Foundation
+import CryptoKit
+
+/// What goes into the VPS mirror and what stays out (server/API.md "Recommended sync loop").
+enum BackupRules {
+    /// Top-level folders that are generated or per-install noise.
+    static let excludedTopLevel: Set<String> = ["Logs", "Exports"]
+
+    /// `path` is library-relative with "/" separators.
+    static func shouldUpload(_ path: String) -> Bool {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard let name = parts.last else { return false }
+        if let top = parts.first, parts.count > 1, excludedTopLevel.contains(top) { return false }
+        // Hidden names cover .DS_Store, .trash/, .open-<install> heartbeats and iCloud placeholders.
+        if parts.contains(where: { $0.hasPrefix(".") }) { return false }
+        if name.hasSuffix("~") || name.hasSuffix(".tmp") || name.hasSuffix(".icloud") { return false }
+        return true
+    }
+
+    /// Small, important files go first so a dropped connection still leaves Claude something to work with.
+    static func priority(_ path: String) -> Int {
+        if path == LibraryLayout.manifestFile || path == LibraryLayout.cardGuidelinesFile { return 0 }
+        if path.hasSuffix("/cards.json") || path.hasSuffix("/ai-instructions.md") || path.hasSuffix("/course.json") { return 1 }
+        return 2
+    }
+}
+
+struct BackupLocalFile: Hashable, Sendable {
+    var path: String
+    var url: URL
+    var size: Int64
+    var modified: Date
+}
+
+struct BackupProgress: Hashable, Sendable {
+    enum Phase: String, Sendable { case scanning, comparing, uploading, done }
+    var phase: Phase
+    var done: Int
+    var total: Int
+    var currentPath: String?
+}
+
+struct BackupReport: Hashable, Sendable {
+    struct Failure: Hashable, Sendable { var path: String; var message: String }
+    var scanned = 0
+    var uploaded = 0
+    var skipped = 0
+    /// iCloud files that weren't on the device yet (a download was requested); they're picked up next run.
+    var notDownloaded = 0
+    var bytesUploaded: Int64 = 0
+    var failures: [Failure] = []
+    var finished = Date()
+
+    var isClean: Bool { failures.isEmpty && notDownloaded == 0 }
+
+    var summary: String {
+        var text = uploaded == 0 ? "Up to date (\(scanned) files checked)" : "Uploaded \(uploaded) of \(scanned) files"
+        if !failures.isEmpty { text += ", \(failures.count) failed" }
+        if notDownloaded > 0 { text += ", \(notDownloaded) still downloading from iCloud" }
+        return text
+    }
+}
+
+/// Hashes cached by size + modification time, so unchanged files are never re-read.
+struct HashCache: Codable, Sendable {
+    struct Entry: Codable, Hashable, Sendable { var size: Int64; var modified: Double; var sha256: String }
+    var entries: [String: Entry] = [:]
+
+    static func load(from url: URL?) -> HashCache {
+        guard let url, let data = try? Data(contentsOf: url), let cache = try? JSONDecoder().decode(HashCache.self, from: data) else { return HashCache() }
+        return cache
+    }
+
+    func save(to url: URL?) {
+        guard let url, let data = try? JSONEncoder().encode(self) else { return }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
+    }
+
+    func hash(for file: BackupLocalFile) -> String? {
+        guard let e = entries[file.path], e.size == file.size, e.modified == file.modified.timeIntervalSince1970 else { return nil }
+        return e.sha256
+    }
+
+    mutating func store(_ sha: String, for file: BackupLocalFile) {
+        entries[file.path] = Entry(size: file.size, modified: file.modified.timeIntervalSince1970, sha256: sha)
+    }
+}
+
+enum BackupHashing {
+    /// Streamed SHA-256 (1 MB at a time), hex.
+    static func sha256Hex(of url: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// Mirrors the library folder to the VPS: `GET /v1/manifest`, hash (cached), `PUT` what differs.
+/// Never deletes anything on the server (it keeps its own trash and nightly snapshots; a stale file is harmless).
+/// The server takes one `PUT` per file up to `MM_MAX_UPLOAD_MB` (1 GB), so large PDFs are streamed from disk in one request
+/// instead of being chunked.
+actor BackupEngine {
+    private let root: URL
+    private let client: VPSClient
+    private let cacheURL: URL?
+
+    init(root: URL, client: VPSClient, cacheURL: URL?) {
+        self.root = root
+        self.client = client
+        self.cacheURL = cacheURL
+    }
+
+    /// Lists the uploadable files under the root. iCloud placeholders are counted and asked to download.
+    /// Walks directories by name (no path-prefix arithmetic, so symlinked temp/iCloud paths can't confuse it).
+    func scan() -> (files: [BackupLocalFile], notDownloaded: Int) {
+        var files: [BackupLocalFile] = []
+        var notDownloaded = 0
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+        var stack: [(url: URL, relative: String)] = [(root, "")]
+        while let (directory, prefix) = stack.popLast() {
+            let items = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys, options: [])) ?? []
+            for url in items {
+                let name = url.lastPathComponent
+                if let real = LibraryLayout.realNameForICloudPlaceholder(name) {
+                    try? FileManager.default.startDownloadingUbiquitousItem(at: directory.appendingPathComponent(real))
+                    notDownloaded += 1
+                    continue
+                }
+                if name.hasPrefix(".") { continue }
+                let relative = prefix.isEmpty ? name : prefix + "/" + name
+                let values = try? url.resourceValues(forKeys: Set(keys))
+                if values?.isDirectory == true {
+                    if let top = relative.split(separator: "/").first, relative.contains("/") == false, BackupRules.excludedTopLevel.contains(String(top)) { continue }
+                    stack.append((url, relative))
+                } else if values?.isRegularFile == true {
+                    let path = relative.precomposedStringWithCanonicalMapping
+                    guard BackupRules.shouldUpload(path) else { continue }
+                    files.append(BackupLocalFile(path: path, url: url, size: Int64(values?.fileSize ?? 0),
+                                                 modified: values?.contentModificationDate ?? Date(timeIntervalSince1970: 0)))
+                }
+            }
+        }
+        return (files, notDownloaded)
+    }
+
+    /// Runs one backup pass. Throws for problems that make continuing pointless (offline, unauthorised, timeout);
+    /// per-file server errors are collected in the report.
+    func run(progress: @Sendable (BackupProgress) -> Void = { _ in }) async throws -> BackupReport {
+        var report = BackupReport()
+        progress(BackupProgress(phase: .scanning, done: 0, total: 0, currentPath: nil))
+        let (files, notDownloaded) = scan()
+        report.scanned = files.count
+        report.notDownloaded = notDownloaded
+
+        let manifest = try await client.manifest()
+        var remote: [String: String] = [:]
+        for entry in manifest.files { remote[entry.path.precomposedStringWithCanonicalMapping] = entry.sha256 ?? "" }
+
+        var cache = HashCache.load(from: cacheURL)
+        defer { cache.save(to: cacheURL) }
+
+        // Compare: hash (cached) and keep what the server doesn't have in this exact state.
+        var pending: [(file: BackupLocalFile, sha: String)] = []
+        for (index, file) in files.enumerated() {
+            try Task.checkCancellation()
+            progress(BackupProgress(phase: .comparing, done: index, total: files.count, currentPath: file.path))
+            do {
+                let sha: String
+                if let cached = cache.hash(for: file) { sha = cached } else {
+                    sha = try BackupHashing.sha256Hex(of: file.url)
+                    cache.store(sha, for: file)
+                }
+                if remote[file.path] == sha { report.skipped += 1 } else { pending.append((file, sha)) }
+            } catch {
+                report.failures.append(.init(path: file.path, message: "Couldn't read the file: \(error.localizedDescription)"))
+            }
+        }
+        pending.sort {
+            let (a, b) = (BackupRules.priority($0.file.path), BackupRules.priority($1.file.path))
+            return a != b ? a < b : $0.file.size < $1.file.size
+        }
+
+        for (index, item) in pending.enumerated() {
+            try Task.checkCancellation()
+            progress(BackupProgress(phase: .uploading, done: index, total: pending.count, currentPath: item.file.path))
+            do {
+                try await client.putFile(path: item.file.path, from: item.file.url, sha256: item.sha, modified: item.file.modified)
+                report.uploaded += 1
+                report.bytesUploaded += item.file.size
+            } catch let error as VPSError {
+                switch error {
+                case .server(_, let code, let message):
+                    // Per-file problem (bad path, hash changed while uploading, too large): note it, carry on.
+                    report.failures.append(.init(path: item.file.path, message: message.isEmpty ? code : message))
+                default:
+                    throw error   // offline, timeout, unauthorised, cancelled: stop the whole pass
+                }
+            }
+        }
+        report.finished = Date()
+        progress(BackupProgress(phase: .done, done: pending.count, total: pending.count, currentPath: nil))
+        return report
+    }
+}
