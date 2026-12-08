@@ -5,6 +5,23 @@ struct SettingsView: View {
     @State private var confirmForget = false
     @State private var showingDiagnostics = false
 
+    private struct TermYear { var startYear: Int; var title: String; var terms: [Term]; var estimated: Bool }
+
+    /// The library's own years plus any built-in years it doesn't have, oldest first.
+    private var termYears: [TermYear] {
+        var byStart: [Int: TermYear] = [:]
+        for (y, terms) in CambridgeCalendar.knownTerms {
+            byStart[y] = TermYear(startYear: y, title: AcademicYear.label(startYear: y), terms: terms,
+                                  estimated: CambridgeCalendar.estimatedStartYears.contains(y))
+        }
+        for year in library.manifest.years {
+            guard let y = year.startYear else { continue }
+            byStart[y] = TermYear(startYear: y, title: year.name, terms: year.terms,
+                                  estimated: CambridgeCalendar.estimatedStartYears.contains(y))
+        }
+        return byStart.values.sorted { $0.startYear < $1.startYear }
+    }
+
     var body: some View {
         Form {
             Section("Library") {
@@ -19,15 +36,17 @@ struct SettingsView: View {
                 }
             }
 
-            if let year = library.manifest.currentYear {
+            ForEach(termYears, id: \.startYear) { entry in
                 Section {
-                    ForEach(year.terms, id: \.name) { term in
+                    ForEach(entry.terms, id: \.name) { term in
                         LabeledContent(term.name.displayName, value: "\(format(term.start)) – \(format(term.end))")
                     }
                 } header: {
-                    Text(year.name)
+                    Text(entry.title)
                 } footer: {
-                    Text("Full Term dates. Week numbers on Today count from the first Thursday of Full Term.")
+                    Text(entry.estimated
+                        ? "Estimated Full Term dates (not yet confirmed). Week numbers count from the first Thursday of Full Term."
+                        : "Full Term dates. Week numbers on Today count from the first Thursday of Full Term.")
                 }
             }
 

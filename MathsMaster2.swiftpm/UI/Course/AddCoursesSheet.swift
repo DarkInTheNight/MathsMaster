@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Pick courses from the Part IB list, or add a custom one.
+/// Pick courses from the Part IA / Part IB lists, or add a custom one, into a chosen academic year.
 struct AddCoursesSheet: View {
     @Environment(LibraryStore.self) private var library
     @Environment(\.dismiss) private var dismiss
@@ -8,13 +8,32 @@ struct AddCoursesSheet: View {
     @State private var customName = ""
     @State private var customTerm: TermName = .michaelmas
     @State private var saving = false
+    @State private var part: TriposPart = .partIA
+    /// Starts at 2025–26 (Michaelmas 2025 onward), the earliest year in the table.
+    @State private var startYear: Int = CambridgeCalendar.knownTerms.keys.min() ?? 2025
 
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Picker("Part", selection: $part) {
+                        ForEach(TriposPart.allCases, id: \.self) { Text($0.displayName).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    Picker("Academic year", selection: $startYear) {
+                        ForEach(CambridgeCalendar.knownTerms.keys.sorted(), id: \.self) { y in
+                            let estimated = CambridgeCalendar.estimatedStartYears.contains(y)
+                            Text(AcademicYear.label(startYear: y) + (estimated ? " (dates estimated)" : "")).tag(y)
+                        }
+                    }
+                } footer: {
+                    if part == .partIA {
+                        Text("Part IA terms and lecture counts are approximate; edit a course after adding it.")
+                    }
+                }
                 ForEach(TermName.allCases, id: \.self) { term in
-                    Section("\(term.displayName) · Part IB") {
-                        ForEach(CourseTemplate.partIB.filter { $0.term == term }) { template in
+                    Section("\(term.displayName) · \(part.displayName)") {
+                        ForEach(CourseTemplate.catalogue(for: part).filter { $0.term == term }) { template in
                             let exists = library.manifest.courses.contains { $0.name == template.name && !$0.archived }
                             Toggle(isOn: binding(for: template.name, exists: exists)) {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -71,12 +90,12 @@ struct AddCoursesSheet: View {
     }
 
     private func add() async {
-        let templates = CourseTemplate.partIB.filter { selected.contains($0.name) }
+        let templates = CourseTemplate.all.filter { selected.contains($0.name) }
         if !templates.isEmpty {
-            await library.addCourses(from: templates)
+            await library.addCourses(from: templates, startYear: startYear)
         }
         if !trimmedName.isEmpty {
-            await library.addCourse(name: trimmedName, term: customTerm)
+            await library.addCourse(name: trimmedName, term: customTerm, startYear: startYear)
         }
     }
 }

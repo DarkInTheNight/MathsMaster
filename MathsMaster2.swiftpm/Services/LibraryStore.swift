@@ -118,11 +118,11 @@ final class LibraryStore {
     var today: CalendarDate { CalendarDate(Date()) }
 
     var termPosition: CambridgeCalendar.Position? {
-        manifest.currentYear.flatMap { CambridgeCalendar.position(of: today, in: $0) }
+        CambridgeCalendar.position(of: today, in: CambridgeCalendar.allTerms(libraryYears: manifest.years))
     }
 
     var currentTerm: TermName {
-        manifest.currentYear.map { CambridgeCalendar.currentTerm(on: today, in: $0) } ?? .michaelmas
+        CambridgeCalendar.currentTerm(on: today, in: CambridgeCalendar.allTerms(libraryYears: manifest.years))
     }
 
     // MARK: Courses
@@ -136,10 +136,11 @@ final class LibraryStore {
         }
     }
 
-    func addCourses(from templates: [CourseTemplate]) async {
+    /// `startYear`: the academic year (Michaelmas start) to add into; nil = the current year.
+    func addCourses(from templates: [CourseTemplate], startYear: Int? = nil) async {
         var added: [Course] = []
         for t in templates where !manifest.courses.contains(where: { $0.name == t.name && !$0.archived }) {
-            added.append(manifest.addCourse(name: t.name, term: t.term, lectures: t.lectures))
+            added.append(manifest.addCourse(name: t.name, term: t.term, lectures: t.lectures, startYear: startYear))
         }
         await saveManifest()
         for course in added { await createCourseFolder(course) }
@@ -147,8 +148,8 @@ final class LibraryStore {
     }
 
     @discardableResult
-    func addCourse(name: String, term: TermName, lectures: Int? = nil, colour: CourseColour? = nil) async -> Course {
-        let course = manifest.addCourse(name: name, term: term, lectures: lectures, colour: colour)
+    func addCourse(name: String, term: TermName, lectures: Int? = nil, colour: CourseColour? = nil, startYear: Int? = nil) async -> Course {
+        let course = manifest.addCourse(name: name, term: term, lectures: lectures, colour: colour, startYear: startYear)
         await saveManifest()
         await createCourseFolder(course)
         return course

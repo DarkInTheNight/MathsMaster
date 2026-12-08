@@ -109,7 +109,7 @@ struct CoursePageView: View {
 
     private var subtitle: String {
         var parts = [course.term.displayName]
-        if let year = library.manifest.currentYear?.term(course.term)?.start.year { parts[0] += " \(year)" }
+        if let year = (library.manifest.year(id: course.yearID) ?? library.manifest.currentYear)?.term(course.term)?.start.year { parts[0] += " \(year)" }
         if let lectures = course.lectures { parts.append("\(lectures) lectures") }
         return parts.joined(separator: " · ")
     }

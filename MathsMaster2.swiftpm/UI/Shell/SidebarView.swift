@@ -16,9 +16,10 @@ struct SidebarView: View {
                 Label("Inbox", systemImage: "tray").tag(SidebarItem.inbox)
             }
 
-            ForEach(TermName.allCases, id: \.self) { term in
+            ForEach(library.manifest.sidebarYears) { year in
+              ForEach(TermName.allCases, id: \.self) { term in
                 Section(isExpanded: expandedBinding(term)) {
-                    let courses = library.manifest.courses(in: term)
+                    let courses = library.manifest.courses(in: term, yearID: year.id)
                     ForEach(courses) { course in
                         CourseRow(course: course)
                             .tag(SidebarItem.course(course.id))
@@ -32,8 +33,9 @@ struct SidebarView: View {
                         }
                     }
                 } header: {
-                    Text(termHeader(term))
+                    Text(termHeader(term, year: year))
                 }
+              }
             }
 
             Section("Library") {
@@ -77,8 +79,8 @@ struct SidebarView: View {
         )
     }
 
-    private func termHeader(_ term: TermName) -> String {
-        if let year = library.manifest.currentYear?.term(term)?.start.year {
+    private func termHeader(_ term: TermName, year: AcademicYear) -> String {
+        if let year = year.term(term)?.start.year {
             return "\(term.displayName) \(year)"
         }
         return term.displayName
