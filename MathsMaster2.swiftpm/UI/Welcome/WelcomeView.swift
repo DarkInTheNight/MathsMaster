@@ -25,6 +25,7 @@ struct WelcomeView: View {
                 Panel {
                     VStack(alignment: .leading, spacing: 14) {
                         step("1.circle.fill", "In the picker, open iCloud Drive and create a folder called **MathsMaster** (or choose it if it already exists).")
+                        step("keyboard", "If the keyboard doesn't appear when you name the new folder (a Swift Playgrounds bug), create **MathsMaster** in the Files app first, then come back and choose it.")
                         step("2.circle.fill", "Do the same in every copy of the app (Playgrounds and the installed app). They all share this folder.")
                         step("icloud.and.arrow.down", "Tip: in the Files app, long-press the folder and choose **Keep Downloaded** so everything works offline.")
                     }

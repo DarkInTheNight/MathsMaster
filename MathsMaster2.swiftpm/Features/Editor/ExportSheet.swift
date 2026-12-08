@@ -23,8 +23,7 @@ struct ExportSheet: View {
             Form {
                 if options.handIn {
                     Section {
-                        TextField("Your name", text: $name)
-                            .textContentType(.name)
+                        TextEntryField("Your name", text: $name, kind: .name)
                     } header: {
                         Text("Hand-in")
                     } footer: {

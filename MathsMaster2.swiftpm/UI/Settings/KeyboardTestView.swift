@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import GameController
 
 /// Diagnostic for "the software keyboard never appears". Three fields (SwiftUI, SwiftUI with
 /// @FocusState, and a bare UIKit UITextField) plus live keyboard notifications and the system's
@@ -9,13 +8,20 @@ struct KeyboardTestView: View {
     @State private var plain = ""
     @State private var focused = ""
     @State private var uikit = ""
+    @State private var appField = ""
     @FocusState private var focusedField: Bool
-    @State private var events: [String] = []
-    @State private var hardwareKeyboard = GCKeyboard.coalesced != nil
+    private var entry: TextEntryController { TextEntryController.shared }
 
     var body: some View {
         Form {
-            Section("1 · SwiftUI TextField") {
+            Section {
+                TextEntryField("Type here: the app's own text field", text: $appField, kind: .name)
+            } header: {
+                Text("App text field (used everywhere in the app)")
+            } footer: {
+                Text("If the system keyboard doesn't appear within a second, the in-app keyboard opens instead. The keyboard button switches by hand.")
+            }
+            Section("1 · SwiftUI TextField (system keyboard only)") {
                 TextField("Tap and type here", text: $plain)
             }
             Section("2 · SwiftUI TextField + @FocusState") {
@@ -28,29 +34,22 @@ struct KeyboardTestView: View {
                     .frame(height: 36)
             }
             Section("What the system reports") {
-                LabeledContent("Hardware keyboard", value: hardwareKeyboard ? "CONNECTED" : "none")
+                LabeledContent("Hardware keyboard", value: entry.hardwareKeyboard ? "CONNECTED" : "none")
+                LabeledContent("On-screen keyboard height", value: "\(Int(entry.softwareKeyboardHeight)) pt")
+                LabeledContent("Typing mode", value: entry.mode.title)
+                LabeledContent("In-app keyboard remembered", value: entry.inAppPreferred ? "yes" : "no")
                 LabeledContent("Idiom", value: UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "other")
                 LabeledContent("Key window", value: UIApplication.shared.connectedScenes
                     .compactMap { ($0 as? UIWindowScene)?.keyWindow }.first == nil ? "none" : "present")
             }
-            Section("Keyboard events (will show / did show / will hide)") {
-                if events.isEmpty { Text("None yet. Tap a field.").foregroundStyle(.secondary) }
-                ForEach(Array(events.enumerated()), id: \.offset) { _, e in
+            Section("Keyboard events") {
+                if entry.events.isEmpty { Text("None yet. Tap a field.").foregroundStyle(.secondary) }
+                ForEach(Array(entry.events.enumerated()), id: \.offset) { _, e in
                     Text(e).font(.system(.footnote, design: .monospaced))
                 }
             }
         }
         .navigationTitle("Keyboard test")
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in note("will show") }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in note("did show") }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in note("will hide") }
-        .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidConnect)) { _ in hardwareKeyboard = true }
-        .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidDisconnect)) { _ in hardwareKeyboard = false }
-    }
-
-    private func note(_ text: String) {
-        events.insert("\(Date().formatted(date: .omitted, time: .standard)) \(text)", at: 0)
-        AppLog.shared.info("keyboard: \(text)")
     }
 }
 

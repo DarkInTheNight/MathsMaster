@@ -31,6 +31,8 @@ struct SettingsView: View {
                 }
             }
 
+            TypingSettingsSection()
+
             Section("This copy of the app") {
                 LabeledContent("Install ID", value: String(InstallIdentity.id.prefix(8)))
                 LabeledContent("Bundle", value: Bundle.main.bundleIdentifier ?? "—")
@@ -59,6 +61,28 @@ struct SettingsView: View {
 
     private func format(_ date: CalendarDate) -> String {
         date.date().formatted(.dateTime.day().month(.abbreviated).year())
+    }
+}
+
+/// Settings › Typing: system keyboard vs the in-app keyboard (UI/Components/TextEntryField.swift).
+struct TypingSettingsSection: View {
+    var body: some View {
+        @Bindable var entry = TextEntryController.shared
+        Section {
+            Picker("Keyboard", selection: $entry.mode) {
+                ForEach(TextEntryMode.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            if entry.mode == .automatic && entry.inAppPreferred {
+                Button("Try the system keyboard again") {
+                    entry.inAppPreferred = false
+                    entry.userChoseSystem = false
+                }
+            }
+        } header: {
+            Text("Typing")
+        } footer: {
+            Text("When the app runs inside Swift Playgrounds, iPadOS may not show its keyboard (a known Playgrounds bug). Automatic then switches to the app's own keyboard and remembers it. Every text field also has a keyboard button to switch by hand.")
+        }
     }
 }
 
