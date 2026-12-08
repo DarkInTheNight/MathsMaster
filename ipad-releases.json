@@ -1,5 +1,5 @@
 {
-  "counter": 3,
+  "counter": 4,
   "releases": [
     {
       "version": "0.1",
@@ -21,6 +21,13 @@
       "bundleID": "com.darkinthenight.mathsmaster.v0-3",
       "ref": "33503ed60c3c1828ae6882cc695734cfac550c20",
       "date": "2026-12-08T21:36:37Z"
+    },
+    {
+      "version": "0.4",
+      "name": "MathsMaster-v0.4",
+      "bundleID": "com.darkinthenight.mathsmaster.v0-4",
+      "ref": "aed7755e6610a288b56de987fd727390ae1c5211",
+      "date": "2026-12-08T23:34:45Z"
     }
   ]
 }
