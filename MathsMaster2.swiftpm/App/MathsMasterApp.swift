@@ -8,6 +8,7 @@ struct MathsMasterApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
+                .modifier(BackupAutoRunner())
                 .environment(library)
                 .environment(cardStore)
                 .task { await library.start() }

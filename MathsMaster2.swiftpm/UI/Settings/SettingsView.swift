@@ -52,6 +52,8 @@ struct SettingsView: View {
 
             TypingSettingsSection()
 
+            ServerSettingsSection()
+
             Section("This copy of the app") {
                 LabeledContent("Install ID", value: String(InstallIdentity.id.prefix(8)))
                 LabeledContent("Bundle", value: Bundle.main.bundleIdentifier ?? "—")

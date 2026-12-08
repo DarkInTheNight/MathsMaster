@@ -1,0 +1,110 @@
+import Foundation
+import Testing
+@testable import MathsMasterCore
+
+@Suite(.serialized) struct BackupEngineTests {
+    private func makeLibrary(_ files: [String: Data]) throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("mm-backup-\(UUID().uuidString)", isDirectory: true)
+        for (path, data) in files {
+            let url = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url)
+        }
+        return root
+    }
+
+    private func engine(_ root: URL, _ server: MockVPSServer, cache: URL? = nil) -> BackupEngine {
+        let client = VPSClient(configuration: VPSConfiguration(baseURL: URL(string: "https://vps.example.test")!, token: server.token),
+                               transport: MockVPSTransport(server: server))
+        return BackupEngine(root: root, client: client, cacheURL: cache)
+    }
+
+    @Test func rulesKeepNoiseOut() {
+        #expect(BackupRules.shouldUpload("library.json"))
+        #expect(BackupRules.shouldUpload("Courses/Linear Algebra/Lecture notes/LA notes.pdf"))
+        #expect(BackupRules.shouldUpload("Courses/LA/Lecture notes/LA notes.pdf.ink/pages/ABC.drawing"))
+        #expect(BackupRules.shouldUpload("Inbox/jobs/job_1.json"))
+        #expect(!BackupRules.shouldUpload(".open-1234"))
+        #expect(!BackupRules.shouldUpload("Courses/LA/.DS_Store"))
+        #expect(!BackupRules.shouldUpload(".trash/2026 old.pdf"))
+        #expect(!BackupRules.shouldUpload("Logs/abc.log"))
+        #expect(!BackupRules.shouldUpload("Exports/sheet.pdf"))
+        #expect(!BackupRules.shouldUpload("Courses/LA/.notes.pdf.icloud"))
+        #expect(BackupRules.priority("library.json") < BackupRules.priority("Courses/LA/notes.pdf"))
+    }
+
+    @Test func uploadsEverythingThenSkipsUnchangedFiles() async throws {
+        let root = try makeLibrary([
+            "library.json": Data("{}".utf8),
+            "AI/card-guidelines.md": Data("# rules".utf8),
+            "Courses/Linear Algebra/cards.json": Data("[]".utf8),
+            "Courses/Linear Algebra/Lecture notes/LA notes.pdf": Data(repeating: 7, count: 300_000),
+            ".open-abc": Data("x".utf8),
+            "Logs/a.log": Data("x".utf8),
+            ".trash/old.txt": Data("x".utf8),
+        ])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = MockVPSServer()
+        let cache = root.deletingLastPathComponent().appendingPathComponent("cache-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: cache) }
+
+        let first = try await engine(root, server, cache: cache).run()
+        #expect(first.uploaded == 4)
+        #expect(first.isClean)
+        #expect(server.storedPaths == ["AI/card-guidelines.md", "Courses/Linear Algebra/Lecture notes/LA notes.pdf",
+                                       "Courses/Linear Algebra/cards.json", "library.json"])
+        // the small important files go first
+        let puts = server.requests.filter { $0.hasPrefix("PUT") }
+        #expect(puts.first?.hasSuffix("library.json") == true || puts.first?.hasSuffix("card-guidelines.md") == true)
+        #expect(puts.last?.hasSuffix("LA notes.pdf") == true)
+
+        let second = try await engine(root, server, cache: cache).run()
+        #expect(second.uploaded == 0)
+        #expect(second.skipped == 4)
+        #expect(server.requests.filter { $0.hasPrefix("PUT") }.count == 4)   // no new uploads
+
+        // one file changes → only it goes up
+        try Data("[1]".utf8).write(to: root.appendingPathComponent("Courses/Linear Algebra/cards.json"))
+        let third = try await engine(root, server, cache: cache).run()
+        #expect(third.uploaded == 1)
+        #expect(server.fileData("Courses/Linear Algebra/cards.json") == Data("[1]".utf8))
+    }
+
+    @Test func existingMirrorFilesAreRecognisedWithoutACache() async throws {
+        let data = Data("{}".utf8)
+        let root = try makeLibrary(["library.json": data])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = MockVPSServer()
+        server.seed(path: "library.json", data: data)
+        let report = try await engine(root, server).run()
+        #expect(report.uploaded == 0)
+        #expect(report.skipped == 1)
+    }
+
+    @Test func offlineStopsTheWholePass() async throws {
+        let root = try makeLibrary(["library.json": Data("{}".utf8)])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = MockVPSServer()
+        server.failure = .notConnectedToInternet
+        do { _ = try await engine(root, server).run(); Issue.record("expected offline") }
+        catch let error as VPSError { #expect(error == .offline) }
+    }
+
+    @Test func wrongTokenIsReportedNotRetriedPerFile() async throws {
+        let root = try makeLibrary(["library.json": Data("{}".utf8), "a.txt": Data("a".utf8)])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = MockVPSServer()
+        let client = VPSClient(configuration: VPSConfiguration(baseURL: URL(string: "https://vps.example.test")!, token: "wrong"),
+                               transport: MockVPSTransport(server: server))
+        do { _ = try await BackupEngine(root: root, client: client, cacheURL: nil).run(); Issue.record("expected 401") }
+        catch let error as VPSError { if case .unauthorized = error {} else { Issue.record("got \(error)") } }
+        #expect(server.requests.count == 1)
+    }
+
+    @Test func hashingMatchesTheServersView() throws {
+        let root = try makeLibrary(["x.bin": Data(repeating: 3, count: 2_500_000)])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sha = try BackupHashing.sha256Hex(of: root.appendingPathComponent("x.bin"))
+        #expect(sha == MockVPSServer.sha(Data(repeating: 3, count: 2_500_000)))
+    }
+}
