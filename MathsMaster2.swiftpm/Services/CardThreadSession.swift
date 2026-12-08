@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 /// One card's conversation with Claude: loads and saves the thread files, sends messages, receives the streamed reply
 /// (re-attaching after a dropped connection) and applies or dismisses Claude's proposed edits.
@@ -31,6 +32,7 @@ final class CardThreadSession {
     @ObservationIgnored private let clientProvider: @MainActor () throws -> VPSClient
     @ObservationIgnored private var storage: CardThreadStorage?
     @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var recordedRun: String?
 
     init(cardID: UUID, cardStore: CardStore, library: LibraryStore,
          clientProvider: @escaping @MainActor () throws -> VPSClient = { try VPSConnection.shared.makeClient() }) {
@@ -192,12 +194,12 @@ final class CardThreadSession {
     }
 
     private func listen(to stream: AsyncThrowingStream<VPSThreadEvent, Error>, message: ThreadMessage) async throws {
-        var recordedRun = message.runId
+        recordedRun = message.runId
         let reply = try await ThreadReplyRunner.collect(stream) { [weak self] reply in
             guard let self else { return }
             self.phase = .streaming(reply)
-            if recordedRun == nil, let run = reply.runId {
-                recordedRun = run
+            if self.recordedRun == nil, let run = reply.runId {
+                self.recordedRun = run
                 self.noteRun(run, for: message)
             }
         }
@@ -225,6 +227,7 @@ final class CardThreadSession {
 
     private func handle(_ error: Error, for message: ThreadMessage) async {
         let e = VPSError.from(error)
+        if e == .cancelled { phase = .idle; return }
         if e.code == "thread_busy" {
             // Claude is still writing the previous reply: wait for it instead of failing.
             if let client = try? clientProvider(), let thread = try? await client.thread(id: threadID),
@@ -257,6 +260,11 @@ final class CardThreadSession {
             transcribeError = e.userMessage
             return nil
         }
+    }
+
+    func attachmentImage(_ name: String) async -> UIImage? {
+        guard let data = await storage?.attachmentData(cardID: threadID, name: name) else { return nil }
+        return UIImage(data: data)
     }
 
     /// Forget the server's Claude session for this card (the saved thread stays); the next message starts fresh.
