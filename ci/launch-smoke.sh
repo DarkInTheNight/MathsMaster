@@ -83,7 +83,7 @@ run() { # name, extra env
 run first-launch ""
 run with-library "$LIB"
 # Extra screens for the PR screenshots (MM_SMOKE_SCREEN is a CI-only hook, inert on a device).
-for screen in course notebook review cards; do run "screen-$screen" "$LIB" "$screen"; done
+for screen in course notebook review cards inbox; do run "screen-$screen" "$LIB" "$screen"; done
 # Typing test: the course page's New notebook sheet opens with the in-app keyboard, which types
 # "Smoke typed" key by key (same code path as a tap) and presses Done ~20 s after the keys, after the
 # screenshot. The notebook must then exist in the library. (The system keyboard can't be tested here:
@@ -96,7 +96,7 @@ else echo "::error::Typing test: no notebook 'Smoke typed' was created with the 
 mkdir -p "$OUT/screenshots"
 cp "$OUT/first-launch.png" "$OUT/screenshots/1-welcome.png" 2>/dev/null
 cp "$OUT/with-library.png" "$OUT/screenshots/2-today.png" 2>/dev/null
-i=3; for screen in course notebook review cards typing; do cp "$OUT/screen-$screen.png" "$OUT/screenshots/$i-$screen.png" 2>/dev/null; i=$((i+1)); done
+i=3; for screen in course notebook review cards inbox typing; do cp "$OUT/screen-$screen.png" "$OUT/screenshots/$i-$screen.png" 2>/dev/null; i=$((i+1)); done
 xcrun simctl spawn "$UDID" log show --last 3m --style compact --predicate 'process == "MathsMaster2"' > "$OUT/app-log.txt" 2>/dev/null
 tail -80 "$OUT/app-log.txt"
 xcrun simctl shutdown "$UDID"; xcrun simctl delete "$UDID"

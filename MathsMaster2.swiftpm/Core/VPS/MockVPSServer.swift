@@ -196,7 +196,7 @@ final class MockVPSServer: @unchecked Sendable {
     private func resultJSON(_ kind: VPSJobKind) -> String {
         switch kind {
         case .generateCards:
-            return #"{"cards": [{"id": "11111111-1111-1111-1111-111111111111", "front": "State Cayley–Hamilton", "back": "…", "label": "Theorem", "lecture": 14, "tags": [], "status": "new", "lint": []}], "report": {"summary": "1 card", "possibleErrors": [], "unclear": [], "notDone": []}}"#
+            return #"{"cards": [{"id": "11111111-1111-1111-1111-111111111111", "front": "State Cayley–Hamilton", "back": "<b>Statement:</b> \\(\\chi_A(A) = 0\\).", "label": "Theorem", "lecture": 14, "source": {"document": "Lecture notes/LA notes.pdf", "page": 61}, "tags": [], "status": "new", "origin": {"kind": "claude", "job": "job_mock_1"}, "lint": []}], "report": {"summary": "1 card", "possibleErrors": [{"document": "Lecture notes/LA notes.pdf", "page": 12, "text": "Rank–nullity has dim V where dim U is meant."}], "unclear": [{"document": "Lecture notes/LA notes.pdf", "page": 61, "reading": "[unclear in notes: read as λ]", "cardIndex": 0}], "notDone": []}}"#
         case .enhanceCards: return #"{"changes": [], "report": {}}"#
         case .explain: return #"{"html": "Because \\(x\\) converges."}"#
         case .checkAttempt: return #"{"verdict": "correct", "summary": "Fine.", "html": "<p>Fine.</p>", "issues": []}"#

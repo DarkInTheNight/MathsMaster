@@ -10,6 +10,7 @@ struct CoursePageView: View {
     @State private var importKind: DocumentKind = .lectureNotes
     @State private var showingImporter = false
     @State private var showingNewNotebook = false
+    @State private var makeCards: MakeCardsRequest?
 
     var body: some View {
         ScrollView {
@@ -28,6 +29,11 @@ struct CoursePageView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    makeCards = MakeCardsRequest(documentPath: nil)
+                } label: {
+                    Label("Make cards with Claude", systemImage: "sparkles")
+                }
                 Button {
                     openRoute(.review(.course(course.id)))
                 } label: {
@@ -54,6 +60,9 @@ struct CoursePageView: View {
                     }
                 }
             }
+        }
+        .sheet(item: $makeCards) { request in
+            GenerateCardsSheet(course: course, preselectedDocumentPath: request.documentPath)
         }
         .refreshable { await library.rescan(course) }
         .task(id: course.id) {
@@ -153,7 +162,9 @@ struct CoursePageView: View {
                 }
                 .buttonStyle(.plain)
             } else {
-                DocumentGrid(documents: documents) { _ in course.colour.color }
+                DocumentGrid(documents: documents, colourFor: { _ in course.colour.color }, makeCards: { document in
+                    makeCards = MakeCardsRequest(documentPath: "\(LibraryLayout.Shelf(kind: document.kind).rawValue)/\(document.fileURL.lastPathComponent)")
+                })
             }
         }
     }
@@ -172,4 +183,10 @@ struct CoursePageView: View {
             CourseDeckSummaryView(course: course)
         }
     }
+}
+
+/// Opens the "Make cards with Claude" sheet, optionally with one document preselected.
+struct MakeCardsRequest: Identifiable {
+    let id = UUID()
+    var documentPath: String?
 }

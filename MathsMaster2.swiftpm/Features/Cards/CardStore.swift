@@ -96,6 +96,17 @@ final class CardStore {
         await writeDeck(card.courseID)
     }
 
+    /// Adds or replaces several cards (Inbox: accept all) and writes each affected deck once.
+    func saveMany(_ newCards: [Card]) async {
+        var courses = Set<UUID>()
+        for var card in newCards {
+            card.updatedAt = Date()
+            if let i = cards.firstIndex(where: { $0.id == card.id }) { cards[i] = card } else { cards.append(card) }
+            courses.insert(card.courseID)
+        }
+        for course in courses { await writeDeck(course) }
+    }
+
     func delete(_ card: Card) async {
         var c = card
         c.deletedAt = Date()
