@@ -9,7 +9,7 @@ enum LibraryFolderCreator {
         case notAFolder(String)
         var errorDescription: String? {
             switch self {
-            case .notAFolder(let name): return "A file called \\"\\(name)\\" already exists there. Choose another name."
+            case .notAFolder(let name): return "A file called \"\(name)\" already exists there. Choose another name."
             }
         }
     }
