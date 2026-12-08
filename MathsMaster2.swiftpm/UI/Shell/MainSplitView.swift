@@ -43,14 +43,14 @@ struct MainSplitView: View {
         .onChange(of: path.isEmpty) { if path.isEmpty { Task { await cardStore.load(from: library) } } }
     }
 
-    /// CI screenshots only: `MM_SMOKE_SCREEN` (today | course | typing | notebook | review | cards | settings)
+    /// CI screenshots only: `MM_SMOKE_SCREEN` (today | course | typing | notebook | review | cards | anki | settings)
     /// jumps to a screen after launch. The variable is never set on a real device, so this is inert.
     private func applySmokeScreen() async {
         guard let screen = ProcessInfo.processInfo.environment["MM_SMOKE_SCREEN"], !screen.isEmpty else { return }
         let course = library.manifest.courses.first
         switch screen {
         case "course", "typing": if let course { selection = .course(course.id) }
-        case "cards": selection = .cards
+        case "cards", "anki": selection = .cards
         case "settings": selection = .settings
         case "review":
             try? await Task.sleep(for: .milliseconds(400))

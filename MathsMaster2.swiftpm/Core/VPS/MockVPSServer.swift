@@ -25,6 +25,14 @@ final class MockVPSServer: @unchecked Sendable {
     var jobFailure: VPSRemoteFailure?
     /// Claude is signed in on the mock server.
     var claudeAvailable = true
+    /// The conversion returned by `GET /v1/imports/{id}/result` (default: `MockVPSServer.sampleImportResult`).
+    var importResultData = Data(MockVPSServer.sampleImportResult.utf8)
+    /// Media files served for imports, by name.
+    var importMedia: [String: Data] = ["diagram.png": Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])]
+    /// Imports report `running` this many times before `succeeded`.
+    var importRunningPolls = 0
+    /// Imports end `failed` with this error.
+    var importFailure: VPSRemoteFailure?
 
     init(token: String = "mm_test_token") { self.token = token }
 
@@ -68,7 +76,22 @@ final class MockVPSServer: @unchecked Sendable {
             imports[id] = query.first { $0.name == "filename" }?.value ?? "deck.apkg"
             return Reply(status: 202, body: Data(importJSON(id).utf8))
         case ("GET", _) where parts.count == 3 && parts[1] == "imports":
-            return imports[parts[2]] == nil ? error(404, "not_found", "No such import.") : json(importJSON(parts[2]))
+            guard imports[parts[2]] != nil else { return error(404, "not_found", "No such import.") }
+            if importRunningPolls > 0 {
+                importRunningPolls -= 1
+                return json(#"{"id": "\#(parts[2])", "status": "running", "filename": \#(quote(imports[parts[2]] ?? "")), "error": null}"#)
+            }
+            if let failure = importFailure {
+                return json(#"{"id": "\#(parts[2])", "status": "failed", "filename": \#(quote(imports[parts[2]] ?? "")), "error": {"code": "\#(failure.code)", "message": \#(quote(failure.message))}}"#)
+            }
+            return json(importJSON(parts[2]))
+        case ("GET", _) where parts.count == 4 && parts[1] == "imports" && parts[3] == "result":
+            return imports[parts[2]] == nil ? error(404, "not_found", "No such import.") : Reply(status: 200, body: importResultData)
+        case ("GET", _) where parts.count == 5 && parts[1] == "imports" && parts[3] == "media":
+            guard imports[parts[2]] != nil, let data = importMedia[parts[4]] else { return error(404, "not_found", "No such media file.") }
+            return Reply(status: 200, headers: ["Content-Type": "application/octet-stream"], body: data)
+        case ("DELETE", _) where parts.count == 3 && parts[1] == "imports":
+            return imports.removeValue(forKey: parts[2]) == nil ? error(404, "not_found", "No such import.") : Reply(status: 204)
         default: return error(404, "not_found", "No such endpoint.")
         }
     }
@@ -203,6 +226,44 @@ final class MockVPSServer: @unchecked Sendable {
         case .transcribe: return #"{"html": "\\(x^2\\)", "unclear": []}"#
         }
     }
+
+    /// A small synthetic conversion in the shape of server/API.md: one deck, three cards, an image, a few reviews.
+    static let sampleImportResult = #"""
+    {"schemaVersion": 1, "kind": "anki-import", "id": "imp_mock_1",
+     "source": {"format": "anki21b", "schema": 18, "filename": "Methods.apkg"},
+     "summary": {"decks": 1, "cards": 3, "notes": 3, "reviews": 6, "media": 1, "suspended": 0, "cardsWithWarnings": 0},
+     "decks": [{"id": "1795318240149", "name": "IB::Methods", "cardCount": 3, "reviewCount": 6, "suggestedCourseId": "c-methods",
+                "scheduler": {"fsrsEnabled": true, "fsrsParams": [0.212, 1.2931, 2.3065, 8.2956, 6.4133, 0.8334, 3.0194, 0.001, 1.8722, 0.1666, 0.796, 1.4835, 0.0614, 0.2629, 1.6483, 0.6014, 1.8729, 0.5425, 0.0912, 0.0658, 0.1542], "fsrsVersion": 6, "desiredRetention": 0.92}}],
+     "cards": [
+      {"id": "57a4c06b-625f-5089-bea8-408fd4116648", "deck": "1795318240149",
+       "front": "Statement and Proof of the Cayley\\(-\\)Hamilton Theorem",
+       "back": "<b>Statement:</b> if \\(\\chi_A(t) = \\det(tI - A)\\) then \\[\\chi_A(A) = 0.\\] <img src=\"diagram.png\">",
+       "tags": ["cayley-hamilton"], "label": "Theorem", "lecture": 14, "flagged": true, "suspended": false,
+       "origin": {"kind": "anki", "noteId": 1795318240212, "noteGuid": "G};A01]J3_", "cardId": 1795318240212, "ord": 0},
+       "anki": {"type": "review", "queue": "review", "intervalDays": 40, "reps": 4, "lapses": 0},
+       "warnings": [], "createdAt": "2026-09-01T04:00:00Z", "updatedAt": "2026-10-20T10:00:00Z"},
+      {"id": "22222222-2222-5222-8222-222222222222", "deck": "1795318240149", "front": "Definition of the rank of a matrix",
+       "back": "The dimension of the column space.", "tags": [], "label": "Definition", "lecture": null, "flagged": false, "suspended": true,
+       "origin": {"kind": "anki", "noteId": 1795318240213, "noteGuid": "H{B02", "cardId": 1795318240213, "ord": 0},
+       "anki": {"type": "review", "queue": "suspended", "intervalDays": 12}, "warnings": [],
+       "createdAt": "2026-09-01T04:00:00Z", "updatedAt": "2026-09-01T04:00:00Z"},
+      {"id": "33333333-3333-5333-8333-333333333333", "deck": "1795318240149", "front": "Practice: diagonalise a 2x2 matrix",
+       "back": "Find eigenvalues, then eigenvectors.", "tags": [], "label": "Practice", "flagged": false, "suspended": false,
+       "origin": {"kind": "anki", "noteId": 1795318240214, "noteGuid": "I|C03"},
+       "anki": {"type": "new"}, "warnings": [], "createdAt": "2026-09-01T04:00:00Z", "updatedAt": "2026-09-01T04:00:00Z"}
+     ],
+     "reviews": [
+      {"id": "00000000-0000-5000-8000-000000000001", "card": "57a4c06b-625f-5089-bea8-408fd4116648", "t": "2026-09-23T03:30:40.395Z", "rating": 3, "ms": 41000, "session": null, "kind": "learn", "source": "anki",
+       "anki": {"revlogId": 1790134240395, "intervalDays": null, "intervalSeconds": 600, "type": 0}},
+      {"id": "00000000-0000-5000-8000-000000000002", "card": "57a4c06b-625f-5089-bea8-408fd4116648", "t": "2026-09-23T03:45:00.000Z", "rating": 3, "ms": 9000, "kind": "learn", "source": "anki", "anki": {"revlogId": 1790134240396, "intervalDays": 1}},
+      {"id": "00000000-0000-5000-8000-000000000003", "card": "57a4c06b-625f-5089-bea8-408fd4116648", "t": "2026-09-24T08:00:00.000Z", "rating": 3, "ms": 7000, "kind": "review", "source": "anki", "anki": {"revlogId": 1790134240397, "intervalDays": 3}},
+      {"id": "00000000-0000-5000-8000-000000000004", "card": "57a4c06b-625f-5089-bea8-408fd4116648", "t": "2026-10-20T08:00:00.000Z", "rating": 4, "ms": 5000, "kind": "review", "source": "anki", "anki": {"revlogId": 1790134240398, "intervalDays": 40}},
+      {"id": "00000000-0000-5000-8000-000000000005", "card": "22222222-2222-5222-8222-222222222222", "t": "2026-09-25T08:00:00.000Z", "rating": 1, "ms": 12000, "kind": "learn", "source": "anki", "anki": {"revlogId": 1790134240399}},
+      {"id": "00000000-0000-5000-8000-000000000006", "card": "99999999-9999-5999-8999-999999999999", "t": "2026-09-25T08:00:00.000Z", "rating": 3, "ms": 1000, "kind": "review", "source": "anki"}
+     ],
+     "media": [{"name": "diagram.png", "size": 8, "sha256": "x", "referencedBy": ["57a4c06b-625f-5089-bea8-408fd4116648"]}],
+     "warnings": []}
+    """#
 
     private func importJSON(_ id: String) -> String {
         """
