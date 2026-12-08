@@ -79,6 +79,7 @@ struct CardBrowserView: View {
     @Environment(LibraryStore.self) private var library
     @State private var search = ""
     @State private var editing: Card?
+    @State private var thread: ThreadRequest?
     @State private var filter: Filter = .all
     enum Filter: String, CaseIterable { case all = "All", flagged = "Flagged", suspended = "Suspended", new = "New" }
 
@@ -121,7 +122,9 @@ struct CardBrowserView: View {
                     }
                 }
                 .buttonStyle(.plain)
+                .contextMenu { Button { thread = ThreadRequest(cardID: card.id) } label: { Label("Talk to Claude about this card", systemImage: "bubble.left.and.bubble.right") } }
                 .swipeActions {
+                    Button { thread = ThreadRequest(cardID: card.id) } label: { Label("Claude", systemImage: "sparkles") }.tint(Theme.accent)
                     Button(role: .destructive) { Task { await store.delete(card) } } label: { Label("Delete", systemImage: "trash") }
                     Button { Task { var c = card; c.suspended.toggle(); await store.save(c) } } label: { Label("Suspend", systemImage: "pause") }
                     Button { Task { var c = card; c.flagged.toggle(); await store.save(c) } } label: { Label("Flag", systemImage: "flag") }.tint(Theme.hard)
@@ -136,6 +139,7 @@ struct CardBrowserView: View {
             .disabled(library.manifest.courses.isEmpty)
         }
         .sheet(item: $editing) { card in CardEditorView(card: card) { _ in } }
+        .fullScreenCover(item: $thread) { CardThreadView(request: $0) }
     }
 }
 

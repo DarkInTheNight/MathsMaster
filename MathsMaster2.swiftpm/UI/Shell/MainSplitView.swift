@@ -43,9 +43,10 @@ struct MainSplitView: View {
             await applySmokeScreen()
         }
         .onChange(of: path.isEmpty) { if path.isEmpty { Task { await cardStore.load(from: library) } } }
+        .modifier(ThreadSmokeHook())
     }
 
-    /// CI screenshots only: `MM_SMOKE_SCREEN` (today | course | typing | notebook | review | cards | inbox | settings)
+    /// CI screenshots only: `MM_SMOKE_SCREEN` (today | course | typing | notebook | review | cards | inbox | thread | settings)
     /// jumps to a screen after launch. The variable is never set on a real device, so this is inert.
     private func applySmokeScreen() async {
         guard let screen = ProcessInfo.processInfo.environment["MM_SMOKE_SCREEN"], !screen.isEmpty else { return }

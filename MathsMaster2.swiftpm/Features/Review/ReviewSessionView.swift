@@ -24,6 +24,8 @@ struct ReviewSessionView: View {
     @State private var section: Int?
     @State private var editing: Card?
     @State private var showEndConfirm = false
+    @State private var thread: ThreadRequest?
+    @State private var checker = AttemptChecker()
 
     private var current: Card? { index < queue.count ? queue[index] : nil }
 
@@ -50,6 +52,7 @@ struct ReviewSessionView: View {
         .sheet(item: $editing) { card in
             CardEditorView(card: card) { _ in }
         }
+        .fullScreenCover(item: $thread) { CardThreadView(request: $0) }
     }
 
     // MARK: Top bar
@@ -133,6 +136,9 @@ struct ReviewSessionView: View {
 
     private func answerPane(_ card: Card, media: URL?) -> some View {
         VStack(spacing: 0) {
+            AttemptMarkingPanel(card: card, checker: checker, mediaFolder: media) { summary in
+                thread = ThreadRequest(cardID: card.id, prefill: ThreadPrompts.discussMarking(summary: summary))
+            }
             let sections = CardText.sections(in: card.back)
             if !sections.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -151,6 +157,34 @@ struct ReviewSessionView: View {
     // MARK: Bottom bar
 
     private func bottomBar(_ card: Card, portrait: Bool) -> some View {
+        VStack(spacing: 8) {
+            if revealed { claudeRow(card) }
+            mainBar(card, portrait: portrait)
+        }
+        .padding(12)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .padding(12)
+    }
+
+    /// Explain, Discuss and Check my attempt (design plan §4.3 step 6).
+    private func claudeRow(_ card: Card) -> some View {
+        HStack(spacing: 10) {
+            Button { thread = ThreadRequest(cardID: card.id, prefill: ThreadPrompts.explain) } label: { Label("Explain", systemImage: "lightbulb") }
+            Button { thread = ThreadRequest(cardID: card.id) } label: { Label("Discuss", systemImage: "bubble.left.and.bubble.right") }
+            Button { checkAttempt(card) } label: { Label("Check my attempt", systemImage: "checkmark.bubble") }
+                .disabled(checker.isRunning || drawing.strokes.isEmpty)
+            if drawing.strokes.isEmpty { Text("Write an attempt first").font(.caption).foregroundStyle(Theme.ink2) }
+            Spacer()
+        }
+        .buttonStyle(.bordered)
+    }
+
+    private func checkAttempt(_ card: Card) {
+        guard let png = AttemptImage.png(from: drawing) else { return }
+        checker.check(card: card, png: png, library: library)
+    }
+
+    private func mainBar(_ card: Card, portrait: Bool) -> some View {
         HStack(spacing: 12) {
             if !revealed {
                 Button { drawing = PKDrawing() } label: { Image(systemName: "trash") }.buttonStyle(.bordered)
@@ -170,9 +204,6 @@ struct ReviewSessionView: View {
                 gradeButtons(card)
             }
         }
-        .padding(12)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .padding(12)
     }
 
     private func gradeButtons(_ card: Card) -> some View {
@@ -233,6 +264,7 @@ struct ReviewSessionView: View {
     }
 
     private func advance() {
+        checker.reset()
         index += 1
         revealed = false
         drawing = PKDrawing()
@@ -246,6 +278,7 @@ struct ReviewSessionView: View {
         done.removeAll { $0.id == last.1.id }
         // Remove the re-queued copy, if any, and go back.
         if queue.count > index, queue.last?.id == last.0.id, last.2 != queue.count - 1 { queue.removeLast() }
+        checker.reset()
         index = last.2
         revealed = false
         drawing = PKDrawing()
