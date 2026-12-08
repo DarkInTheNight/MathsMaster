@@ -33,12 +33,12 @@ enum ThreadReplyRunner {
     /// Reads a reply stream to its end, reporting each change. Throws what the stream throws (offline, busy, …);
     /// a stream that ends without `done` or `error` throws `.offline` (the connection dropped; the run continues on the server).
     static func collect(_ stream: AsyncThrowingStream<VPSThreadEvent, Error>, starting: ThreadReply = ThreadReply(),
-                        onUpdate: @Sendable (ThreadReply) -> Void) async throws -> ThreadReply {
+                        onUpdate: @MainActor @Sendable (ThreadReply) -> Void) async throws -> ThreadReply {
         var reply = starting
         do {
             for try await event in stream {
                 reply.apply(event)
-                onUpdate(reply)
+                await onUpdate(reply)
                 if reply.isFinished { break }
             }
         } catch {

@@ -17,6 +17,13 @@ enum ThreadPrompts {
         return "About this line of the card:\n> \(line.replacingOccurrences(of: "\n", with: "\n> "))\n\n\(body)"
     }
 
+    /// What goes over the wire: the owner's question (or just the Pencil note), with the quoted line in front.
+    static func wireText(question: String, quote: String?, hasInk: Bool) -> String {
+        var q = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        if hasInk { q = q.isEmpty ? inkQuestion : q + "\n\n" + inkQuestion }
+        return compose(question: q, quote: quote)
+    }
+
     /// Opens a thread from *Check my attempt* with a follow-up question about the marking.
     static func discussMarking(summary: String?) -> String {
         guard let s = summary?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else {
