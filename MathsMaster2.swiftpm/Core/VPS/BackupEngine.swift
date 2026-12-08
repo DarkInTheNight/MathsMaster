@@ -110,37 +110,40 @@ actor BackupEngine {
     private let cacheURL: URL?
 
     init(root: URL, client: VPSClient, cacheURL: URL?) {
-        self.root = root.resolvingSymlinksInPath()
+        self.root = root
         self.client = client
         self.cacheURL = cacheURL
     }
 
     /// Lists the uploadable files under the root. iCloud placeholders are counted and asked to download.
+    /// Walks directories by name (no path-prefix arithmetic, so symlinked temp/iCloud paths can't confuse it).
     func scan() -> (files: [BackupLocalFile], notDownloaded: Int) {
         var files: [BackupLocalFile] = []
         var notDownloaded = 0
-        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
-        guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys, options: []) else { return ([], 0) }
-        let rootPath = root.path
-        for case let url as URL in enumerator {
-            let name = url.lastPathComponent
-            if let real = LibraryLayout.realNameForICloudPlaceholder(name) {
-                let realURL = url.deletingLastPathComponent().appendingPathComponent(real)
-                try? FileManager.default.startDownloadingUbiquitousItem(at: realURL)
-                notDownloaded += 1
-                continue
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+        var stack: [(url: URL, relative: String)] = [(root, "")]
+        while let (directory, prefix) = stack.popLast() {
+            let items = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys, options: [])) ?? []
+            for url in items {
+                let name = url.lastPathComponent
+                if let real = LibraryLayout.realNameForICloudPlaceholder(name) {
+                    try? FileManager.default.startDownloadingUbiquitousItem(at: directory.appendingPathComponent(real))
+                    notDownloaded += 1
+                    continue
+                }
+                if name.hasPrefix(".") { continue }
+                let relative = prefix.isEmpty ? name : prefix + "/" + name
+                let values = try? url.resourceValues(forKeys: Set(keys))
+                if values?.isDirectory == true {
+                    if let top = relative.split(separator: "/").first, relative.contains("/") == false, BackupRules.excludedTopLevel.contains(String(top)) { continue }
+                    stack.append((url, relative))
+                } else if values?.isRegularFile == true {
+                    let path = relative.precomposedStringWithCanonicalMapping
+                    guard BackupRules.shouldUpload(path) else { continue }
+                    files.append(BackupLocalFile(path: path, url: url, size: Int64(values?.fileSize ?? 0),
+                                                 modified: values?.contentModificationDate ?? Date(timeIntervalSince1970: 0)))
+                }
             }
-            let values = try? url.resourceValues(forKeys: Set(keys))
-            if name.hasPrefix(".") {
-                if values?.isRegularFile != true { enumerator.skipDescendants() }
-                continue
-            }
-            guard values?.isRegularFile == true, url.path.hasPrefix(rootPath) else { continue }
-            let relative = String(url.path.dropFirst(rootPath.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                .precomposedStringWithCanonicalMapping
-            guard BackupRules.shouldUpload(relative) else { continue }
-            files.append(BackupLocalFile(path: relative, url: url, size: Int64(values?.fileSize ?? 0),
-                                         modified: values?.contentModificationDate ?? Date(timeIntervalSince1970: 0)))
         }
         return (files, notDownloaded)
     }
