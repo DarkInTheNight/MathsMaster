@@ -10,7 +10,6 @@ struct CoursePageView: View {
     @State private var importKind: DocumentKind = .lectureNotes
     @State private var showingImporter = false
     @State private var showingNewNotebook = false
-    @State private var newNotebookTitle = ""
 
     var body: some View {
         ScrollView {
@@ -46,21 +45,25 @@ struct CoursePageView: View {
                 AppLog.shared.error("PDF picker failed: \(error.localizedDescription)")
             }
         }
-        .alert("New notebook", isPresented: $showingNewNotebook) {
-            TextField("Title", text: $newNotebookTitle)
-            Button("Create") {
-                let title = newNotebookTitle
-                newNotebookTitle = ""
+        // A sheet, not an alert: alert text fields can't host the in-app keyboard (UI/Components/TextEntryField.swift).
+        .sheet(isPresented: $showingNewNotebook) {
+            NameEntrySheet(title: "New notebook", placeholder: "Title your notebook", confirmLabel: "Create") { title in
                 Task {
                     if let document = await library.createNotebook(in: course, title: title) {
                         openRoute(.document(document))
                     }
                 }
             }
-            Button("Cancel", role: .cancel) { newNotebookTitle = "" }
         }
         .refreshable { await library.rescan(course) }
-        .task(id: course.id) { await library.rescan(course) }
+        .task(id: course.id) {
+            await library.rescan(course)
+            // CI only: the launch smoke test types a notebook title with the in-app keyboard.
+            if ProcessInfo.processInfo.environment["MM_SMOKE_SCREEN"] == "typing" {
+                TextEntryController.shared.mode = .inAppKeyboard
+                showingNewNotebook = true
+            }
+        }
     }
 
     private var addMenu: some View {

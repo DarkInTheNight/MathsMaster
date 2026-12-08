@@ -13,7 +13,8 @@ struct CardEditorView: View {
     @State private var tagsText: String
     @State private var lectureText: String
     @State private var showPreview = true
-    @FocusState private var focus: Field?
+    /// The source field edited last (snippets from the system keyboard's bar go there).
+    @State private var focus: Field?
     private enum Field { case front, back }
 
     init(card: Card, onSave: @escaping (Card) -> Void) {
@@ -84,11 +85,8 @@ struct CardEditorView: View {
     private func field(_ title: String, text: Binding<String>, which: Field, minHeight: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.caption.weight(.bold)).foregroundStyle(Theme.ink2)
-            TextEditor(text: text)
-                .font(.system(.body, design: .monospaced))
-                .autocorrectionDisabled().textInputAutocapitalization(.never)
-                .focused($focus, equals: which)
-                .frame(minHeight: minHeight)
+            TextEntryField(title, text: text, kind: .code, multiline: true, minHeight: minHeight,
+                           snippets: snippets, onBeginEditing: { focus = which })
                 .padding(8)
                 .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
         }
@@ -119,9 +117,13 @@ struct CardEditorView: View {
             Picker("Label", selection: $card.label) {
                 ForEach(CardLabel.allCases, id: \.self) { Text($0.displayName).tag($0) }
             }
-            HStack {
-                Text("Lecture"); TextField("e.g. 14", text: $lectureText).keyboardType(.numberPad).frame(width: 80)
-                Text("Tags"); TextField("comma separated", text: $tagsText).textInputAutocapitalization(.never)
+            HStack(alignment: .top) {
+                Text("Lecture").frame(width: 64, alignment: .leading).padding(.top, 8)
+                TextEntryField("e.g. 14", text: $lectureText, kind: .number)
+            }
+            HStack(alignment: .top) {
+                Text("Tags").frame(width: 64, alignment: .leading).padding(.top, 8)
+                TextEntryField("comma separated", text: $tagsText)
             }
         }
         .padding(12)

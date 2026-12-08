@@ -99,6 +99,11 @@ struct CardBrowserView: View {
 
     var body: some View {
         List {
+            // Not `.searchable`: the search bar can't use the in-app keyboard (UI/Components/TextEntryField.swift).
+            HStack(alignment: .top) {
+                Image(systemName: "magnifyingglass").foregroundStyle(Theme.ink2).padding(.top, 8)
+                TextEntryField("Search cards", text: $search)
+            }
             Picker("Filter", selection: $filter) { ForEach(Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
                 .pickerStyle(.segmented)
             ForEach(shown) { card in
@@ -123,7 +128,6 @@ struct CardBrowserView: View {
                 }
             }
         }
-        .searchable(text: $search)
         .navigationTitle(courseID.flatMap { library.manifest.course($0)?.name } ?? "All cards")
         .toolbar {
             Button { editing = Card.new(courseID: courseID ?? library.manifest.courses.first?.id ?? UUID(), front: "", back: "") } label: {

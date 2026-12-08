@@ -48,7 +48,7 @@ struct AddCoursesSheet: View {
                     }
                 }
                 Section {
-                    TextField("Course name", text: $customName)
+                    TextEntryField("Course name", text: $customName, kind: .name)
                     Picker("Term", selection: $customTerm) {
                         ForEach(TermName.allCases, id: \.self) { Text($0.displayName).tag($0) }
                     }
