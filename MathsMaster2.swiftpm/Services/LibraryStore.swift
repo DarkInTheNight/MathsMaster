@@ -89,17 +89,9 @@ final class LibraryStore {
         AppLog.shared.attach(store)
         AppLog.shared.info("Opening library at \(root.path)")
         do {
-            let manifestURL = store.url(LibraryLayout.manifestFile)
-            if await store.exists(manifestURL) {
-                manifest = try await store.readJSON(LibraryManifest.self, at: manifestURL)
-            } else {
-                manifest = .makeNew()
-                for dir in LibraryLayout.standardDirectories {
-                    try await store.ensureDirectory(store.url(dir))
-                }
-                try await store.writeJSON(manifest, to: manifestURL)
-                AppLog.shared.info("Created a new library")
-            }
+            let opened = try LibraryBootstrap.openOrCreate(root: root)
+            manifest = opened.manifest
+            if opened.created { AppLog.shared.info("Created a new library") }
             await registerDevice()
             loadRecents()
             phase = .ready

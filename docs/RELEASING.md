@@ -10,28 +10,26 @@ Every merge to `main` runs `.github/workflows/release.yml`, which:
 
 No certificates or secrets are involved. SideStore re-signs the IPA on the iPad with your free Apple ID. You can also run the workflow by hand (Actions → Release → Run workflow).
 
-## Installing and updating with SideStore
+## Delivering to the iPad (Playgrounds): one new project name per version
 
-**SideStore source URL** (add this once):
+Playgrounds caches by project name and bundle ID, and updating a project in place in iCloud produced "(1)" duplicates and stale copies. So **every version is a new project**; an old one is never updated.
+
+**Captain, for every release** (from a clean checkout of the ref to ship, on the WSL machine, with `gh` logged in as the owner):
 
 ```
-https://raw.githubusercontent.com/DarkInTheNight/MathsMaster/sidestore-source/apps.json
+tools/deliver-ipad.sh [<git ref>]      # default HEAD; --dry-run builds and verifies only
+git add ipad-releases.json && git commit -m "Release vX.Y" # the counter lives in ipad-releases.json
 ```
 
-One-time setup from Windows (follow the official guide at docs.sidestore.io, which changes over time):
+The tool takes the next number (`0.N`), copies `MathsMaster2.swiftpm` from the ref to `MathsMaster-v0.N.swiftpm`, and rewrites only five lines of its `Package.swift` (package name, display name `MathsMaster v0.N`, bundle ID `com.darkinthenight.mathsmaster.v0-N`, version, build). It checks the result against git with `diff -r`, then:
 
-- *Fairly sure:* install iTunes and iCloud from apple.com (not the Microsoft Store versions), install SideStore's desktop helper (iloader, or AltServer-style tool the guide recommends), plug the iPad in, trust the computer, and use the tool to generate the **pairing file** and install SideStore with your free Apple ID.
-- *Fairly sure:* turn on Developer Mode on the iPad (Settings → Privacy & Security), and trust your Apple ID profile (Settings → General → VPN & Device Management).
-- *Best effort:* SideStore refreshes apps on-device using a loopback VPN (LocalDevVPN/StosVPN) and the pairing file you import into SideStore; the exact tools and screens change between versions.
-- Free Apple IDs expire apps after 7 days and allow 3 apps at once; SideStore auto-refreshes while the VPN is on.
+1. moves the folder whole into `iCloud Drive/Playgrounds/` (staged outside it first, never modified afterwards) and moves versions older than the newest 2 to `~/maths-master-icloud-backup-2026-11-24/Playgrounds/old-versions/` (moved, never deleted);
+2. pushes it as a new top-level folder to `DarkInTheNight/MathsMaster-ipad` `main`, keeping the latest 3 (older ones are removed by a normal commit, with a copy in `old-versions/from-ipad-repo/`);
+3. prints four lines to paste to the owner: new name, version, where, what changed.
 
-Then in SideStore: **Sources → + →** paste the URL above. MathsMaster2 appears; tap **Get/Install**. After each merge, pull to refresh the source and tap **Update**. First install can also be done by downloading the `.ipa` from the Releases page and opening it in SideStore.
+**Owner:** open **Files › iCloud Drive › Playgrounds › MathsMaster-v0.N** (or **Pull** in Working Copy on `MathsMaster-ipad`) and open it in Swift Playgrounds. Ignore older versions. The new app has a fresh sandbox: on first launch pick the existing `iCloud Drive/MathsMaster` folder. An existing library is opened as is, never overwritten.
 
-Note: the SideStore install has its own sandbox (separate from any Playgrounds copy); both use the iCloud library folder you pick in the app.
-
-## Fallback: Working Copy + Playgrounds
-
-Clone `MathsMaster-ipad` (the iPad-side mirror) in Working Copy and open the project in Swift Playgrounds as before. Playgrounds caches by **project name and bundle ID**, so anything delivered through Playgrounds needs a new project name and app ID for each fresh start (that is why the current identity is `MathsMaster2` / `com.darkinthenight.mathsmaster2`).
+SideStore is dropped for now. The GitHub release workflow still builds an unsigned IPA per merge; it is not used for delivery.
 
 ## Screenshots on every PR
 
