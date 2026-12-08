@@ -27,8 +27,9 @@ struct ThreadComposer: View {
                 TextEntryField("Ask Claude about this card…", text: $session.draft, multiline: true, minHeight: 56,
                                snippets: [("\\( \\)", "\\(\\)"), ("\\[ \\]", "\\[\\]")])
                     .padding(.horizontal, 10).padding(.vertical, 4)
-                    .frame(maxHeight: 150)
-                    .fixedSize(horizontal: false, vertical: true)
+                    // The system text box is greedy; the in-app keyboard (part of the field) needs its full height.
+                    .frame(maxHeight: TextEntryController.shared.activeInAppField == nil ? 150 : .infinity)
+                    .fixedSize(horizontal: false, vertical: TextEntryController.shared.activeInAppField == nil)
                     .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 Button { send() } label: { Image(systemName: "arrow.up.circle.fill").font(.system(size: 34)) }
                     .buttonStyle(.borderless)
