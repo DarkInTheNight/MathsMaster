@@ -2,8 +2,14 @@ import Foundation
 
 /// Tripos part a catalogue course belongs to.
 enum TriposPart: String, Codable, CaseIterable, Hashable, Sendable {
-    case partIA, partIB
-    var displayName: String { self == .partIA ? "Part IA" : "Part IB" }
+    case partIA, partIB, partII
+    var displayName: String {
+        switch self {
+        case .partIA: return "Part IA"
+        case .partIB: return "Part IB"
+        case .partII: return "Part II"
+        }
+    }
 }
 
 /// A starting list of Tripos courses for the "Add courses" sheet. Everything is editable.
@@ -31,10 +37,14 @@ struct CourseTemplate: Hashable, Identifiable, Sendable {
     }
 
     static func catalogue(for part: TriposPart) -> [CourseTemplate] {
-        part == .partIA ? partIA : partIB
+        switch part {
+        case .partIA: return partIA
+        case .partIB: return partIB
+        case .partII: return partII
+        }
     }
 
-    static let all: [CourseTemplate] = partIA + partIB
+    static let all: [CourseTemplate] = partIA + partIB + partII
 
     /// The template for `name`, current or a legacy name from an earlier catalogue.
     static func template(named name: String) -> CourseTemplate? {
@@ -102,41 +112,111 @@ struct CourseTemplate: Hashable, Identifiable, Sendable {
         CourseTemplate(name: "Optimisation", term: .easter, lectures: 12),
         CourseTemplate(name: "Computational Projects", term: .easter, lectures: 8),
     ]
+
+    /// Part II: the 10 C courses and 27 D courses of 2025–26 (Schedules "PART II" headings, terms and
+    /// lecture counts; the Part II lecture list of 4 Mar 2026 agrees):
+    /// https://web.archive.org/web/20260514131646/https://www.maths.cam.ac.uk/undergrad/files/lecturelist/current/Part_II.pdf
+    /// There are no Easter-term Part II lectures. Titles are the Schedules' headings, except that the
+    /// Part II "Numerical Analysis" is called "Numerical Analysis (Part II)" because the id (the name)
+    /// must differ from the Part IB course of the same title.
+    static let partII: [CourseTemplate] = [
+        // Michaelmas
+        CourseTemplate(name: "Number Theory", term: .michaelmas, lectures: 24, part: .partII),
+        CourseTemplate(name: "Automata and Formal Languages", term: .michaelmas, lectures: 24, part: .partII),
+        CourseTemplate(name: "Statistical Modelling", term: .michaelmas, lectures: 24, part: .partII),
+        CourseTemplate(name: "Classical Dynamics", term: .michaelmas, lectures: 24, part: .partII),
+        CourseTemplate(name: "Cosmology", term: .michaelmas, lectures: 24, part: .partII),
+        CourseTemplate(name: "Graph Theory", term: .michaelmas, lectures: 24, part: .partII),
+        CourseTemplate(name: "Galois Theory", term: .michaelmas, lectures: 24, part: .partII),
+        CourseTemplate(name: "Representation Theory", term: .michaelmas, lectures: 24, part: .partII),
+        CourseTemplate(name: "Algebraic Topology", term: .michaelmas, lectures: 24, part: .partII),
+        CourseTemplate(name: "Linear Analysis", term: .michaelmas, lectures: 24, part: .partII),
+        CourseTemplate(name: "Probability and Measure", term: .michaelmas, lectures: 24, part: .partII),
+        CourseTemplate(name: "Principles of Statistics", term: .michaelmas, lectures: 24, part: .partII),
+        CourseTemplate(name: "Stochastic Financial Models", term: .michaelmas, lectures: 24, part: .partII),
+        CourseTemplate(name: "Asymptotic Methods", term: .michaelmas, lectures: 16, part: .partII),
+        CourseTemplate(name: "Dynamical Systems", term: .michaelmas, lectures: 24, part: .partII),
+        CourseTemplate(name: "Principles of Quantum Mechanics", term: .michaelmas, lectures: 24, part: .partII),
+        CourseTemplate(name: "Electrodynamics", term: .michaelmas, lectures: 16, part: .partII),
+        CourseTemplate(name: "Fluid Dynamics II", term: .michaelmas, lectures: 24, part: .partII),
+        CourseTemplate(name: "Numerical Analysis (Part II)", term: .michaelmas, lectures: 24, part: .partII),
+        // Lent
+        CourseTemplate(name: "Topics in Analysis", term: .lent, lectures: 24, part: .partII),
+        CourseTemplate(name: "Coding and Cryptography", term: .lent, lectures: 24, part: .partII),
+        CourseTemplate(name: "Mathematical Biology", term: .lent, lectures: 24, part: .partII),
+        CourseTemplate(name: "Further Complex Methods", term: .lent, lectures: 24, part: .partII),
+        CourseTemplate(name: "Quantum Information and Computation", term: .lent, lectures: 24, part: .partII),
+        CourseTemplate(name: "Logic and Set Theory", term: .lent, lectures: 24, part: .partII),
+        CourseTemplate(name: "Number Fields", term: .lent, lectures: 16, part: .partII),
+        CourseTemplate(name: "Analysis of Functions", term: .lent, lectures: 24, part: .partII),
+        CourseTemplate(name: "Riemann Surfaces", term: .lent, lectures: 16, part: .partII),
+        CourseTemplate(name: "Algebraic Geometry", term: .lent, lectures: 24, part: .partII),
+        CourseTemplate(name: "Differential Geometry", term: .lent, lectures: 24, part: .partII),
+        CourseTemplate(name: "Applied Probability", term: .lent, lectures: 24, part: .partII),
+        CourseTemplate(name: "Mathematics of Machine Learning", term: .lent, lectures: 16, part: .partII),
+        CourseTemplate(name: "Integrable Systems", term: .lent, lectures: 16, part: .partII),
+        CourseTemplate(name: "Applications of Quantum Mechanics", term: .lent, lectures: 24, part: .partII),
+        CourseTemplate(name: "Statistical Physics", term: .lent, lectures: 24, part: .partII),
+        CourseTemplate(name: "General Relativity", term: .lent, lectures: 24, part: .partII),
+        CourseTemplate(name: "Waves", term: .lent, lectures: 24, part: .partII),
+    ]
 }
 
 extension Course {
-    /// The Tripos part for sidebar grouping: the stored one, else from the catalogue, else Part IB
-    /// (the owner's part) for custom courses that predate the `part` field.
-    var effectivePart: TriposPart {
-        part ?? CourseTemplate.template(named: name)?.part ?? .partIB
+    /// The Tripos part this course belongs to, if known: the stored one, else the catalogue's.
+    /// nil for custom courses saved before the `part` field existed.
+    var knownPart: TriposPart? {
+        part ?? CourseTemplate.template(named: name)?.part
     }
 }
 
 extension LibraryManifest {
-    /// Brings courses saved by an earlier catalogue up to date: renamed courses get their new
-    /// official name (folder and id untouched), a wrongly-termed untouched course gets the right
-    /// term, and `part` is filled in. Idempotent; returns true if anything changed (then save).
+    /// Version of the catalogue/year-part layout this code writes (`catalogueVersion`).
+    static let currentCatalogueVersion = 2
+
+    /// Brings courses saved by an earlier version up to date. Idempotent; returns true if anything
+    /// changed (then save). Ids and folders are never touched.
+    ///  * Renamed catalogue courses get their official name ("Algebra and Geometry" → "Groups").
+    ///  * A wrongly-termed, untouched course gets the right term.
+    ///  * `part` is filled in (catalogue part, else the part of the year the course sits in).
+    ///  * Once (catalogueVersion < 2): a course whose part differs from the part of its academic
+    ///    year moves to the year that part is mapped to, so it shows under the right year.
     @discardableResult
     mutating func migrateCatalogue() -> Bool {
         var changed = false
         for i in courses.indices {
             let current = courses[i].name
-            guard let template = CourseTemplate.template(named: current) else { continue }
-            if current != template.name,
-               !courses.contains(where: { $0.name == template.name && !$0.archived }) {
-                courses[i].name = template.name
-                changed = true
-            }
-            if courses[i].name == template.name {
-                if let old = template.previousTerm, courses[i].term == old {
+            if let template = CourseTemplate.template(named: current) {
+                if current != template.name,
+                   !courses.contains(where: { $0.name == template.name && !$0.archived }) {
+                    courses[i].name = template.name
+                    changed = true
+                }
+                if courses[i].name == template.name, let old = template.previousTerm, courses[i].term == old {
                     courses[i].term = template.term
                     changed = true
                 }
             }
             if courses[i].part == nil {
-                courses[i].part = template.part
+                let inYear = year(id: courses[i].yearID)?.startYear.flatMap { part(forStartYear: $0) }
+                if let p = CourseTemplate.template(named: courses[i].name)?.part ?? inYear {
+                    courses[i].part = p
+                    changed = true
+                }
+            }
+        }
+        if (catalogueVersion ?? 1) < 2 {
+            for i in courses.indices {
+                guard let p = courses[i].part,
+                      let currentStart = year(id: courses[i].yearID)?.startYear,
+                      let yearPart = part(forStartYear: currentStart), yearPart != p,
+                      let target = startYear(for: p),
+                      let targetYear = ensureYear(startYear: target) else { continue }
+                courses[i].yearID = targetYear.id
                 changed = true
             }
+            catalogueVersion = Self.currentCatalogueVersion
+            changed = true
         }
         return changed
     }

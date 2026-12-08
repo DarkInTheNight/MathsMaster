@@ -10,6 +10,12 @@ struct LibraryManifest: Codable, Hashable, Sendable {
     var years: [AcademicYear]
     var courses: [Course]
     var createdAt: Date
+    /// Which Tripos part is taken in each academic year, keyed by the year Michaelmas starts
+    /// ("2025" = 2025–26). nil/missing years use `LibraryManifest.defaultPartByStartYear`.
+    /// String keys because JSON objects can't have integer keys.
+    var yearParts: [String: TriposPart]? = nil
+    /// Layout version of the course catalogue / year-part data (see `migrateCatalogue`). nil = 1.
+    var catalogueVersion: Int? = nil
 
     /// The year that contains `day` (or the latest year that started before it, else the first).
     func year(containing day: CalendarDate) -> AcademicYear? {
@@ -19,14 +25,6 @@ struct LibraryManifest: Codable, Hashable, Sendable {
 
     /// The year the sidebar and Today treat as current: the one containing today.
     var currentYear: AcademicYear? { year(containing: CalendarDate(Date())) ?? years.last }
-
-    /// Years shown in the sidebar: the current year always, others only when they have courses.
-    var sidebarYears: [AcademicYear] {
-        let current = currentYear?.id
-        return years
-            .filter { y in y.id == current || courses.contains { c in c.yearID == y.id && !c.archived } }
-            .sorted { ($0.firstDay ?? .distantPast) < ($1.firstDay ?? .distantPast) }
-    }
 
     func year(id: UUID) -> AcademicYear? { years.first { $0.id == id } }
 
@@ -109,7 +107,7 @@ struct Course: Codable, Hashable, Identifiable, Sendable {
     var examDate: CalendarDate?
     var order: Int
     var archived: Bool = false
-    /// Tripos part, for sidebar grouping. nil in libraries saved before v0.3 (see `effectivePart`).
+    /// Tripos part, for sidebar grouping. nil in libraries saved before v0.3 (see `knownPart`).
     var part: TriposPart? = nil
 }
 

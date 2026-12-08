@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Pick courses from the Part IA / Part IB lists, or add a custom one, into a chosen academic year.
+/// Pick courses from the year's part list (IA, IB or II), or add a custom one, into a chosen academic year.
 struct AddCoursesSheet: View {
     @Environment(LibraryStore.self) private var library
     @Environment(\.dismiss) private var dismiss
@@ -8,33 +8,28 @@ struct AddCoursesSheet: View {
     @State private var customName = ""
     @State private var customTerm: TermName = .michaelmas
     @State private var saving = false
-    @State private var part: TriposPart
-    @State private var customPart: TriposPart
     @State private var startYear: Int
 
-    /// `startYear` / `part`: what the sidebar is showing, so courses land where the owner is looking.
-    init(startYear: Int? = nil, part: TriposPart = .partIB) {
-        _part = State(initialValue: part)
-        _customPart = State(initialValue: part)
+    /// `startYear`: the academic year the sidebar is showing, so courses land where the owner is looking.
+    /// The Tripos part follows from the year (Settings › "Which part are you doing in each year?").
+    init(startYear: Int? = nil) {
         _startYear = State(initialValue: startYear ?? CambridgeCalendar.knownTerms.keys.min() ?? 2025)
     }
+
+    private var part: TriposPart { SidebarLayout.resolvedPart(startYear: startYear, in: library.manifest) }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    Picker("Part", selection: $part) {
-                        ForEach(TriposPart.allCases, id: \.self) { Text($0.displayName).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
                     Picker("Academic year", selection: $startYear) {
                         ForEach(SidebarLayout.startYears(in: library.manifest), id: \.self) { y in
                             let estimated = CambridgeCalendar.estimatedStartYears.contains(y)
-                            Text(AcademicYear.label(startYear: y) + (estimated ? " (dates estimated)" : "")).tag(y)
+                            Text(SidebarLayout.yearLabel(startYear: y, in: library.manifest) + (estimated ? " (dates estimated)" : "")).tag(y)
                         }
                     }
                 } footer: {
-                    Text("Titles, terms and lecture counts follow the Faculty's \(CourseTemplate.catalogueYear) Schedules. Easter-term courses are examined in Part IB.")
+                    Text("Titles, terms and lecture counts follow the Faculty's \(CourseTemplate.catalogueYear) Schedules. Easter-term courses are examined in Part IB. Each year is one part; change that in Settings.")
                 }
                 ForEach(TermName.allCases, id: \.self) { term in
                     Section("\(term.displayName) · \(part.displayName)") {
@@ -54,9 +49,6 @@ struct AddCoursesSheet: View {
                 }
                 Section {
                     TextEntryField("Course name", text: $customName, kind: .name)
-                    Picker("Part", selection: $customPart) {
-                        ForEach(TriposPart.allCases, id: \.self) { Text($0.displayName).tag($0) }
-                    }
                     Picker("Term", selection: $customTerm) {
                         ForEach(TermName.allCases, id: \.self) { Text($0.displayName).tag($0) }
                     }
@@ -66,6 +58,7 @@ struct AddCoursesSheet: View {
                     Text("Each course gets its own folder in your library, with Lecture notes, Example sheets and Notebooks inside.")
                 }
             }
+            .onChange(of: startYear) { _, _ in selected = [] }
             .navigationTitle("Add courses")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -98,12 +91,12 @@ struct AddCoursesSheet: View {
     }
 
     private func add() async {
-        let templates = CourseTemplate.all.filter { selected.contains($0.name) }
+        let templates = CourseTemplate.catalogue(for: part).filter { selected.contains($0.name) }
         if !templates.isEmpty {
             await library.addCourses(from: templates, startYear: startYear)
         }
         if !trimmedName.isEmpty {
-            await library.addCourse(name: trimmedName, term: customTerm, startYear: startYear, part: customPart)
+            await library.addCourse(name: trimmedName, term: customTerm, startYear: startYear, part: part)
         }
     }
 }

@@ -36,6 +36,21 @@ struct SettingsView: View {
                 }
             }
 
+            Section {
+                ForEach(library.manifest.mappedStartYears, id: \.self) { y in
+                    Picker(AcademicYear.label(startYear: y), selection: Binding(
+                        get: { library.manifest.part(forStartYear: y) ?? .partIB },
+                        set: { p in Task { await library.setPart(p, forStartYear: y) } }
+                    )) {
+                        ForEach(TriposPart.allCases, id: \.self) { Text($0.displayName).tag($0) }
+                    }
+                }
+            } header: {
+                Text("Which part are you doing in each year?")
+            } footer: {
+                Text("Each year is one part and each part is taken once: choosing a part for one year swaps it with the year that had it. The sidebar shows the selected year's part. Courses you've already added stay in their year.")
+            }
+
             ForEach(termYears, id: \.startYear) { entry in
                 Section {
                     ForEach(entry.terms, id: \.name) { term in
