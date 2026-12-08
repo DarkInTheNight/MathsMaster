@@ -23,9 +23,12 @@ protocol InkCanvasControllerDelegate: AnyObject {
 final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolPickerObserver, UIGestureRecognizerDelegate {
     weak var delegate: InkCanvasControllerDelegate?
 
-    let canvas = PKCanvasView()
+    let canvas = PageBoundCanvasView()
     let toolPicker = PKToolPicker()
     private let pagesContainer = UIView()
+    /// Everything that isn't page (margins and gaps), painted over the ink in the colour of the
+    /// desk, so ink can't be seen off the page; see `PageSurroundView`.
+    private let surround = PageSurroundView()
 
     private(set) var layout = PageStackLayout(sizes: [])
     private var pageIDs: [UUID] = []
@@ -71,6 +74,19 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
         pagesContainer.layer.anchorPoint = .zero
         pagesContainer.layer.position = .zero
         canvas.insertSubview(pagesContainer, at: 0)
+
+        surround.isUserInteractionEnabled = false
+        surround.layer.anchorPoint = .zero
+        surround.layer.position = .zero
+        surround.deskColour = root.backgroundColor ?? .gray
+        canvas.addSubview(surround)
+
+        // The Pencil may only start a stroke on a page (stack coordinates = canvas point / zoom).
+        canvas.pencilMayTouch = { [weak self] point in
+            guard let self, self.layout.count > 0 else { return true }
+            let zoom = Double(max(self.canvas.zoomScale, 0.01))
+            return self.layout.pageIndex(containingX: Double(point.x) / zoom, y: Double(point.y) / zoom) != nil
+        }
 
         toolPicker.stateAutosaveName = "MathsMaster.editor.tools"
         toolPicker.addObserver(canvas)
@@ -130,6 +146,7 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         canvas.sendSubviewToBack(pagesContainer)
+        canvas.bringSubviewToFront(surround)
         let width = view.bounds.width
         guard width > 0, layout.count > 0 else { return }
         if width != lastLayoutWidth {
@@ -178,6 +195,7 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
         for view in pageViews.values { view.removeFromSuperview() }
         pageViews = [:]
         pagesContainer.bounds = CGRect(x: 0, y: 0, width: layout.width, height: layout.height)
+        surround.update(layout: layout)
 
         if let relativeZoom { pendingRelativeZoom = relativeZoom }
         if lastLayoutWidth > 0 {
@@ -191,13 +209,23 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
         }
     }
 
-    /// The canvas drawing cut into pages, in page coordinates. A stroke belongs to the page
-    /// under the middle of its bounds (strokes in a gap go to the nearer page).
+    /// The canvas drawing cut into pages, in page coordinates, with every stroke confined to the
+    /// pages: the part of a stroke that is off a page (in a margin, in a gap, past an edge) is
+    /// cut away, and a stroke that runs from one page into the next becomes one stroke per page.
+    /// So nothing outside a page is stored or exported, even if it got onto the canvas.
     func splitDrawing() -> [UUID: PKDrawing] {
         var buckets = Array(repeating: [PKStroke](), count: pageIDs.count)
         for stroke in canvas.drawing.strokes {
-            guard let i = layout.pageIndex(forY: Double(stroke.renderBounds.midY)) else { continue }
-            buckets[i].append(stroke)
+            let bounds = stroke.renderBounds
+            guard let home = layout.pageIndex(forY: Double(bounds.midY)) else { continue }
+            if layout.frames[home].contains(Rect(bounds)) {
+                buckets[home].append(stroke)  // the usual case: wholly inside its page
+                continue
+            }
+            guard let candidates = layout.pages(intersecting: Double(bounds.minY), Double(bounds.maxY)) else { continue }
+            for i in candidates where layout.frames[i].intersects(Rect(bounds)) {
+                buckets[i].append(contentsOf: Self.confine(stroke, to: layout.frames[i]))
+            }
         }
         var result: [UUID: PKDrawing] = [:]
         for (i, strokes) in buckets.enumerated() {
@@ -207,6 +235,93 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
                 : PKDrawing(strokes: strokes).transformed(using: CGAffineTransform(translationX: -frame.x, y: -frame.y))
         }
         return result
+    }
+
+    /// The parts of `stroke` inside `frame`, cut exactly at the edge (points on the edge are
+    /// interpolated, pressure and width with them). A stroke that is entirely inside comes back
+    /// untouched. Strokes with a mask (partly erased by the pixel eraser) are kept whole.
+    static func confine(_ stroke: PKStroke, to frame: Rect) -> [PKStroke] {
+        let controlPoints = Array(stroke.path)
+        guard !controlPoints.isEmpty else { return [] }
+        let transform = stroke.transform
+        let canvasPoints = controlPoints.map { (x: Double($0.location.applying(transform).x), y: Double($0.location.applying(transform).y)) }
+        let runs = PolylineClipper.clip(canvasPoints, to: frame)
+        if runs.count == 1, let run = runs.first, run.count == canvasPoints.count, run.allSatisfy({ $0.t == 0 }) { return [stroke] }
+        if stroke.mask != nil { return runs.isEmpty ? [] : [stroke] }
+        // Point sizes live in the stroke's own space; the new strokes use canvas space.
+        let scale = CGFloat(abs(transform.a * transform.d - transform.b * transform.c).squareRoot())
+        func lerp(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat { a + (b - a) * t }
+        return runs.map { run in
+            let points: [PKStrokePoint] = run.map { sample in
+                let a = controlPoints[sample.index]
+                let location = CGPoint(x: sample.x, y: sample.y)
+                let size = CGSize(width: a.size.width * scale, height: a.size.height * scale)
+                guard sample.t > 0, sample.index + 1 < controlPoints.count else {
+                    return PKStrokePoint(location: location, timeOffset: a.timeOffset, size: size, opacity: a.opacity,
+                                         force: a.force, azimuth: a.azimuth, altitude: a.altitude)
+                }
+                let b = controlPoints[sample.index + 1]
+                let t = CGFloat(sample.t)
+                return PKStrokePoint(
+                    location: location,
+                    timeOffset: a.timeOffset + (b.timeOffset - a.timeOffset) * Double(t),
+                    size: CGSize(width: lerp(a.size.width, b.size.width, t) * scale, height: lerp(a.size.height, b.size.height, t) * scale),
+                    opacity: lerp(a.opacity, b.opacity, t), force: lerp(a.force, b.force, t),
+                    azimuth: lerp(a.azimuth, b.azimuth, t), altitude: lerp(a.altitude, b.altitude, t))
+            }
+            return PKStroke(ink: stroke.ink, path: PKStrokePath(controlPoints: points, creationDate: stroke.path.creationDate),
+                            transform: .identity, mask: nil)
+        }
+    }
+
+    // MARK: Ink on the last page (auto-appending pages) and blank pages (export)
+
+    /// The strokes on page `index` that count as writing: how many, and how long (points).
+    func inkSummary(ofPage index: Int) -> InkSummary {
+        guard layout.frames.indices.contains(index) else { return .empty }
+        let frame = layout.frames[index]
+        var summary = InkSummary()
+        for stroke in canvas.drawing.strokes {
+            let bounds = stroke.renderBounds
+            guard layout.pageIndex(forY: Double(bounds.midY)) == index, frame.intersects(Rect(bounds)) else { continue }
+            let t = stroke.transform
+            let scale = abs(t.a * t.d - t.b * t.c).squareRoot()
+            var length: CGFloat = 0
+            var previous: CGPoint?
+            for point in stroke.path {
+                if let previous { length += hypot(point.location.x - previous.x, point.location.y - previous.y) }
+                previous = point.location
+            }
+            summary.strokeCount += 1
+            summary.totalLength += Double(length * scale)
+        }
+        return summary
+    }
+
+    /// Indices of the pages that have any ink (no cutting; a cheap pass for export decisions).
+    func pagesWithInk() -> Set<Int> {
+        var result = Set<Int>()
+        for stroke in canvas.drawing.strokes {
+            let bounds = stroke.renderBounds
+            if let i = layout.pageIndex(forY: Double(bounds.midY)), layout.frames[i].intersects(Rect(bounds)) { result.insert(i) }
+        }
+        return result
+    }
+
+    /// Adds pages after the last one without touching the ink, the undo stack or the zoom, so the
+    /// notebook can grow while the owner is writing. Returns false (and changes nothing) if the new
+    /// pages would move the existing ones (a wider page); the caller then reloads instead.
+    @discardableResult
+    func appendPages(ids: [UUID], sources newSources: [PageBackgroundSource]) -> Bool {
+        let newLayout = PageStackLayout(sizes: (sources + newSources).map { PageSize(width: Double($0.size.width), height: Double($0.size.height)) })
+        guard newLayout.width == layout.width, Array(newLayout.frames.prefix(layout.count)) == layout.frames else { return false }
+        pageIDs += ids
+        sources += newSources
+        layout = newLayout
+        pagesContainer.bounds = CGRect(x: 0, y: 0, width: layout.width, height: layout.height)
+        surround.update(layout: layout)
+        updateGeometry()
+        return true
     }
 
     // MARK: Zoom and geometry
@@ -235,6 +350,9 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
         let zoom = canvas.zoomScale
         pagesContainer.transform = CGAffineTransform(scaleX: zoom, y: zoom)
         pagesContainer.layer.position = .zero
+        surround.transform = CGAffineTransform(scaleX: zoom, y: zoom)
+        surround.layer.position = .zero
+        surround.setEdgeWidth(1 / zoom)
         let contentSize = CGSize(width: CGFloat(layout.width) * zoom, height: CGFloat(layout.height) * zoom)
         if canvas.contentSize != contentSize { canvas.contentSize = contentSize }
         // Centre the pages when they are narrower than the view; leave room for the tool picker.
@@ -321,5 +439,76 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
         true
+    }
+}
+
+extension Rect {
+    init(_ r: CGRect) {
+        self.init(x: Double(r.origin.x), y: Double(r.origin.y), width: Double(r.size.width), height: Double(r.size.height))
+    }
+}
+
+/// The canvas. Pencil touches that would start a stroke off the pages never reach it: the hit test
+/// answers nil for them, so PencilKit doesn't see the touch at all (no extra work per stroke, so no
+/// effect on latency). Fingers are untouched, so they still scroll and zoom everywhere.
+final class PageBoundCanvasView: PKCanvasView {
+    /// Whether a Pencil touch at this point of the canvas (scroll content coordinates) may draw.
+    var pencilMayTouch: ((CGPoint) -> Bool)?
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if let pencilMayTouch, let event, event.type == .touches,
+           let touches = event.allTouches,
+           touches.contains(where: { $0.type == .pencil && $0.phase != .ended && $0.phase != .cancelled }),
+           !pencilMayTouch(point) {
+            return nil
+        }
+        return super.hitTest(point, with: event)
+    }
+}
+
+/// The desk around the pages, drawn above the ink in the canvas's scrolling content: a rectangle
+/// the size of the whole stack with a hole for every page. Whatever ink sticks out over a page edge
+/// (the width of the pen at the edge, or a stroke that is still being drawn) is hidden behind it.
+/// A static shape that scrolls and zooms with the content, so it costs nothing while writing.
+final class PageSurroundView: UIView {
+    override class var layerClass: AnyClass { CAShapeLayer.self }
+
+    private let edges = CAShapeLayer()
+    private var shape: CAShapeLayer { layer as! CAShapeLayer }
+
+    var deskColour: UIColor = .gray {
+        didSet { shape.fillColor = deskColour.cgColor }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        shape.fillRule = .evenOdd
+        shape.fillColor = deskColour.cgColor
+        edges.fillColor = nil
+        edges.strokeColor = UIColor(white: 0, alpha: 0.22).cgColor
+        edges.lineWidth = 1
+        shape.addSublayer(edges)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    func update(layout: PageStackLayout) {
+        let size = CGSize(width: layout.width, height: layout.height)
+        bounds = CGRect(origin: .zero, size: size)
+        let desk = UIBezierPath(rect: CGRect(origin: .zero, size: size))
+        let outlines = UIBezierPath()
+        for f in layout.frames {
+            let r = CGRect(x: f.x, y: f.y, width: f.width, height: f.height)
+            desk.append(UIBezierPath(rect: r))
+            outlines.append(UIBezierPath(rect: r))
+        }
+        shape.path = desk.cgPath
+        edges.path = outlines.cgPath
+        edges.frame = bounds
+    }
+
+    /// Edge line width in content points (1 screen point at the current zoom).
+    func setEdgeWidth(_ width: CGFloat) {
+        if abs(edges.lineWidth - width) > 0.0001 { edges.lineWidth = width }
     }
 }
