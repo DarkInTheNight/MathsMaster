@@ -4,6 +4,7 @@ import SwiftUI
 struct MathsMasterApp: App {
     @State private var library = LibraryStore()
     @State private var cardStore = CardStore()
+    @State private var inbox = InboxStore()
 
     var body: some Scene {
         WindowGroup {
@@ -11,6 +12,7 @@ struct MathsMasterApp: App {
                 .modifier(BackupAutoRunner())
                 .environment(library)
                 .environment(cardStore)
+                .environment(inbox)
                 .task { await library.start() }
         }
     }

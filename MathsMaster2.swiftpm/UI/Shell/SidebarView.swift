@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SidebarView: View {
     @Environment(LibraryStore.self) private var library
+    @Environment(InboxStore.self) private var inbox
     @Binding var selection: SidebarItem?
     @State private var showingAddCourses = false
     @State private var expanded: Set<TermName> = []
@@ -14,6 +15,7 @@ struct SidebarView: View {
                 Label("Cards", systemImage: "rectangle.on.rectangle.angled").tag(SidebarItem.cards)
                 Label("Search", systemImage: "magnifyingglass").tag(SidebarItem.search)
                 Label("Inbox", systemImage: "tray").tag(SidebarItem.inbox)
+                    .badge(inbox.pendingCardCount)
             }
 
             ForEach(library.manifest.sidebarYears) { year in

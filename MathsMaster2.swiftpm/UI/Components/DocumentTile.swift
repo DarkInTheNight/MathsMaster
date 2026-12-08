@@ -64,6 +64,8 @@ struct DocumentTile: View {
 struct DocumentGrid: View {
     let documents: [DocumentSummary]
     let colourFor: (DocumentSummary) -> Color
+    /// Adds "Make cards with Claude" to each tile's context menu.
+    var makeCards: ((DocumentSummary) -> Void)?
 
     private let columns = [GridItem(.adaptive(minimum: 130, maximum: 170), spacing: 20, alignment: .top)]
 
@@ -74,6 +76,11 @@ struct DocumentGrid: View {
                     DocumentTile(document: document, colour: colourFor(document))
                 }
                 .buttonStyle(.plain)
+                .contextMenu {
+                    if let makeCards, document.kind != .notebook {
+                        Button { makeCards(document) } label: { Label("Make cards with Claude", systemImage: "sparkles") }
+                    }
+                }
             }
         }
     }

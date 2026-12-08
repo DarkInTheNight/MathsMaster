@@ -11,6 +11,7 @@ enum SidebarItem: Hashable {
 struct MainSplitView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(CardStore.self) private var cardStore
+    @Environment(InboxStore.self) private var inbox
     @State private var selection: SidebarItem? = .today
     @State private var path: [AppRoute] = []
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
@@ -38,12 +39,13 @@ struct MainSplitView: View {
         .environment(\.openRoute, OpenRouteAction { route in path.append(route) })
         .task {
             await cardStore.load(from: library)
+            await inbox.load(library: library, cardStore: cardStore)
             await applySmokeScreen()
         }
         .onChange(of: path.isEmpty) { if path.isEmpty { Task { await cardStore.load(from: library) } } }
     }
 
-    /// CI screenshots only: `MM_SMOKE_SCREEN` (today | course | typing | notebook | review | cards | settings)
+    /// CI screenshots only: `MM_SMOKE_SCREEN` (today | course | typing | notebook | review | cards | inbox | settings)
     /// jumps to a screen after launch. The variable is never set on a real device, so this is inert.
     private func applySmokeScreen() async {
         guard let screen = ProcessInfo.processInfo.environment["MM_SMOKE_SCREEN"], !screen.isEmpty else { return }
@@ -51,6 +53,7 @@ struct MainSplitView: View {
         switch screen {
         case "course", "typing": if let course { selection = .course(course.id) }
         case "cards": selection = .cards
+        case "inbox": selection = .inbox
         case "settings": selection = .settings
         case "review":
             try? await Task.sleep(for: .milliseconds(400))
@@ -76,8 +79,7 @@ struct MainSplitView: View {
             PlaceholderScreen(title: "Search", systemImage: "magnifyingglass",
                               message: "Search across notes, sheets, handwriting and cards is coming soon.")
         case .inbox:
-            PlaceholderScreen(title: "Inbox", systemImage: "tray",
-                              message: "Cards and changes proposed by Claude will wait here for you to accept.")
+            InboxView()
         case .course(let id):
             if let course = library.manifest.course(id) {
                 CoursePageView(course: course)
