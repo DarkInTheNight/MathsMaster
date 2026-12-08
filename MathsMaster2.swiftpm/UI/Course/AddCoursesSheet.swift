@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Pick courses from the Part IB / Part II lists, or add a custom one, into a chosen academic year.
+/// Pick courses from the Part IA / Part IB lists, or add a custom one, into a chosen academic year.
 struct AddCoursesSheet: View {
     @Environment(LibraryStore.self) private var library
     @Environment(\.dismiss) private var dismiss
@@ -8,13 +8,9 @@ struct AddCoursesSheet: View {
     @State private var customName = ""
     @State private var customTerm: TermName = .michaelmas
     @State private var saving = false
-    @State private var part: TriposPart = .partIB
-    @State private var startYear: Int = AddCoursesSheet.defaultStartYear
-    private static var defaultStartYear: Int {
-        let today = CalendarDate(Date())
-        return CambridgeCalendar.knownTerms.keys.sorted().last { CambridgeCalendar.knownTerms[$0]!.first!.start <= today }
-            ?? CambridgeCalendar.knownTerms.keys.min() ?? today.year
-    }
+    @State private var part: TriposPart = .partIA
+    /// Starts at 2025–26 (Michaelmas 2025 onward), the earliest year in the table.
+    @State private var startYear: Int = CambridgeCalendar.knownTerms.keys.min() ?? 2025
 
     var body: some View {
         NavigationStack {
@@ -31,8 +27,8 @@ struct AddCoursesSheet: View {
                         }
                     }
                 } footer: {
-                    if part == .partII {
-                        Text("Part II terms and lecture counts are approximate; edit a course after adding it.")
+                    if part == .partIA {
+                        Text("Part IA terms and lecture counts are approximate; edit a course after adding it.")
                     }
                 }
                 ForEach(TermName.allCases, id: \.self) { term in

@@ -87,11 +87,11 @@ import Testing
     @Test func addCourseIntoChosenYear() {
         var lib = LibraryManifest.makeNew()
         #expect(lib.years.count == 1)
-        let c = lib.addCourse(name: "Algebraic Topology", term: .michaelmas, startYear: 2027)
+        let c = lib.addCourse(name: "Numbers and Sets", term: .michaelmas, startYear: 2027)
         #expect(lib.years.count == 2)
         #expect(lib.year(id: c.yearID)?.startYear == 2027)
         // reusing the year doesn't duplicate it
-        _ = lib.addCourse(name: "Linear Analysis", term: .michaelmas, startYear: 2027)
+        _ = lib.addCourse(name: "Analysis I", term: .michaelmas, startYear: 2027)
         #expect(lib.years.count == 2)
         // unknown year falls back to the current one
         let d = lib.addCourse(name: "X", term: .lent, startYear: 2040)
@@ -102,7 +102,11 @@ import Testing
         let ib = CourseTemplate.partIB.map(\.name)
         #expect(ib.contains("Variational Principles") && ib.contains("Optimisation"))
         #expect(Set(CourseTemplate.all.map(\.name)).count == CourseTemplate.all.count)
-        #expect(CourseTemplate.partII.allSatisfy { $0.part == .partII })
+        #expect(CourseTemplate.partIA.allSatisfy { $0.part == .partIA })
+        #expect(CourseTemplate.partIB.allSatisfy { $0.part == .partIB })
+        for n in ["Variational Principles", "Optimisation"] {
+            #expect(CourseTemplate.partIB.first { $0.name == n }?.term == .easter)
+        }
         #expect(CourseTemplate.partIB.count == 15)
     }
 }
