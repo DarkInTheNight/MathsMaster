@@ -111,9 +111,9 @@ private func readDeck(_ io: DirIO) async throws -> DeckFile {
         #expect(due > (s.lastReview ?? .distantFuture))
         #expect(s.stability ?? 0 > 1)
         // A card whose only review was "Again" is still being learned; a card with no history stays new.
-        let again = try #require(states[UUID(uuidString: "22222222-2222-5222-8222-222222222222")])
+        let again = try #require(states[UUID(uuidString: "22222222-2222-5222-8222-222222222222")!])
         #expect(again.isLearning)
-        #expect(states[UUID(uuidString: "33333333-3333-5333-8333-333333333333")] == nil)
+        #expect(states[UUID(uuidString: "33333333-3333-5333-8333-333333333333")!] == nil)
     }
 
     @Test func reImportAddsNothingAndNeverDuplicates() async throws {
