@@ -135,7 +135,8 @@ import Testing
     @Test func migrationRenamesAndKeepsIDsAndFolders() {
         var m = legacyLibrary()
         let before = m.courses
-        #expect(m.migrateCatalogue())
+        let changed = m.migrateCatalogue()
+        #expect(changed)
         #expect(m.courses.map(\.id) == before.map(\.id))
         #expect(m.courses.map(\.folder) == before.map(\.folder))
         #expect(m.courses.map(\.name) == ["Linear Algebra", "Quantum Mechanics", "Groups", "Analysis II", "Dynamics and Relativity", "My own thing"])
@@ -148,7 +149,8 @@ import Testing
         var m = legacyLibrary()
         _ = m.migrateCatalogue()
         let once = m
-        #expect(!m.migrateCatalogue())
+        let changedAgain = m.migrateCatalogue()
+        #expect(!changedAgain)
         #expect(m == once)
     }
 
