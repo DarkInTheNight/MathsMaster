@@ -104,6 +104,11 @@ def _doctor(settings: Settings, live: bool) -> int:
     print(f"  info library.json in mirror: {'yes' if lib.is_file() else 'not yet (the app uploads it)'}")
     gl = settings.mirror_dir / "AI" / "card-guidelines.md"
     print(f"  info card guidelines in mirror: {'yes' if gl.is_file() else 'not yet (needed for Claude jobs)'}")
+    from .claude.scan import PdfTools
+
+    tools = PdfTools()
+    line(tools.available(), "PDF page renderer (poppler-utils: pdfinfo, pdftotext, pdftoppm)"
+         + ("" if tools.available() else ": MISSING, scanned or large PDFs can't be read. Run: sudo apt install poppler-utils"))
     if settings.claude_runner == "fake":
         print("  info MM_CLAUDE_RUNNER=fake: Claude is simulated")
         return 0 if ok else 1

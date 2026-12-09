@@ -8,6 +8,9 @@ cd "$(dirname "$0")/.."
 PY=${PYTHON:-python3}
 "$PY" -c 'import sys; assert sys.version_info >= (3, 11), "Python 3.11+ needed"'
 
+# Scanned / handwritten PDFs are read as page images: needs poppler (pdfinfo, pdftotext, pdftoppm).
+command -v pdftoppm >/dev/null 2>&1 || { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq poppler-utils; }
+
 id mathsmaster >/dev/null 2>&1 || useradd --system --create-home --home-dir /home/mathsmaster --shell /bin/bash mathsmaster
 install -d -o mathsmaster -g mathsmaster -m 750 /var/lib/mathsmaster
 install -d -m 750 /etc/mathsmaster

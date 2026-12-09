@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import shutil
 import subprocess
 import sys
 import uuid
@@ -136,6 +137,9 @@ def test_cli_tokens_and_doctor(tmp_path):
     assert r.returncode == 0 and "Token:  mm_" in r.stdout
     assert "iPad · Playgrounds" in run("token", "list").stdout
     d = run("doctor", "--live")
-    assert d.returncode == 0, d.stdout + d.stderr
+    # doctor also checks poppler (scanned PDFs); where it isn't installed that is the only failure
+    has_poppler = all(shutil.which(b, path="/usr/bin:/bin") for b in ("pdfinfo", "pdftotext", "pdftoppm"))
+    assert d.returncode == (0 if has_poppler else 1), d.stdout + d.stderr
+    assert ("PDF page renderer" in d.stdout) and ("FAIL" not in d.stdout) == has_poppler
     assert "Claude Code answered" in d.stdout
     assert run("token", "revoke", "iPad · Playgrounds").returncode == 0

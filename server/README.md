@@ -47,7 +47,7 @@ Written for Debian 12 / Ubuntu 22.04+ (anything with systemd and Python ≥ 3.11
 ### 1. Install the service
 
 ```bash
-sudo apt install -y python3 python3-venv git
+sudo apt install -y python3 python3-venv git poppler-utils
 git clone https://github.com/DarkInTheNight/MathsMaster.git /srv/mathsmaster-src
 cd /srv/mathsmaster-src/server
 sudo ./deploy/install.sh

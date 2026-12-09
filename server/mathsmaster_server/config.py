@@ -41,6 +41,14 @@ class Settings:
     thread_concurrency: int = 2
     fix_rounds: int = 2
 
+    # Scanned / handwritten PDFs: pages are rendered to images and read in chunks (claude/scan.py)
+    scan_chunk_pages: int = 8
+    scan_long_edge: int = 1600
+    scan_jpeg_quality: int = 80
+    pdf_direct_max_mb: int = 18  # a bigger PDF is never sent whole: Claude Code's PDF reader stops at ~20 MB
+    scan_chunk_timeout_s: int = 40 * 60
+    scan_chunk_retries: int = 2
+
     @property
     def mirror_dir(self) -> Path:
         return self.data_dir / "mirror"
@@ -75,4 +83,10 @@ class Settings:
             job_concurrency=max(1, _int("MM_JOB_CONCURRENCY", 1)),
             thread_concurrency=max(1, _int("MM_THREAD_CONCURRENCY", 2)),
             fix_rounds=max(0, _int("MM_FIX_ROUNDS", 2)),
+            scan_chunk_pages=max(1, _int("MM_SCAN_CHUNK_PAGES", 8)),
+            scan_long_edge=max(400, _int("MM_SCAN_LONG_EDGE", 1600)),
+            scan_jpeg_quality=min(95, max(30, _int("MM_SCAN_JPEG_QUALITY", 80))),
+            pdf_direct_max_mb=max(1, _int("MM_PDF_DIRECT_MAX_MB", 18)),
+            scan_chunk_timeout_s=_int("MM_SCAN_CHUNK_TIMEOUT_S", 40 * 60),
+            scan_chunk_retries=max(0, _int("MM_SCAN_CHUNK_RETRIES", 2)),
         )
