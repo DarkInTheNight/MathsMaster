@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct CoursePageView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(\.openRoute) private var openRoute
+    @Environment(DeleteActions.self) private var actions
     let course: Course
 
     @State private var importKind: DocumentKind = .lectureNotes
@@ -117,6 +118,7 @@ struct CoursePageView: View {
             Spacer(minLength: 0)
         }
         .background(course.colour.color.opacity(0.09), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .longPressDelete(actions.request(for: course))
     }
 
     private var subtitle: String {

@@ -9,6 +9,8 @@ struct PagesSheet: View {
     @Environment(\.displayScale) private var displayScale
     @State private var drawings: [UUID: PKDrawing] = [:]
     @State private var thumbnails: [UUID: UIImage] = [:]
+    /// The page whose swipe-Delete was tapped (opens the same confirmation as the long-press menu).
+    @State private var swipeDeletePage: UUID?
 
     var body: some View {
         NavigationStack {
@@ -18,11 +20,6 @@ struct PagesSheet: View {
                 }
                 .onMove { offsets, destination in
                     model.movePages(fromOffsets: offsets, toOffset: destination)
-                    refreshDrawings()
-                }
-                .onDelete { offsets in
-                    guard model.pageCount - offsets.count >= 1 else { return }
-                    model.deletePages(at: offsets)
                     refreshDrawings()
                 }
             }
@@ -77,7 +74,26 @@ struct PagesSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .contextMenu { pageMenu(index: index, page: page) }
+        .longPressDelete(deleteRequest(index: index, page: page),
+                         trigger: Binding(get: { swipeDeletePage == page.id }, set: { if !$0 { swipeDeletePage = nil } }),
+                         enabled: model.pageCount > 1) {
+            pageMenu(index: index, page: page)
+        }
+        .swipeActions {
+            if model.pageCount > 1 {
+                // Not role: .destructive: the page stays until the confirmation is accepted.
+                Button { swipeDeletePage = page.id } label: { Label("Delete", systemImage: "trash") }.tint(.red)
+            }
+        }
+    }
+
+    private func deleteRequest(index: Int, page: Page) -> DeleteRequest {
+        let id = page.id
+        return DeleteRequest(name: "Page \(index + 1)", message: DeleteCopy.page) {
+            guard model.pageCount > 1, let current = model.manifest.pages.firstIndex(where: { $0.id == id }) else { return }
+            model.deletePages(at: IndexSet(integer: current))
+            refreshDrawings()
+        }
     }
 
     @ViewBuilder
@@ -105,12 +121,6 @@ struct PagesSheet: View {
                 ForEach(model.questions) { q in
                     Button("Q\(q.number)") { model.setQuestion(q.number, forPageAt: index) }
                 }
-            }
-        }
-        if model.pageCount > 1 {
-            Button("Delete page", systemImage: "trash", role: .destructive) {
-                model.deletePages(at: IndexSet(integer: index))
-                refreshDrawings()
             }
         }
     }

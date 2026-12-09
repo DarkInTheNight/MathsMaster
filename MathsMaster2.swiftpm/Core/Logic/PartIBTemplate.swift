@@ -79,13 +79,13 @@ struct CourseTemplate: Hashable, Identifiable, Sendable {
     // owner's Part IB year); add it if the library moves on.
 
     /// Part IA, including the Easter-term Variational Principles and Optimisation.
+    /// The optional, non-examinable "Introduction to Mechanics" is deliberately not offered (owner's decision);
+    /// a library that already holds a course of that name keeps it, and it can be deleted like any other.
     static let partIA: [CourseTemplate] = [
         CourseTemplate(name: "Vectors and Matrices", term: .michaelmas, lectures: 24, part: .partIA),
         CourseTemplate(name: "Groups", term: .michaelmas, lectures: 24, part: .partIA, renamedFrom: ["Algebra and Geometry"]),
         CourseTemplate(name: "Numbers and Sets", term: .michaelmas, lectures: 24, part: .partIA),
         CourseTemplate(name: "Differential Equations", term: .michaelmas, lectures: 24, part: .partIA),
-        // Non-examinable (lecture list: "Introduction to Mechanics", ten lectures; Schedules: "Mechanics").
-        CourseTemplate(name: "Introduction to Mechanics", term: .michaelmas, lectures: 10, part: .partIA),
         CourseTemplate(name: "Analysis I", term: .lent, lectures: 24, part: .partIA),
         CourseTemplate(name: "Probability", term: .lent, lectures: 24, part: .partIA),
         CourseTemplate(name: "Vector Calculus", term: .lent, lectures: 24, part: .partIA),

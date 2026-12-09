@@ -3,6 +3,7 @@ import SwiftUI
 /// Library → All documents / Notebooks / Example sheets, grouped by course.
 struct DocumentListView: View {
     @Environment(LibraryStore.self) private var library
+    @Environment(DeleteActions.self) private var actions
     let title: String
     let kind: DocumentKind?
 
@@ -15,6 +16,7 @@ struct DocumentListView: View {
                     if !documents.isEmpty {
                         VStack(alignment: .leading, spacing: 14) {
                             CourseRow(course: course).font(.title3.bold())
+                                .longPressDelete(actions.request(for: course))
                             DocumentGrid(documents: documents) { _ in course.colour.color }
                         }
                     }

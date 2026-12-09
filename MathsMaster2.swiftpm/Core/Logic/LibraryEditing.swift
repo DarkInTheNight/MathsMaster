@@ -35,3 +35,28 @@ extension LibraryManifest {
         courses[i] = course
     }
 }
+
+// MARK: Deleting and restoring courses
+
+extension LibraryManifest {
+    /// Takes a course out of the library (its folder is moved to Recently Deleted by the caller).
+    /// Returns the removed course, or nil if there is none with that id.
+    @discardableResult
+    mutating func removeCourse(_ id: UUID) -> Course? {
+        guard let i = courses.firstIndex(where: { $0.id == id }) else { return nil }
+        return courses.remove(at: i)
+    }
+
+    /// Puts a deleted course back, at `folder` (the folder it was restored to, which may differ from the old one
+    /// if that name was taken). No-op if a course with that id is already there.
+    /// A course whose academic year no longer exists is moved to the current year.
+    @discardableResult
+    mutating func restoreCourse(_ course: Course, folder: String) -> Course? {
+        guard !courses.contains(where: { $0.id == course.id }) else { return nil }
+        var restored = course
+        restored.folder = folder
+        if year(id: restored.yearID) == nil, let current = currentYear { restored.yearID = current.id }
+        courses.append(restored)
+        return restored
+    }
+}

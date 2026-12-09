@@ -31,6 +31,10 @@ struct MainSplitView: View {
         .onChange(of: selection) {
             path = []
         }
+        // A deleted course's page has nothing left to show: go to Today.
+        .onChange(of: library.manifest.courses.count) {
+            if case .course(let id)? = selection, library.manifest.course(id) == nil { selection = .today }
+        }
         .onChange(of: path) {
             withAnimation(.snappy) {
                 columnVisibility = path.isEmpty ? .automatic : .detailOnly

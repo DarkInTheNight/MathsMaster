@@ -28,6 +28,9 @@ struct SettingsView: View {
                 LabeledContent("Folder", value: library.rootURL?.lastPathComponent ?? "—")
                 LabeledContent("Courses", value: "\(library.manifest.courses.filter { !$0.archived }.count)")
                 LabeledContent("Documents", value: "\(library.allDocuments.count)")
+                NavigationLink { RecentlyDeletedView() } label: {
+                    Label("Recently Deleted", systemImage: "trash")
+                }
                 Button("Rescan library") {
                     Task { await library.rescanAll() }
                 }

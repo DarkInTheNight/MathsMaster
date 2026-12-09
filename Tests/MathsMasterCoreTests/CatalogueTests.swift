@@ -37,7 +37,7 @@ import Testing
 
     @Test func partIAMatchesTheOfficial2025_26List() {
         func names(_ term: TermName) -> Set<String> { Set(CourseTemplate.partIA.filter { $0.term == term }.map(\.name)) }
-        #expect(names(.michaelmas) == ["Vectors and Matrices", "Groups", "Numbers and Sets", "Differential Equations", "Introduction to Mechanics"])
+        #expect(names(.michaelmas) == ["Vectors and Matrices", "Groups", "Numbers and Sets", "Differential Equations"])
         #expect(names(.lent) == ["Analysis I", "Probability", "Vector Calculus", "Dynamics and Relativity"])
         #expect(names(.easter) == ["Variational Principles", "Optimisation"])
     }

@@ -29,11 +29,17 @@ final class InboxStore {
     // MARK: Derived
 
     /// Cards waiting for a decision, over all jobs (sidebar badge).
-    var pendingCardCount: Int { InboxLogic.pendingCount(jobs: jobs, decisions: decisions) }
+    var pendingCardCount: Int { InboxLogic.pendingCount(jobs: visibleJobs, decisions: decisions) }
     var activeJobCount: Int { pending.filter(\.isActive).count }
 
     /// Jobs with something left to triage, then the fully triaged ones, newest first.
-    var sortedJobs: [InboxJobFile] { jobs.sorted { $0.finishedAt > $1.finishedAt } }
+    var sortedJobs: [InboxJobFile] { visibleJobs.sorted { $0.finishedAt > $1.finishedAt } }
+
+    /// Jobs for courses that still exist (a deleted course takes its Inbox batches out of sight; restoring it brings them back).
+    var visibleJobs: [InboxJobFile] {
+        guard let library else { return jobs }
+        return jobs.filter { library.manifest.course($0.courseID) != nil }
+    }
 
     func resolved(_ job: InboxJobFile) -> InboxLogic.Resolved {
         InboxLogic.resolve(job: job, decisions: decisions, deckFronts: deckFronts(for: job.courseID))
@@ -246,6 +252,25 @@ final class InboxStore {
         pollTasks[item.id] = nil
         pending.removeAll { $0.id == item.id }
         await persistPending()
+    }
+
+    /// Delete a whole batch: its file goes to Recently Deleted. Cards already accepted stay in their deck.
+    func deleteJob(_ job: InboxJobFile) async {
+        guard let library else { return }
+        let n = job.cards.count
+        let detail = "\(n) proposed card\(n == 1 ? "" : "s") for \(job.courseName)"
+        if let failure = await library.trashFile("\(LibraryLayout.jobsDir)/\(job.id).json", kind: .inboxJob,
+                                                 title: job.title, detail: detail, courseID: job.courseID) {
+            errorMessage = failure
+            return
+        }
+        jobs.removeAll { $0.id == job.id }
+    }
+
+    /// Delete a submission that is still waiting, failed or was cancelled: stops it on the server first if needed.
+    func deletePending(_ item: PendingJob) async {
+        if item.state == .waiting { await cancel(item) }
+        await dismiss(item)
     }
 
     // MARK: Triage

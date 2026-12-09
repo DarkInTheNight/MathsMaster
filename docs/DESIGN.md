@@ -614,7 +614,7 @@ MathsMaster/                               ← the folder you pick (iCloud Drive
 ├── Inbox/jobs/<jobID>.json                AI card batches + triage state
 ├── Exports/                               hand-ins and print PDFs
 ├── Logs/<installID>.log                   rolling diagnostics (there's no Xcode console, §8)
-└── .trash/                                deleted items, purged after 30 days
+└── .trash/<id>/                           Recently Deleted: record.json + the moved files; emptied only by you (Settings › Recently Deleted)
 ```
 
 - **IDs, not paths, are identity.** Every course, document, page and card has a UUID. Folder and file names are just for humans, so renaming in the app (or in Files) never breaks a link. On launch the app rebuilds an `ID → path` index by scanning.
