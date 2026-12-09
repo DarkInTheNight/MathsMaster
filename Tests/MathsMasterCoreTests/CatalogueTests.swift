@@ -245,7 +245,8 @@ import Testing
         _ = m.addCourse(name: "Linear Algebra", term: .michaelmas, startYear: 2026)
         for i in m.courses.indices { m.courses[i].part = .partIB }
         m.catalogueVersion = 2
-        #expect(m.migrateCatalogue())
+        let changed = m.migrateCatalogue()
+        #expect(changed)
         for c in m.courses where c.name != "Linear Algebra" {
             #expect(c.part == .partIA)
             #expect(m.year(id: c.yearID)?.startYear == 2025)
@@ -253,7 +254,8 @@ import Testing
         let la = m.courses.first { $0.name == "Linear Algebra" }!
         #expect(la.part == .partIB)
         #expect(m.year(id: la.yearID)?.startYear == 2026)
-        #expect(!m.migrateCatalogue())
+        let again = m.migrateCatalogue()
+        #expect(!again)
     }
 
     @Test func migrationIsIdempotentAndLeavesLaterMappingChangesAlone() {
