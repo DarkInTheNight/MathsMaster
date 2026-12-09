@@ -31,6 +31,19 @@ The tool takes the next number (`0.N`), copies `MathsMaster2.swiftpm` from the r
 
 SideStore is dropped for now. The GitHub release workflow still builds an unsigned IPA per merge; it is not used for delivery.
 
+## Fast path: a release in minutes
+
+No integration branch or integration task needed; keep PRs small and based on `main`.
+
+1. Branch from `main`, make a small change, open a PR to `main`.
+2. CI green (build, tests, compile matrix, simulator smoke test). If a macOS job fails with "job not acquired" (runner capacity), re-run it at once; never change code for that.
+3. Merge to `main`.
+4. `git checkout main && git pull && tools/deliver-ipad.sh HEAD` (the owner's gh login, see above). It checks the tree, makes `MathsMaster-vX.Y.swiftpm`, puts it in iCloud Drive > Playgrounds and MathsMaster-ipad, and moves older versions to the backup folder (never deletes).
+5. Commit the updated `ipad-releases.json` to `main` (a docs-only change; push straight away).
+6. Tell the owner the project name to open in Playgrounds.
+
+Stacked PRs (a PR based on another PR's branch) are what made the v0.2 to v0.4 integrations slow: merge the base first, then retarget the next PR to `main`.
+
 ## Screenshots on every PR
 
 CI's launch smoke test runs the app in an iPad Air simulator and uploads PNGs of Welcome, Today, a course page, a notebook, review and cards as the `screenshots` artifact; a PR comment links it. The `MM_SMOKE_LIBRARY` / `MM_SMOKE_SCREEN` environment variables that drive this are never set on a real device.
