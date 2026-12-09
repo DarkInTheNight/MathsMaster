@@ -16,8 +16,10 @@ mkdir -p ~/.ssh && echo 'ssh-ed25519 AAAA… mathsmaster-droplet' >> ~/.ssh/auth
 
 ```bash
 ssh -i ~/.ssh/mathsmaster_droplet root@<droplet-ip>
-git clone --depth 1 --branch <ref> https://github.com/DarkInTheNight/MathsMaster.git /srv/mathsmaster-src   # or copy server/ over
-/srv/mathsmaster-src/server/deploy/bootstrap.sh --pubkey "$(cat key.pub)" --ref <ref> --src /srv/mathsmaster-src --first-token
+# copy server/ over (works before the branch is merged) ...
+tar --exclude=__pycache__ --exclude=.venv -cz server | ssh -i ~/.ssh/mathsmaster_droplet root@<ip> 'mkdir -p /srv/mathsmaster-src && tar -xz -C /srv/mathsmaster-src'
+ssh -i ~/.ssh/mathsmaster_droplet root@<ip> "/srv/mathsmaster-src/server/deploy/bootstrap.sh --pubkey '$(cat ~/.ssh/mathsmaster_droplet.pub)' --src /srv/mathsmaster-src --first-token"
+# ... or, once merged, let it clone main itself:  bootstrap.sh --pubkey "…" --first-token
 ```
 
 It: adds a 2 GB swap file (if none), creates the sudo user `deploy` (your key), enables UFW (SSH + `tailscale0` only),
@@ -47,8 +49,12 @@ The service binds to `127.0.0.1:8787`; Tailscale Serve publishes it to the tailn
 
 ## Updating
 
-`ssh deploy@<ip>` then `sudo /srv/mathsmaster-src/server/deploy/bootstrap.sh --ref main` (it fetches the ref and reinstalls; the token, data and logins are untouched).
+`ssh deploy@<ip>` then `sudo /srv/mathsmaster-src/server/deploy/bootstrap.sh --ref main` (a copied, non-git tree is moved aside and main is cloned; the token, data and logins are untouched).
 
 ## Alternative to Tailscale
 
 If Tailscale is a problem (e.g. the tailnet's HTTPS certificates cannot be enabled): run it with `--no-tailscale`, point a domain at the droplet and use Caddy (`Caddyfile.example`, README option B). That opens 80/443 and makes the token the only gate.
+
+## Pre-existing software on the first droplet
+
+Before the install the droplet ran `predbot.service` (a trading bot in `/opt/predbot`, crash-looping every 30 s since its API moved). The unit was stopped and disabled; **its files, user and `.env` were left untouched** (`systemctl enable --now predbot` brings it back). Delete `/opt/predbot`, `/home/predbot` and `/etc/systemd/system/predbot.service` yourself if it is truly dead.

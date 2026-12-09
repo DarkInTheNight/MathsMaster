@@ -114,6 +114,7 @@ if [ -z "$SRC" ]; then
     git -C "$SRC" fetch --quiet origin "$REF"
     git -C "$SRC" checkout --quiet -B deploy FETCH_HEAD
   else
+    [ -e "$SRC" ] && mv "$SRC" "$SRC.old.$(date +%s)"   # a copied (non-git) tree from a first install
     git clone --quiet --depth 1 --branch "$REF" "$REPO" "$SRC"
   fi
 fi
@@ -141,13 +142,16 @@ setenv() { grep -qE "^$1=" "$ENVF" && sed -i "s|^$1=.*|$1=$2|" "$ENVF" || echo "
 setenv MM_JOB_CONCURRENCY 1        # 1 GB box: one Claude job at a time (queued)
 setenv MM_THREAD_CONCURRENCY 1
 setenv MM_CLAUDE_BIN "$CLAUDE"
-chmod 600 "$ENVF"
+# The service user must be able to read its own config (doctor, token, restic run as that user).
+chgrp mathsmaster /etc/mathsmaster; chmod 750 /etc/mathsmaster
+chown root:mathsmaster "$ENVF"; chmod 640 "$ENVF"
 
 if [ "$SNAPSHOTS" = 1 ]; then
   [ -f /home/mathsmaster/.restic-pass ] || {
     head -c 32 /dev/urandom | base64 > /home/mathsmaster/.restic-pass
     chown mathsmaster:mathsmaster /home/mathsmaster/.restic-pass; chmod 600 /home/mathsmaster/.restic-pass; }
   [ -f /etc/mathsmaster/restic.env ] || printf 'RESTIC_REPOSITORY=/var/lib/mathsmaster-snapshots\nRESTIC_PASSWORD_FILE=/home/mathsmaster/.restic-pass\n' > /etc/mathsmaster/restic.env
+  chown root:mathsmaster /etc/mathsmaster/restic.env; chmod 640 /etc/mathsmaster/restic.env
   install -d -o mathsmaster -g mathsmaster -m 700 /var/lib/mathsmaster-snapshots
   [ -f /var/lib/mathsmaster-snapshots/config ] || su mathsmaster -s /bin/bash -c 'set -a; . /etc/mathsmaster/restic.env; restic init' >/dev/null
   install -m 644 "$SRC"/server/deploy/mathsmaster-snapshot.{service,timer} /etc/systemd/system/
