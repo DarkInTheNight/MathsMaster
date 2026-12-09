@@ -29,9 +29,9 @@ struct AddCoursesSheet: View {
                         }
                     }
                 } footer: {
-                    Text("Titles, terms and lecture counts follow the Faculty's \(CourseTemplate.catalogueYear) Schedules. Easter-term courses are examined in Part IB. Each year is one part; change that in Settings.")
+                    Text("Titles, terms and lecture counts follow the Faculty's \(CourseTemplate.catalogueYear) Schedules. Each year is one part; change that in Settings.")
                 }
-                ForEach(TermName.allCases, id: \.self) { term in
+                ForEach(TermName.allCases.filter { t in CourseTemplate.catalogue(for: part).contains { $0.term == t } }, id: \.self) { term in
                     Section("\(term.displayName) · \(part.displayName)") {
                         ForEach(CourseTemplate.catalogue(for: part).filter { $0.term == term }) { template in
                             let exists = library.manifest.courses.contains { template.matches(courseName: $0.name) && !$0.archived }

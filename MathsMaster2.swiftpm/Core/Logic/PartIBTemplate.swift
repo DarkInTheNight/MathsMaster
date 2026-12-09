@@ -78,8 +78,7 @@ struct CourseTemplate: Hashable, Identifiable, Sendable {
     // non-examinable course is called "Mechanics" in the Schedules. Not included here (2025-26 is the
     // owner's Part IB year); add it if the library moves on.
 
-    /// Part IA. Only these are examined in Part IA; Easter-term lectures attended in the first year
-    /// (Optimisation, Variational Principles, Computational Projects) are examined in Part IB and listed there.
+    /// Part IA, including the Easter-term Variational Principles and Optimisation.
     static let partIA: [CourseTemplate] = [
         CourseTemplate(name: "Vectors and Matrices", term: .michaelmas, lectures: 24, part: .partIA),
         CourseTemplate(name: "Groups", term: .michaelmas, lectures: 24, part: .partIA, renamedFrom: ["Algebra and Geometry"]),
@@ -91,9 +90,11 @@ struct CourseTemplate: Hashable, Identifiable, Sendable {
         CourseTemplate(name: "Probability", term: .lent, lectures: 24, part: .partIA),
         CourseTemplate(name: "Vector Calculus", term: .lent, lectures: 24, part: .partIA),
         CourseTemplate(name: "Dynamics and Relativity", term: .lent, lectures: 24, part: .partIA, previousTerm: .michaelmas),
+        CourseTemplate(name: "Variational Principles", term: .easter, lectures: 12, part: .partIA),
+        CourseTemplate(name: "Optimisation", term: .easter, lectures: 12, part: .partIA),
     ]
 
-    /// Part IB: the sixteen courses examined in Part IB, including Computational Projects.
+    /// Part IB: no Easter-term lectures.
     static let partIB: [CourseTemplate] = [
         CourseTemplate(name: "Linear Algebra", term: .michaelmas, lectures: 24),
         CourseTemplate(name: "Analysis II", term: .michaelmas, lectures: 24, renamedFrom: ["Analysis and Topology"]),
@@ -108,9 +109,6 @@ struct CourseTemplate: Hashable, Identifiable, Sendable {
         CourseTemplate(name: "Fluid Dynamics", term: .lent, lectures: 16),
         CourseTemplate(name: "Numerical Analysis", term: .lent, lectures: 16),
         CourseTemplate(name: "Statistics", term: .lent, lectures: 16),
-        CourseTemplate(name: "Variational Principles", term: .easter, lectures: 12),
-        CourseTemplate(name: "Optimisation", term: .easter, lectures: 12),
-        CourseTemplate(name: "Computational Projects", term: .easter, lectures: 8),
     ]
 
     /// Part II: the 10 C courses and 27 D courses of 2025–26 (Schedules "PART II" headings, terms and

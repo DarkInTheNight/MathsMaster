@@ -56,7 +56,7 @@ MathsMaster is a native SwiftUI iPad app: the single place for a Cambridge Part 
 ```
 Library (one folder in iCloud Drive)
 └── Year  (e.g. "Part IB 2026–27"; older years go under Archive)
-    └── Term  (Michaelmas · Lent · Easter)
+    └── Term  (Michaelmas · Lent · Easter; Easter only for parts with Easter lectures, i.e. Part IA)
         └── Course  (name, colour, term, lecturer, exam date)
             ├── Lecture notes   – PDFs, with your ink in a sidecar
             ├── Example sheets  – question PDF + answers notebook + per-question status + supervision date

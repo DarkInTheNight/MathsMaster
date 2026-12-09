@@ -27,9 +27,9 @@ import Testing
         #expect(names(.michaelmas) == ["Linear Algebra", "Analysis II", "Methods", "Quantum Mechanics", "Markov Chains"])
         #expect(names(.lent) == ["Groups, Rings and Modules", "Topological Spaces", "Complex Analysis", "Complex Methods",
                                  "Electromagnetism", "Fluid Dynamics", "Numerical Analysis", "Statistics"])
-        #expect(names(.easter) == ["Variational Principles", "Optimisation", "Computational Projects"])
-        // sixteen courses examined in Part IB, including Computational Projects
-        #expect(CourseTemplate.partIB.count == 16)
+        #expect(names(.easter).isEmpty)
+        #expect(CourseTemplate.partIB.count == 13)
+        #expect(!CourseTemplate.all.contains { $0.name == "Computational Projects" })
         #expect(CourseTemplate.partIB.first { $0.name == "Methods" }?.lectures == 24)
         #expect(CourseTemplate.partIB.first { $0.name == "Markov Chains" }?.lectures == 12)
         #expect(CourseTemplate.partIB.first { $0.name == "Quantum Mechanics" }?.lectures == 16)
@@ -39,7 +39,7 @@ import Testing
         func names(_ term: TermName) -> Set<String> { Set(CourseTemplate.partIA.filter { $0.term == term }.map(\.name)) }
         #expect(names(.michaelmas) == ["Vectors and Matrices", "Groups", "Numbers and Sets", "Differential Equations", "Introduction to Mechanics"])
         #expect(names(.lent) == ["Analysis I", "Probability", "Vector Calculus", "Dynamics and Relativity"])
-        #expect(names(.easter).isEmpty)
+        #expect(names(.easter) == ["Variational Principles", "Optimisation"])
     }
 
     @Test func partIIMatchesTheOfficial2025_26List() {
@@ -102,7 +102,7 @@ import Testing
         for (startYear, (part, calendar)) in expected {
             let y = SidebarLayout.year(in: manifest, startYear: startYear)
             #expect(y.part == part)
-            #expect(y.sections.map(\.term) == [.michaelmas, .lent, .easter])
+            #expect(y.sections.map(\.term) == (part == .partIA ? [.michaelmas, .lent, .easter] : [.michaelmas, .lent]))
             #expect(y.sections.allSatisfy { $0.courses.isEmpty && $0.part == part })
             #expect(y.sections[0].header == "\(part.displayName) · Michaelmas \(calendar)")
             #expect(y.otherCourses.isEmpty)

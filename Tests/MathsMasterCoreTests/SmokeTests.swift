@@ -99,15 +99,16 @@ import Testing
     }
 
     @Test func catalogue() {
-        let ib = CourseTemplate.partIB.map(\.name)
-        #expect(ib.contains("Variational Principles") && ib.contains("Optimisation"))
+        let ia = CourseTemplate.partIA.map(\.name)
+        #expect(ia.contains("Variational Principles") && ia.contains("Optimisation"))
+        #expect(!CourseTemplate.partIB.contains { $0.name == "Variational Principles" || $0.name == "Optimisation" })
         #expect(Set(CourseTemplate.all.map(\.name)).count == CourseTemplate.all.count)
         #expect(CourseTemplate.partIA.allSatisfy { $0.part == .partIA })
         #expect(CourseTemplate.partIB.allSatisfy { $0.part == .partIB })
         for n in ["Variational Principles", "Optimisation"] {
-            #expect(CourseTemplate.partIB.first { $0.name == n }?.term == .easter)
+            #expect(CourseTemplate.partIA.first { $0.name == n }?.term == .easter)
         }
-        #expect(CourseTemplate.partIB.count == 16)
+        #expect(CourseTemplate.partIB.count == 13)
     }
 }
 

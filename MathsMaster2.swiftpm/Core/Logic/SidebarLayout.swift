@@ -72,7 +72,7 @@ enum SidebarLayout {
         return started ?? years[0]
     }
 
-    /// `startYear`'s part with Michaelmas, Lent and Easter, plus any courses of another part.
+    /// `startYear`'s part with Michaelmas and Lent (and Easter where the part has lectures), plus any courses of another part.
     static func year(in manifest: LibraryManifest, startYear: Int) -> SidebarYear {
         let part = resolvedPart(startYear: startYear, in: manifest)
         let yearTerms = terms(startYear: startYear, in: manifest) ?? []
@@ -80,7 +80,13 @@ enum SidebarLayout {
         func order(_ a: Course, _ b: Course) -> Bool { (a.order, a.name) < (b.order, b.name) }
         // A course with no known part (a custom one) takes the year's part.
         let mine = courses.filter { ($0.knownPart ?? part) == part }
-        let sections = TermName.allCases.map { term in
+        // A term with no catalogue lectures for this part (Easter in Part IB and II) is hidden,
+        // unless the library already holds a course in it, so nothing disappears.
+        let catalogueTerms = Set(CourseTemplate.catalogue(for: part).map(\.term))
+        let shownTerms = TermName.allCases.filter { term in
+            catalogueTerms.contains(term) || mine.contains { $0.term == term }
+        }
+        let sections = shownTerms.map { term in
             SidebarTermSection(
                 part: part, term: term, startYear: startYear,
                 calendarYear: yearTerms.first { $0.name == term }?.start.year
