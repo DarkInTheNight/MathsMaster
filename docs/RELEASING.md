@@ -36,11 +36,15 @@ SideStore is dropped for now. The GitHub release workflow still builds an unsign
 No integration branch or integration task needed; keep PRs small and based on `main`.
 
 1. Branch from `main`, make a small change, open a PR to `main`.
-2. CI green (build, tests, compile matrix, simulator smoke test). If a macOS job fails with "job not acquired" (runner capacity), re-run it at once; never change code for that.
-3. Merge to `main`.
-4. `git checkout main && git pull && tools/deliver-ipad.sh HEAD` (the owner's gh login, see above). It checks the tree, makes `MathsMaster-vX.Y.swiftpm`, puts it in iCloud Drive > Playgrounds and MathsMaster-ipad, and moves older versions to the backup folder (never deletes).
-5. Nothing to commit: `ipad-releases.json` (the version counter) is a local, git-ignored file, so no bookkeeping PR or push to `main` is needed.
-6. Tell the owner the project name to open in Playgrounds.
+2. Run **one command** (owner's gh login, from a clean checkout, WSL machine):
+
+   ```
+   tools/release.sh <PR-number>     # or a git ref to deliver as is; --dry-run prints the plan and builds only
+   ```
+
+   It waits for CI (`gh pr checks --watch`), re-runs macOS jobs that failed with "job not acquired" / runner capacity (max 3 times; a real compile or test failure is never re-run and nothing is merged), squash-merges, fetches `main`, and runs `tools/deliver-ipad.sh origin/main` (new `MathsMaster-vX.Y.swiftpm` in iCloud Drive > Playgrounds and MathsMaster-ipad; older versions moved to the backup folder, never deleted). It is safe to re-run: an already merged PR skips CI and merge, and delivery never reuses a version number.
+3. It prints a timing report (CI wait, merge, build, deliver, total) and appends one line per release to the untracked `~/.mathsmaster-release-times.log`: no bookkeeping commit. `ipad-releases.json` is likewise local.
+4. Tell the owner the project name to open in Playgrounds.
 
 Stacked PRs (a PR based on another PR's branch) are what made the v0.2 to v0.4 integrations slow: merge the base first, then retarget the next PR to `main`.
 
