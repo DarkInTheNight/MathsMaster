@@ -170,7 +170,7 @@ extension Course {
 
 extension LibraryManifest {
     /// Version of the catalogue/year-part layout this code writes (`catalogueVersion`).
-    static let currentCatalogueVersion = 3
+    static let currentCatalogueVersion = 4
 
     /// Brings courses saved by an earlier version up to date. Idempotent; returns true if anything
     /// changed (then save). Ids and folders are never touched.
@@ -181,6 +181,10 @@ extension LibraryManifest {
     ///    (they were listed there before v0.5) become Part IA courses.
     ///  * Once (catalogueVersion < 3): a course whose part differs from the part of its academic
     ///    year moves to the year that part is mapped to, so it shows under the right year.
+    ///  * Once (catalogueVersion < 4): a course pointing at an academic year that no longer exists
+    ///    (so it appears in no sidebar section) is moved to the year its part is mapped to.
+    ///    Nothing is deleted; ids and folders never change. Courses merely sitting in another
+    ///    part's year are left alone: they show under "Other courses in this year".
     @discardableResult
     mutating func migrateCatalogue() -> Bool {
         var changed = false
@@ -210,18 +214,37 @@ extension LibraryManifest {
                 && ["Variational Principles", "Optimisation"].contains(courses[i].name) {
                 courses[i].part = .partIA
             }
-            for i in courses.indices {
-                guard let p = courses[i].part,
-                      let currentStart = year(id: courses[i].yearID)?.startYear,
-                      let yearPart = part(forStartYear: currentStart), yearPart != p,
-                      let target = startYear(for: p),
-                      let targetYear = ensureYear(startYear: target) else { continue }
-                courses[i].yearID = targetYear.id
-                changed = true
-            }
+            relocateCoursesToTheirPartYear()
+        }
+        if (catalogueVersion ?? 1) < 4 {
+            repairOrphanedCourses()
+        }
+        if (catalogueVersion ?? 1) < Self.currentCatalogueVersion {
             catalogueVersion = Self.currentCatalogueVersion
             changed = true
         }
         return changed
+    }
+
+    /// A course whose `yearID` matches no academic year is in no sidebar section at all. Gives it the
+    /// year its part is mapped to (else the current year).
+    mutating func repairOrphanedCourses() {
+        for i in courses.indices where year(id: courses[i].yearID) == nil {
+            let target = courses[i].knownPart.flatMap { startYear(for: $0) }.flatMap { ensureYear(startYear: $0) } ?? currentYear
+            if let target { courses[i].yearID = target.id }
+        }
+    }
+
+    /// Moves every course whose part differs from the part of its academic year to the year that
+    /// part is mapped to, so it shows in the sidebar section of the right year.
+    mutating func relocateCoursesToTheirPartYear() {
+        for i in courses.indices {
+            guard let p = courses[i].part,
+                  let currentStart = year(id: courses[i].yearID)?.startYear,
+                  let yearPart = part(forStartYear: currentStart), yearPart != p,
+                  let target = startYear(for: p),
+                  let targetYear = ensureYear(startYear: target) else { continue }
+            courses[i].yearID = targetYear.id
+        }
     }
 }

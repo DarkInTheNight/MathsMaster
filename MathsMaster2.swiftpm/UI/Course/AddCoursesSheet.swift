@@ -34,7 +34,7 @@ struct AddCoursesSheet: View {
                 ForEach(TermName.allCases.filter { t in CourseTemplate.catalogue(for: part).contains { $0.term == t } }, id: \.self) { term in
                     Section("\(term.displayName) · \(part.displayName)") {
                         ForEach(CourseTemplate.catalogue(for: part).filter { $0.term == term }) { template in
-                            let exists = library.manifest.courses.contains { template.matches(courseName: $0.name) && !$0.archived }
+                            let exists = library.manifest.hasCourse(matching: template, startYear: startYear)
                             Toggle(isOn: binding(for: template.name, exists: exists)) {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(template.name)
