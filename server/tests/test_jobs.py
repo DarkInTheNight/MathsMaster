@@ -52,6 +52,9 @@ def test_generate_cards_job(client, auth, settings, fake_runner):
     # Whole course + guidelines + adapter in the prompt; Opus, high effort, fresh session.
     assert GUIDELINES.strip() in req.prompt
     assert "MathsMaster app adapter" in req.prompt
+    # The adapter overrides the generic-chat delivery rules (files, questions, LaTeX/render checks) but keeps content rules.
+    assert "No questions, no pauses" in req.prompt and "nothing can render a diagram" in req.prompt
+    assert "zero omission" in req.prompt and "additions-only" in req.prompt
     assert "Lectures 1-8 are handwritten." in req.prompt  # course ai-instructions.md
     assert "course/Lecture notes/notes.pdf" in req.prompt and "lectures 1-4" in req.prompt
     assert req.model == "claude-opus-5-5" and req.effort == "high" and req.resume is False
