@@ -75,6 +75,9 @@ final class EditorModel {
     @ObservationIgnored private var runs = SheetRuns()
     @ObservationIgnored private var questionImages: [Int: UIImage] = [:]
     @ObservationIgnored private var pendingQuestion: Int?
+    /// The question whose pages are on the canvas (per-question format). Differs from `viewedQuestion` for the
+    /// moment between tapping another question and the canvas switching to it.
+    @ObservationIgnored private var canvasQuestion: Int?
 
     private static let drawWithFingerKey = "editor.drawWithFinger"
     private static let panelCollapsedKey = "editor.sheet.panelCollapsed"
@@ -354,7 +357,7 @@ final class EditorModel {
     }
 
     /// The question whose pages are on the canvas (per-question format only).
-    private var shownQuestion: Int? { sheetFormat == .perQuestion ? viewedQuestion : nil }
+    private var shownQuestion: Int? { sheetFormat == .perQuestion ? canvasQuestion : nil }
 
     func insertPage(at index: Int, template: PageTemplate? = nil) {
         editPages(scrollTo: { _ in index }) { m, _ in
@@ -468,6 +471,7 @@ final class EditorModel {
     private func installShownRun() {
         switch sheetFormat {
         case .print:
+            canvasQuestion = nil
             if runs.printPages.isEmpty {
                 runs.printPages = [Page(background: .template(.default))]
                 manifestDirty = true
@@ -476,6 +480,7 @@ final class EditorModel {
         case .perQuestion:
             let order = manifest.sheet?.questionOrder ?? []
             if viewedQuestion == nil || !order.contains(viewedQuestion ?? 0) { viewedQuestion = order.first }
+            canvasQuestion = viewedQuestion
             guard let q = viewedQuestion else { manifest.pages = [Page(background: .template(.default))]; return }
             var group = runs.pages(forQuestion: q)
             if group.isEmpty {
@@ -486,6 +491,7 @@ final class EditorModel {
             manifest.pages = group
         case nil:
             // Nothing is written until the owner picks a format; the chooser covers this blank page.
+            canvasQuestion = nil
             manifest.pages = [Page(background: .template(.default))]
         }
     }
@@ -497,7 +503,7 @@ final class EditorModel {
         case .print:
             runs.printPages = manifest.pages
         case .perQuestion:
-            if let q = viewedQuestion { runs.setPages(manifest.pages, forQuestion: q, order: manifest.sheet?.questionOrder ?? [q]) }
+            if let q = canvasQuestion { runs.setPages(manifest.pages, forQuestion: q, order: manifest.sheet?.questionOrder ?? [q]) }
         }
     }
 
