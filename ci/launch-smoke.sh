@@ -31,14 +31,16 @@ print(ip[0] if ip else "")' "$RUNTIME")
 fi
 [ -n "$UDID" ] || { echo "::error::No iPad simulator"; xcrun simctl list devices available; exit 1; }
 echo "Simulator: $UDID"
-xcrun simctl boot "$UDID"
-xcrun simctl bootstatus "$UDID" -b >/dev/null
+# Boot in the background while the (slow) build runs; wait for it before installing.
+( xcrun simctl boot "$UDID" && xcrun simctl bootstatus "$UDID" -b >/dev/null ) > "$OUT/boot.txt" 2>&1 &
+BOOT_PID=$!
 
 echo "::group::Debug build for the simulator"
 (cd "$ROOT/MathsMaster2.swiftpm" && xcodebuild build -scheme MathsMaster2 -configuration Debug \
-  -destination "id=$UDID" -derivedDataPath "$RUNNER_TEMP/dd-smoke" -quiet) || { echo "::error::Debug simulator build failed"; exit 1; }
+  -destination "id=$UDID" -derivedDataPath "${SMOKE_DD:-$RUNNER_TEMP/dd-smoke}" -quiet) || { echo "::error::Debug simulator build failed"; exit 1; }
 echo "::endgroup::"
-APP=$(find "$RUNNER_TEMP/dd-smoke/Build/Products" -maxdepth 2 -name "*.app" -path "*iphonesimulator*" | head -1)
+wait $BOOT_PID || { echo "::error::Simulator failed to boot"; cat "$OUT/boot.txt"; exit 1; }
+APP=$(find "${SMOKE_DD:-$RUNNER_TEMP/dd-smoke}/Build/Products" -maxdepth 2 -name "*.app" -path "*iphonesimulator*" | head -1)
 echo "App: $APP"
 xcrun simctl install "$UDID" "$APP"
 
@@ -68,7 +70,7 @@ run() { # name, extra env
   echo "::group::Launch: $name"
   SIMCTL_CHILD_MM_SMOKE_LIBRARY="$lib" SIMCTL_CHILD_MM_SMOKE_SCREEN="${3:-}" xcrun simctl launch --terminate-running-process "$UDID" "$BUNDLE" > "$OUT/launch-$name.txt" 2>&1
   cat "$OUT/launch-$name.txt"
-  sleep ${SMOKE_WAIT:-20}
+  sleep ${SMOKE_WAIT:-10}
   xcrun simctl io "$UDID" screenshot "$OUT/$name.png" >/dev/null 2>&1
   local alive; alive=$(xcrun simctl spawn "$UDID" launchctl list | grep "UIKitApplication:$BUNDLE" | awk '{print $1}')
   echo "launchctl pid: ${alive:-none}"
@@ -77,7 +79,7 @@ run() { # name, extra env
     echo "::error::Crash report $f"; cp "$CRASHDIR/$f" "$OUT/"
     python3 "$ROOT/ci/ips-summary.py" "$CRASHDIR/$f" || head -c 20000 "$CRASHDIR/$f"
   done
-  if [ -n "$new" ] || [ -z "$alive" ] || [ "$alive" = "-" ]; then echo "::error::$name: the app is not running 20 s after launch"; FAIL=1; fi
+  if [ -n "$new" ] || [ -z "$alive" ] || [ "$alive" = "-" ]; then echo "::error::$name: the app is not running $((${SMOKE_WAIT:-10})) s after launch"; FAIL=1; fi
   echo "::endgroup::"
 }
 run first-launch ""
