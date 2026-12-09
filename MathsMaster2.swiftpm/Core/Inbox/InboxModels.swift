@@ -163,6 +163,8 @@ struct PendingJob: Codable, Hashable, Identifiable, Sendable {
     var statusLine: String?
     var errorCode: String?
     var errorMessage: String?
+    /// Page-reading progress of a scanned PDF ("24 of 66 pages read"), from the server.
+    var scan: VPSScanProgress?
 
     var isActive: Bool { state == .waiting }
 }

@@ -72,6 +72,9 @@ struct VPSStatus: Codable, Hashable, Sendable {
     var guidelines: Bool?
     var claude: Claude?
     var jobs: Jobs?
+    /// `renderer`: the server can read scanned PDFs (poppler-utils installed).
+    struct PDF: Codable, Hashable, Sendable { var renderer: Bool? }
+    var pdf: PDF?
 
     /// Claude features need a signed-in Claude Code plus the mirrored library and guidelines.
     var claudeReady: Bool { (claude?.available ?? false) && (library ?? false) && (guidelines ?? false) }
@@ -167,6 +170,48 @@ struct VPSRemoteFailure: Codable, Hashable, Sendable {
     var message: String
 }
 
+/// Live progress of a scanned or handwritten PDF (`job.scan`): the server renders its pages to images and reads them a few at a time.
+struct VPSScanProgress: Codable, Hashable, Sendable {
+    struct Current: Codable, Hashable, Sendable { var label: String?; var first: Int?; var last: Int? }
+
+    /// Why the server is doing this ("… has no text layer …, so the server is reading its page images instead.").
+    var note: String?
+    var pagesTotal: Int?
+    var pagesDone: Int?
+    var partsTotal: Int?
+    var partsDone: Int?
+    /// Estimate from the parts finished so far; nil before the first.
+    var etaSeconds: Int?
+    var current: Current?
+
+    /// 0...1 over pages, or nil when the page count isn't known.
+    var fraction: Double? {
+        guard let total = pagesTotal, total > 0 else { return nil }
+        return min(1, max(0, Double(pagesDone ?? 0) / Double(total)))
+    }
+
+    /// "24 of 66 pages read".
+    var summary: String? {
+        guard let total = pagesTotal, total > 0 else { return nil }
+        return "\(pagesDone ?? 0) of \(total) pages read"
+    }
+
+    /// "about 30 min left", "about 1 h 10 min left", or nil.
+    var etaText: String? {
+        guard let seconds = etaSeconds, seconds > 0 else { return nil }
+        let minutes = max(1, Int((Double(seconds) / 60).rounded()))
+        if minutes < 60 { return "about \(minutes) min left" }
+        let (h, m) = (minutes / 60, minutes % 60)
+        return m == 0 ? "about \(h) h left" : "about \(h) h \(m) min left"
+    }
+
+    /// "24 of 66 pages read · about 30 min left".
+    var line: String? {
+        guard let summary else { return nil }
+        return [summary, etaText].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
 struct VPSJob: Codable, Hashable, Sendable {
     struct Progress: Codable, Hashable, Sendable { var t: Date?; var text: String }
     struct Checks: Codable, Hashable, Sendable { var passed: Bool; var problems: [JSONValue]? }
@@ -187,6 +232,8 @@ struct VPSJob: Codable, Hashable, Sendable {
     var checks: Checks?
     var error: VPSRemoteFailure?
     var usage: Usage?
+    /// Set for scanned-PDF card generation (see `VPSScanProgress`).
+    var scan: VPSScanProgress?
     var device: String?
 
     /// The line to show as the job's status.

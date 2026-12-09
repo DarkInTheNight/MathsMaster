@@ -51,9 +51,10 @@ struct VPSClient: Sendable {
 
     /// `PUT /v1/files/{path}`: streams the file from disk. `sha256` makes the server verify the upload.
     @discardableResult
-    func putFile(path: String, from file: URL, sha256: String?, modified: Date?) async throws -> MirrorEntry {
+    func putFile(path: String, from file: URL, sha256: String?, modified: Date?,
+                 onProgress: (@Sendable (_ sent: Int64, _ total: Int64) -> Void)? = nil) async throws -> MirrorEntry {
         try await json(MirrorEntry.self, "PUT", "/v1/files/" + Self.encodedPath(path), body: .file(file),
-                       headers: Self.uploadHeaders(sha256: sha256, modified: modified))
+                       headers: Self.uploadHeaders(sha256: sha256, modified: modified), onUploadProgress: onProgress)
     }
 
     @discardableResult
@@ -87,6 +88,11 @@ struct VPSClient: Sendable {
         if let status { query.append("status=\(status.rawValue)") }
         if let courseId { query.append("courseId=" + Self.encodedQuery(courseId)) }
         return try await json([VPSJob].self, "GET", "/v1/jobs?" + query.joined(separator: "&"))
+    }
+
+    /// Queues a failed or cancelled job again. A scanned-PDF job keeps the parts it already finished.
+    func retryJob(id: String) async throws -> VPSJob {
+        try await json(VPSJob.self, "POST", "/v1/jobs/" + Self.encodedSegment(id) + "/retry")
     }
 
     func cancelJob(id: String) async throws -> VPSJob {
@@ -192,11 +198,16 @@ struct VPSClient: Sendable {
     }
 
     private func raw(_ method: String, _ pathAndQuery: String, authorised: Bool = true,
-                     body: VPSRequestBody = .none, headers: [String: String] = [:]) async throws -> VPSResponse {
+                     body: VPSRequestBody = .none, headers: [String: String] = [:],
+                     onUploadProgress: (@Sendable (Int64, Int64) -> Void)? = nil) async throws -> VPSResponse {
         let urlRequest = try request(method, pathAndQuery, authorised: authorised, headers: headers)
         let response: VPSResponse
         do {
-            response = try await transport.send(urlRequest, body: body)
+            if case .file(let file) = body, let onUploadProgress {
+                response = try await transport.upload(urlRequest, file: file, progress: onUploadProgress)
+            } else {
+                response = try await transport.send(urlRequest, body: body)
+            }
         } catch {
             throw VPSError.from(error)
         }
@@ -205,8 +216,10 @@ struct VPSClient: Sendable {
     }
 
     private func json<T: Decodable>(_ type: T.Type, _ method: String, _ pathAndQuery: String, authorised: Bool = true,
-                                    body: VPSRequestBody = .none, headers: [String: String] = [:]) async throws -> T {
-        let response = try await raw(method, pathAndQuery, authorised: authorised, body: body, headers: headers)
+                                    body: VPSRequestBody = .none, headers: [String: String] = [:],
+                                    onUploadProgress: (@Sendable (Int64, Int64) -> Void)? = nil) async throws -> T {
+        let response = try await raw(method, pathAndQuery, authorised: authorised, body: body, headers: headers,
+                                     onUploadProgress: onUploadProgress)
         do {
             return try JSONCoding.decode(type, from: response.body)
         } catch {

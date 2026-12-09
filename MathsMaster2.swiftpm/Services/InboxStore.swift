@@ -148,7 +148,7 @@ final class InboxStore {
         backup.backUpNow(library: library)
         // backUpNow returns at once; wait for the run (it may already have been running).
         var waited = 0
-        while backup.isRunning && waited < 1200 {
+        while backup.isRunning && waited < 3600 {
             try? await Task.sleep(for: .milliseconds(500))
             waited += 1
         }
@@ -176,7 +176,7 @@ final class InboxStore {
             do {
                 let client = try connection.makeClient()
                 let current = try await client.job(id: jobID)
-                note(jobID, status: current.statusLine ?? (current.status == .queued ? "Waiting in the queue" : nil))
+                note(jobID, status: current.statusLine ?? (current.status == .queued ? "Waiting in the queue" : nil), scan: current.scan)
                 if current.status.isFinished {
                     await finish(item, with: current)
                     return
@@ -202,9 +202,10 @@ final class InboxStore {
         }
     }
 
-    private func note(_ jobID: String, status: String?) {
+    private func note(_ jobID: String, status: String?, scan: VPSScanProgress? = nil) {
         guard let i = pending.firstIndex(where: { $0.id == jobID }) else { return }
         pending[i].statusLine = status
+        if let scan { pending[i].scan = scan }
     }
 
     private func finish(_ item: PendingJob, with job: VPSJob) async {
@@ -236,6 +237,23 @@ final class InboxStore {
         guard let i = pending.firstIndex(where: { $0.id == jobID }) else { return }
         change(&pending[i])
         await persistPending()
+    }
+
+    /// "Try again" on a failed or stopped submission: the server carries on from the first part it hasn't finished
+    /// (a scanned PDF keeps the pages already read).
+    func retry(_ item: PendingJob) async {
+        errorMessage = nil
+        do {
+            let job = try await connection.makeClient().retryJob(id: item.id)
+            await mark(item.id) {
+                $0.state = .waiting; $0.errorCode = nil; $0.errorMessage = nil
+                $0.statusLine = job.statusLine ?? "Waiting in the queue"; $0.scan = job.scan ?? $0.scan
+            }
+            startPolling(item.id)
+        } catch {
+            let e = VPSError.from(error)
+            errorMessage = e.code == "not_found" ? "The server no longer has this job. Dismiss it and send it again." : e.userMessage
+        }
     }
 
     /// Stops a running job on the server.

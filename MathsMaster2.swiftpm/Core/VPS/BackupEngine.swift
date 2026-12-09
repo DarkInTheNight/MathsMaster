@@ -38,6 +38,31 @@ struct BackupProgress: Hashable, Sendable {
     var done: Int
     var total: Int
     var currentPath: String?
+    /// While uploading one file: bytes sent so far and the file's size (a 64 MB scan takes a while over Tailscale).
+    var bytesSent: Int64 = 0
+    var bytesTotal: Int64 = 0
+
+    /// One line for Settings and the Make-cards sheet: "Uploading 2/3: Probability.pdf (24 of 64 MB)".
+    var text: String {
+        switch phase {
+        case .scanning: return "Looking for changes…"
+        case .comparing: return "Comparing \(done)/\(total)"
+        case .uploading:
+            let name = (currentPath ?? "").split(separator: "/").last.map(String.init) ?? ""
+            var line = "Uploading \(done + 1)/\(total): \(name)"
+            if bytesTotal >= 1_000_000 { line += " (\(Self.megabytes(bytesSent)) of \(Self.megabytes(bytesTotal)) MB)" }
+            return line
+        case .done: return "Done"
+        }
+    }
+
+    /// Fraction of the current file uploaded, once it's big enough to be worth a bar.
+    var fileFraction: Double? {
+        guard phase == .uploading, bytesTotal >= 1_000_000 else { return nil }
+        return min(1, Double(bytesSent) / Double(bytesTotal))
+    }
+
+    private static func megabytes(_ bytes: Int64) -> Int { Int(bytes / 1_000_000) }
 }
 
 struct BackupReport: Hashable, Sendable {
@@ -150,7 +175,7 @@ actor BackupEngine {
 
     /// Runs one backup pass. Throws for problems that make continuing pointless (offline, unauthorised, timeout);
     /// per-file server errors are collected in the report.
-    func run(progress: @Sendable (BackupProgress) -> Void = { _ in }) async throws -> BackupReport {
+    func run(progress: @escaping @Sendable (BackupProgress) -> Void = { _ in }) async throws -> BackupReport {
         var report = BackupReport()
         progress(BackupProgress(phase: .scanning, done: 0, total: 0, currentPath: nil))
         let (files, notDownloaded) = scan()
@@ -189,7 +214,11 @@ actor BackupEngine {
             try Task.checkCancellation()
             progress(BackupProgress(phase: .uploading, done: index, total: pending.count, currentPath: item.file.path))
             do {
-                try await client.putFile(path: item.file.path, from: item.file.url, sha256: item.sha, modified: item.file.modified)
+                let (done, total, path) = (index, pending.count, item.file.path)
+                try await client.putFile(path: item.file.path, from: item.file.url, sha256: item.sha, modified: item.file.modified,
+                                         onProgress: { sent, expected in
+                    progress(BackupProgress(phase: .uploading, done: done, total: total, currentPath: path, bytesSent: sent, bytesTotal: expected))
+                })
                 report.uploaded += 1
                 report.bytesUploaded += item.file.size
             } catch let error as VPSError {

@@ -66,6 +66,13 @@ struct PendingJobRow: View {
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.title).font(.headline)
+                if item.state == .waiting, let scan = item.scan {
+                    if let fraction = scan.fraction { ProgressView(value: fraction) }
+                    if let line = scan.line { Text(line).font(.callout.weight(.medium)) }
+                    if let note = scan.note {
+                        Text(note).font(.caption).foregroundStyle(Theme.ink2).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 Text(detail).font(.callout).foregroundStyle(item.state == .failed ? Theme.again : Theme.ink2)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -73,7 +80,10 @@ struct PendingJobRow: View {
             if item.state == .waiting {
                 Button("Stop") { Task { await inbox.cancel(item) } }.buttonStyle(.bordered).controlSize(.small)
             } else {
-                Button("Dismiss") { Task { await inbox.dismiss(item) } }.buttonStyle(.bordered).controlSize(.small)
+                VStack(spacing: 6) {
+                    Button("Try again") { Task { await inbox.retry(item) } }.buttonStyle(.borderedProminent).controlSize(.small)
+                    Button("Dismiss") { Task { await inbox.dismiss(item) } }.buttonStyle(.bordered).controlSize(.small)
+                }
             }
         }
     }
@@ -82,7 +92,7 @@ struct PendingJobRow: View {
         switch item.state {
         case .waiting: return item.statusLine ?? "Sent to Claude. This can take a few minutes; you can leave the app."
         case .failed: return item.errorMessage ?? "The job failed."
-        case .cancelled: return "Stopped."
+        case .cancelled: return "Stopped. Tap “Try again” to carry on."
         }
     }
 }

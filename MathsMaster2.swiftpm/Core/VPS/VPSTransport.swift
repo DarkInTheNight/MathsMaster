@@ -20,8 +20,33 @@ struct VPSResponse: Sendable {
 /// The only thing `VPSClient` needs from the network. Tests and previews inject their own.
 protocol VPSTransport: Sendable {
     func send(_ request: URLRequest, body: VPSRequestBody) async throws -> VPSResponse
+    /// Uploads a file and reports (bytes sent, bytes in total) as it goes. Transports without progress just `send` it.
+    func upload(_ request: URLRequest, file: URL, progress: @escaping @Sendable (Int64, Int64) -> Void) async throws -> VPSResponse
     /// For server-sent events: the status and headers, then raw lines as they arrive (blank lines kept).
     func stream(_ request: URLRequest) async throws -> (status: Int, headers: [String: String], lines: AsyncThrowingStream<String, Error>)
+}
+
+extension VPSTransport {
+    func upload(_ request: URLRequest, file: URL, progress: @escaping @Sendable (Int64, Int64) -> Void) async throws -> VPSResponse {
+        try await send(request, body: .file(file))
+    }
+}
+
+/// Reports upload progress at most four times a second.
+final class UploadProgressDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let onProgress: @Sendable (Int64, Int64) -> Void
+    private var lastReport = Date.distantPast
+
+    init(_ onProgress: @escaping @Sendable (Int64, Int64) -> Void) { self.onProgress = onProgress }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+                    totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        let now = Date()
+        if now.timeIntervalSince(lastReport) >= 0.25 || totalBytesSent >= totalBytesExpectedToSend {
+            lastReport = now
+            onProgress(totalBytesSent, totalBytesExpectedToSend)
+        }
+    }
 }
 
 /// `URLSession`-backed transport. Never touches the main actor; errors are thrown as raw `URLError`s
@@ -52,6 +77,12 @@ struct URLSessionTransport: VPSTransport {
         case .file(let url): result = try await session.upload(for: request, fromFile: url)
         }
         let (data, response) = result
+        guard let http = response as? HTTPURLResponse else { throw VPSError.badResponse("not an HTTP response") }
+        return VPSResponse(status: http.statusCode, headers: Self.headers(http), body: data)
+    }
+
+    func upload(_ request: URLRequest, file: URL, progress: @escaping @Sendable (Int64, Int64) -> Void) async throws -> VPSResponse {
+        let (data, response) = try await session.upload(for: request, fromFile: file, delegate: UploadProgressDelegate(progress))
         guard let http = response as? HTTPURLResponse else { throw VPSError.badResponse("not an HTTP response") }
         return VPSResponse(status: http.statusCode, headers: Self.headers(http), body: data)
     }

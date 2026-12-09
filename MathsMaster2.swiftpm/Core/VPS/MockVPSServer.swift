@@ -23,6 +23,10 @@ final class MockVPSServer: @unchecked Sendable {
     var failure: URLError.Code?
     /// Jobs that finish with this failure instead of a result.
     var jobFailure: VPSRemoteFailure?
+    /// Jobs report scanned-PDF progress (`job.scan`) while running.
+    var scannedPDF = false
+    /// The server has poppler, so it can read scanned PDFs (`status.pdf.renderer`).
+    var pdfRenderer = true
     /// Claude is signed in on the mock server.
     var claudeAvailable = true
     /// The conversion returned by `GET /v1/imports/{id}/result` (default: `MockVPSServer.sampleImportResult`).
@@ -69,6 +73,11 @@ final class MockVPSServer: @unchecked Sendable {
         case ("GET", ["v1", "jobs"]): return json("[]")
         case ("GET", _) where parts.count == 3 && parts[1] == "jobs": return pollJob(parts[2])
         case ("POST", _) where parts.count == 4 && parts[1] == "jobs" && parts[3] == "cancel": return error(409, "not_cancellable", "Already finished.")
+        case ("POST", _) where parts.count == 4 && parts[1] == "jobs" && parts[3] == "retry":
+            guard var state = jobs[parts[2]] else { return error(404, "not_found", "No such job.") }
+            state.polls = 0
+            jobs[parts[2]] = state
+            return json(jobJSON(parts[2], status: "queued", queuePosition: 1))
         case ("POST", _) where parts.count == 3 && parts[1] == "threads": return thread(parts[2], body)
         case ("POST", ["v1", "imports"]):
             counter += 1
@@ -105,7 +114,7 @@ final class MockVPSServer: @unchecked Sendable {
          "mirror": {"files": \(files.count), "bytes": \(bytes), "lastUpload": "2026-11-22T09:14:03.120Z"},
          "library": \(files["library.json"] != nil), "guidelines": \(files["AI/card-guidelines.md"] != nil),
          "claude": {"runner": "cli", "available": \(claudeAvailable), "model": "claude-opus-5-5"},
-         "jobs": {"queued": 0, "running": 0}}
+         "jobs": {"queued": 0, "running": 0}, "pdf": {"renderer": \(pdfRenderer)}}
         """)
     }
 
@@ -165,7 +174,11 @@ final class MockVPSServer: @unchecked Sendable {
         jobs[id] = state
         switch state.polls {
         case 1: return json(jobJSON(id, status: "queued", queuePosition: 1))
-        case 2: return json(jobJSON(id, status: "running", progress: "Reading course/Lecture notes/LA notes.pdf pp. 55-61"))
+        case 2:
+            if scannedPDF {
+                return json(jobJSON(id, status: "running", progress: "Pages 25–32 of 66 (part 4 of 9): Asking Claude", scanJSON: Self.scanRunningJSON))
+            }
+            return json(jobJSON(id, status: "running", progress: "Reading course/Lecture notes/LA notes.pdf pp. 55-61"))
         default:
             if let jobFailure {
                 return json(jobJSON(id, status: "failed", errorJSON: #"{"code": "\#(jobFailure.code)", "message": \#(quote(jobFailure.message))}"#))
@@ -204,7 +217,7 @@ final class MockVPSServer: @unchecked Sendable {
     // MARK: JSON helpers
 
     private func jobJSON(_ id: String, status: String, queuePosition: Int? = nil, progress: String? = nil,
-                         result: String? = nil, errorJSON: String? = nil) -> String {
+                         result: String? = nil, errorJSON: String? = nil, scanJSON: String? = nil) -> String {
         let kind = jobs[id]?.request.kind.rawValue ?? "generate_cards"
         let course = jobs[id]?.request.courseId ?? "c-la"
         let prog = progress.map { #"[{"t": "2026-11-22T09:14:04Z", "text": \#(quote($0))}]"# } ?? "[]"
@@ -212,9 +225,11 @@ final class MockVPSServer: @unchecked Sendable {
         {"id": "\(id)", "kind": "\(kind)", "courseId": "\(course)", "courseName": "Linear Algebra", "params": {}, "attachments": [],
          "status": "\(status)", "queuePosition": \(queuePosition.map(String.init) ?? "null"), "createdAt": "2026-11-22T09:14:03.120Z",
          "startedAt": null, "finishedAt": null, "attempts": 1, "progress": \(prog), "result": \(result ?? "null"),
-         "checks": \(result == nil ? "null" : #"{"passed": true, "problems": []}"#), "error": \(errorJSON ?? "null"), "usage": null, "device": "Mock iPad"}
+         "checks": \(result == nil ? "null" : #"{"passed": true, "problems": []}"#), "error": \(errorJSON ?? "null"), "usage": null, "scan": \(scanJSON ?? "null"), "device": "Mock iPad"}
         """
     }
+
+    static let scanRunningJSON = #"{"mode": "pages", "note": "Probability.pdf has no text layer (64 MB, 66 pages of photos), so the server is reading its page images instead.", "pagesTotal": 66, "pagesDone": 24, "partsTotal": 9, "partsDone": 3, "etaSeconds": 1800, "current": {"unit": 3, "label": "Pages 25–32 of 66 (part 4 of 9)", "first": 25, "last": 32}}"#
 
     private func resultJSON(_ kind: VPSJobKind) -> String {
         switch kind {
@@ -302,6 +317,13 @@ struct MockVPSTransport: VPSTransport {
         }
         let reply = try server.handle(request, body: data)
         return VPSResponse(status: reply.status, headers: reply.headers, body: reply.body)
+    }
+
+    func upload(_ request: URLRequest, file: URL, progress: @escaping @Sendable (Int64, Int64) -> Void) async throws -> VPSResponse {
+        let size = ((try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber)?.int64Value ?? 0
+        progress(size / 2, size)
+        progress(size, size)
+        return try await send(request, body: .file(file))
     }
 
     func stream(_ request: URLRequest) async throws -> (status: Int, headers: [String: String], lines: AsyncThrowingStream<String, Error>) {

@@ -13,6 +13,7 @@ import Testing
         ("get", "/v1/health"), ("get", "/v1/status"), ("get", "/v1/manifest"),
         ("put", "/v1/files/{path}"), ("get", "/v1/files/{path}"), ("delete", "/v1/files/{path}"),
         ("post", "/v1/jobs"), ("get", "/v1/jobs"), ("get", "/v1/jobs/{job_id}"), ("post", "/v1/jobs/{job_id}/cancel"),
+        ("post", "/v1/jobs/{job_id}/retry"),
         ("post", "/v1/threads/{thread_id}"), ("get", "/v1/threads/{thread_id}"), ("delete", "/v1/threads/{thread_id}"),
         ("get", "/v1/threads/{thread_id}/runs/{run_id}/events"),
         ("post", "/v1/imports"), ("get", "/v1/imports/{import_id}"), ("get", "/v1/imports/{import_id}/result"),
