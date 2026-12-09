@@ -5,6 +5,7 @@ import PDFKit
 /// extracted text, so maths looks exactly as set. A question that runs over a page break is stacked from its pieces.
 @MainActor
 enum QuestionImageRenderer {
+    static var debugInfo = ""
     /// Width of the rendered image in pixels (crisp when the panel shows it at up to ~1.5× the sheet's size on a 2× screen).
     static let pixelWidth: CGFloat = 1500
     /// White space kept above and below the writing, in points.
@@ -72,7 +73,7 @@ enum QuestionImageRenderer {
             ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
             return true
         }
-        guard drawn else { return image }
+        guard drawn else { debugInfo += " nodraw"; return image }
         func rowHasInk(_ row: Int) -> Bool {
             let start = row * w
             for x in 0..<w where pixels[start + x] < 235 { return true }
@@ -83,7 +84,7 @@ enum QuestionImageRenderer {
         guard first < h else { return nil }
         var last = h - 1
         while last > first, !rowHasInk(last) { last -= 1 }
-        NSLog("question image trim: %d x %d px, ink rows %d...%d, scale %f", w, h, first, last, Double(image.scale))
+        debugInfo += " [\(w)x\(h) ink \(first)...\(last) s\(image.scale)]"
         let pad = Int(padding * image.scale)
         let top = max(0, first - pad)
         let bottom = min(h, last + 1 + pad)
