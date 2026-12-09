@@ -50,7 +50,8 @@ import Testing
         let kept = try #require(m.course(saved.id))
         #expect(kept.name == "Introduction to Mechanics")
         #expect(kept.folder == "Courses/Introduction to Mechanics")
-        #expect(m.removeCourse(saved.id)?.id == saved.id)
+        let removed = m.removeCourse(saved.id)
+        #expect(removed?.id == saved.id)
         #expect(m.courses.map(\.name) == ["Linear Algebra"])
     }
 
@@ -119,7 +120,8 @@ import Testing
         #expect(listed.course == groups)
         let paths = try trash.restore(listed)
         #expect(paths == ["Courses/Groups"])
-        let back = try #require(m.restoreCourse(groups, folder: paths[0]))
+        let restoredCourse = m.restoreCourse(groups, folder: paths[0])
+        let back = try #require(restoredCourse)
         #expect(back.id == groups.id && back.folder == "Courses/Groups")
         #expect(read(root, "Courses/Groups/Notebooks/N.mmnote/document.json") == "x")
         #expect(read(root, "Courses/Groups/cards.json") == "[]")
@@ -142,10 +144,12 @@ import Testing
         #expect(paths == ["Courses/Groups 2"])
         #expect(read(root, "Courses/Groups/cards.json") == "new")
         #expect(read(root, "Courses/Groups 2/cards.json") == "old")
-        let back = try #require(m.restoreCourse(old, folder: paths[0]))
+        let restoredCourse = m.restoreCourse(old, folder: paths[0])
+        let back = try #require(restoredCourse)
         #expect(back.folder == "Courses/Groups 2")
         // Restoring twice does nothing.
-        #expect(m.restoreCourse(old, folder: "Courses/Groups 3") == nil)
+        let again = m.restoreCourse(old, folder: "Courses/Groups 3")
+        #expect(again == nil)
         #expect(m.courses.count == 1)
     }
 
