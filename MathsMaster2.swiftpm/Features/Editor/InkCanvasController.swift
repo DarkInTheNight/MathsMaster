@@ -48,6 +48,9 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
     private var bottomObscured: CGFloat = 0
     private var savedNavGestureTouchTypes: [(UIGestureRecognizer, [NSNumber])] = []
 
+    /// False while something covers the canvas (the answer-format chooser): no tool picker then.
+    var toolPickerEnabled = true
+
     var drawWithFinger = false {
         didSet { canvas.drawingPolicy = drawWithFinger ? .anyInput : .pencilOnly }
     }
@@ -121,6 +124,7 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
 
     /// Shows the system tool picker for the canvas (it follows the first responder).
     func activateToolPicker() {
+        guard toolPickerEnabled else { return }
         toolPicker.setVisible(true, forFirstResponder: canvas)
         if canvas.window != nil, !canvas.isFirstResponder {
             canvas.becomeFirstResponder()

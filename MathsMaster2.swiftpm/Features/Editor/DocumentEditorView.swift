@@ -67,6 +67,10 @@ private struct EditorScreen: View {
             } message: {
                 Text("They're added to the Print pages in question order, without unused pages. The per-question pages stay as they are.")
             }
+            .onChange(of: model.needsFormatChoice, initial: true) { _, needs in
+                model.canvasController.toolPickerEnabled = !needs
+                if needs { model.canvasController.hideToolPicker() } else { model.canvasController.activateToolPicker() }
+            }
             .onChange(of: scenePhase) { _, phase in
                 if phase != .active { flushInBackground() }
             }

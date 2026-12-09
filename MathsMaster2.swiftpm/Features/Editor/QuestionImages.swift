@@ -83,6 +83,7 @@ enum QuestionImageRenderer {
         guard first < h else { return nil }
         var last = h - 1
         while last > first, !rowHasInk(last) { last -= 1 }
+        NSLog("question image trim: %d x %d px, ink rows %d...%d, scale %f", w, h, first, last, Double(image.scale))
         let pad = Int(padding * image.scale)
         let top = max(0, first - pad)
         let bottom = min(h, last + 1 + pad)
