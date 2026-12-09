@@ -18,7 +18,7 @@ Playgrounds caches by project name and bundle ID, and updating a project in plac
 
 ```
 tools/deliver-ipad.sh [<git ref>]      # default HEAD; --dry-run builds and verifies only
-git add ipad-releases.json && git commit -m "Release vX.Y" # the counter lives in ipad-releases.json
+# the counter lives in ipad-releases.json (local, git-ignored: no commit needed)
 ```
 
 The tool takes the next number (`0.N`), copies `MathsMaster2.swiftpm` from the ref to `MathsMaster-v0.N.swiftpm`, and rewrites only five lines of its `Package.swift` (package name, display name `MathsMaster v0.N`, bundle ID `com.darkinthenight.mathsmaster.v0-N`, version, build). It checks the result against git with `diff -r`, then:
@@ -39,7 +39,7 @@ No integration branch or integration task needed; keep PRs small and based on `m
 2. CI green (build, tests, compile matrix, simulator smoke test). If a macOS job fails with "job not acquired" (runner capacity), re-run it at once; never change code for that.
 3. Merge to `main`.
 4. `git checkout main && git pull && tools/deliver-ipad.sh HEAD` (the owner's gh login, see above). It checks the tree, makes `MathsMaster-vX.Y.swiftpm`, puts it in iCloud Drive > Playgrounds and MathsMaster-ipad, and moves older versions to the backup folder (never deletes).
-5. Commit the updated `ipad-releases.json` to `main` (a docs-only change; push straight away).
+5. Nothing to commit: `ipad-releases.json` (the version counter) is a local, git-ignored file, so no bookkeeping PR or push to `main` is needed.
 6. Tell the owner the project name to open in Playgrounds.
 
 Stacked PRs (a PR based on another PR's branch) are what made the v0.2 to v0.4 integrations slow: merge the base first, then retarget the next PR to `main`.

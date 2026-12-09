@@ -1,7 +1,7 @@
 #!/bin/bash
 # Deliver one release of the app to the iPad as a NEW Swift Playgrounds project name.
 #   tools/deliver-ipad.sh [<git ref>] [--no-icloud] [--no-push] [--dry-run]
-# Needs a clean working tree (apart from ipad-releases.json). See docs/RELEASING.md.
+# Needs a clean working tree (ipad-releases.json is a local, untracked counter file). See docs/RELEASING.md.
 # Env overrides: ICLOUD_PLAYGROUNDS, BACKUP_OLD, STAGE_DIR, IPAD_REPO, KEEP_ICLOUD (2), KEEP_REPO (3).
 set -euo pipefail
 
@@ -163,6 +163,6 @@ d["releases"].append({"version": ver, "name": name, "bundleID": bundle, "ref": s
                       "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
 open(p, "w").write(json.dumps(d, indent=2) + "\n")
 PY
-echo "Recorded in $RELEASES: commit it."
+echo "Recorded in $RELEASES (local file, not committed)."
 echo
 printf '%s\n' "New project: $NAME.swiftpm (app \"$APPNAME\", bundle $BUNDLE)" "Version: $VERSION, built from ${SHA:0:9}" "Where: ${WHERE:-nowhere (no delivery flags)}" "Changes: $CHANGES"
