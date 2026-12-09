@@ -366,6 +366,102 @@ final class LibraryStore {
         }
     }
 
+    // MARK: Deleting and restoring (Settings › Recently Deleted)
+
+    /// What a course holds, for the delete confirmation. `cards`: live cards in its deck (from `CardStore`).
+    func contents(of course: Course, cards: Int) -> CourseContents {
+        let docs = documentsByCourse[course.id] ?? []
+        return CourseContents(lectureNotes: docs.filter { $0.kind == .lectureNotes }.count,
+                              exampleSheets: docs.filter { $0.kind == .exampleSheet }.count,
+                              notebooks: docs.filter { $0.kind == .notebook }.count,
+                              cards: cards)
+    }
+
+    /// Moves the course folder (notes, sheets, notebooks, deck) to Recently Deleted and takes the course out of the
+    /// library. Review logs and the Inbox are not touched. Returns an error message, or nil on success.
+    func deleteCourse(_ course: Course, cards: Int) async -> String? {
+        guard let store = fileStore else { return "The library isn't open." }
+        let detail = contents(of: course, cards: cards).summary.map { "With \($0)." } ?? "Nothing in it yet."
+        do {
+            try await store.trashEntry(kind: .course, title: course.name, detail: detail, relativePaths: [course.folder],
+                                       course: course, courseID: course.id, courseName: course.name)
+        } catch {
+            AppLog.shared.error("Deleting course \(course.name) failed: \(error.localizedDescription)")
+            return "Couldn't delete “\(course.name)”: \(error.localizedDescription)"
+        }
+        manifest.removeCourse(course.id)
+        documentsByCourse[course.id] = nil
+        recents.removeAll { $0.courseID == course.id }
+        await saveManifest()
+        AppLog.shared.info("Deleted course \(course.name) (moved to Recently Deleted)")
+        return nil
+    }
+
+    /// Moves a document's files (the PDF and its annotations, or the notebook package) to Recently Deleted.
+    func deleteDocument(_ document: DocumentSummary) async -> String? {
+        guard let store = fileStore else { return "The library isn't open." }
+        var paths = [store.relativePath(of: document.fileURL)]
+        if document.kind != .notebook { paths.append(store.relativePath(of: document.packageURL)) }
+        let course = manifest.course(document.courseID)
+        do {
+            try await store.trashEntry(kind: .document, title: document.title, detail: "\(document.kind.displayName) in \(course?.name ?? "a deleted course")",
+                                       relativePaths: paths, courseID: document.courseID, courseName: course?.name)
+        } catch {
+            AppLog.shared.error("Deleting \(document.title) failed: \(error.localizedDescription)")
+            return "Couldn't delete “\(document.title)”: \(error.localizedDescription)"
+        }
+        recents.removeAll { $0.documentID == document.id }
+        if let course { await rescan(course) }
+        return nil
+    }
+
+    /// Moves a loose library file (an Inbox job) to Recently Deleted.
+    func trashFile(_ relativePath: String, kind: TrashKind, title: String, detail: String, courseID: UUID?) async -> String? {
+        guard let store = fileStore else { return "The library isn't open." }
+        do {
+            try await store.trashEntry(kind: kind, title: title, detail: detail, relativePaths: [relativePath],
+                                       courseID: courseID, courseName: courseID.flatMap { manifest.course($0)?.name })
+            return nil
+        } catch {
+            return "Couldn't delete “\(title)”: \(error.localizedDescription)"
+        }
+    }
+
+    func recentlyDeleted() async -> [TrashRecord] {
+        await fileStore?.trashRecords() ?? []
+    }
+
+    /// Puts a Recently Deleted entry back. Returns an error message, or nil on success.
+    func restore(_ record: TrashRecord) async -> String? {
+        guard let store = fileStore else { return "The library isn't open." }
+        if record.kind == .document, let id = record.courseID, manifest.course(id) == nil {
+            return "“\(record.title)” belonged to the course “\(record.courseName ?? "?")”, which is also deleted. Restore the course first."
+        }
+        do {
+            let paths = try await store.restoreEntry(record)
+            switch record.kind {
+            case .course:
+                if let course = record.course {
+                    manifest.restoreCourse(course, folder: paths.first ?? course.folder)
+                    await saveManifest()
+                    if paths.isEmpty { await createCourseFolder(course) }
+                    if let restored = manifest.course(course.id) { await rescan(restored) }
+                }
+            case .document:
+                if let id = record.courseID, let course = manifest.course(id) { await rescan(course) }
+            case .inboxJob:
+                break  // the Inbox reloads when it is shown
+            }
+            return nil
+        } catch {
+            AppLog.shared.error("Restoring \(record.title) failed: \(error.localizedDescription)")
+            return "Couldn't restore “\(record.title)”: \(error.localizedDescription)"
+        }
+    }
+
+    func purge(_ record: TrashRecord) async { await fileStore?.purgeEntry(record) }
+    func purgeAllRecentlyDeleted() async { await fileStore?.purgeAllEntries() }
+
     // MARK: Recents (per install)
 
     func noteOpened(_ document: DocumentSummary, pageIndex: Int? = nil) {

@@ -4,6 +4,7 @@ import SwiftUI
 struct CardsHomeView: View {
     @Environment(CardStore.self) private var store
     @Environment(LibraryStore.self) private var library
+    @Environment(DeleteActions.self) private var actions
     @Environment(\.openRoute) private var openRoute
     // CI screenshots only: MM_SMOKE_SCREEN=anki opens the import sheet.
     @State private var showingAnkiImport = ProcessInfo.processInfo.environment["MM_SMOKE_SCREEN"] == "anki"
@@ -32,6 +33,9 @@ struct CardsHomeView: View {
                             Button("Review") { openRoute(.review(.course(course.id))) }.buttonStyle(.borderedProminent)
                         }
                     }
+                    .longPressDelete(actions.request(deckOf: course)) {
+                        Button { openRoute(.cardBrowser(courseID: course.id)) } label: { Label("Browse cards", systemImage: "list.bullet.rectangle") }
+                    }
                 }
                 HStack {
                     Button { openRoute(.cardBrowser(courseID: nil)) } label: { Label("All cards", systemImage: "list.bullet.rectangle") }
@@ -53,6 +57,7 @@ struct CardsHomeView: View {
 struct CourseDeckSummaryView: View {
     let course: Course
     @Environment(CardStore.self) private var store
+    @Environment(DeleteActions.self) private var actions
     @Environment(\.openRoute) private var openRoute
     @State private var newCard: Card?
 
@@ -72,6 +77,7 @@ struct CourseDeckSummaryView: View {
                 Button("Browse") { openRoute(.cardBrowser(courseID: course.id)) }.buttonStyle(.bordered)
             }
         }
+        .longPressDelete(actions.request(deckOf: course))
         .sheet(item: $newCard) { card in CardEditorView(card: card) { _ in } }
     }
 }
@@ -112,27 +118,8 @@ struct CardBrowserView: View {
             Picker("Filter", selection: $filter) { ForEach(Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
                 .pickerStyle(.segmented)
             ForEach(shown) { card in
-                Button { editing = card } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(card.label.displayName).font(.caption.weight(.bold)).foregroundStyle(Theme.accent)
-                            if card.flagged { Image(systemName: "flag.fill").foregroundStyle(Theme.hard) }
-                            if card.suspended { Image(systemName: "pause.circle").foregroundStyle(Theme.ink2) }
-                            Spacer()
-                            Text(library.manifest.course(card.courseID)?.name ?? "").font(.caption).foregroundStyle(Theme.ink2)
-                        }
-                        Text(CardText.plainPreview(card.front)).font(.headline).lineLimit(2)
-                        Text(CardText.plainPreview(card.back)).font(.subheadline).foregroundStyle(Theme.ink2).lineLimit(2)
-                    }
-                }
-                .buttonStyle(.plain)
-                .contextMenu { Button { thread = ThreadRequest(cardID: card.id) } label: { Label("Talk to Claude about this card", systemImage: "bubble.left.and.bubble.right") } }
-                .swipeActions {
-                    Button { thread = ThreadRequest(cardID: card.id) } label: { Label("Claude", systemImage: "sparkles") }.tint(Theme.accent)
-                    Button(role: .destructive) { Task { await store.delete(card) } } label: { Label("Delete", systemImage: "trash") }
-                    Button { Task { var c = card; c.suspended.toggle(); await store.save(c) } } label: { Label("Suspend", systemImage: "pause") }
-                    Button { Task { var c = card; c.flagged.toggle(); await store.save(c) } } label: { Label("Flag", systemImage: "flag") }.tint(Theme.hard)
-                }
+                CardBrowserRow(card: card, courseName: library.manifest.course(card.courseID)?.name ?? "",
+                               onEdit: { editing = card }, onThread: { thread = ThreadRequest(cardID: card.id) })
             }
         }
         .navigationTitle(courseID.flatMap { library.manifest.course($0)?.name } ?? "All cards")
@@ -144,6 +131,52 @@ struct CardBrowserView: View {
         }
         .sheet(item: $editing) { card in CardEditorView(card: card) { _ in } }
         .fullScreenCover(item: $thread) { CardThreadView(request: $0) }
+    }
+}
+
+/// One card in the browser: tap to edit; long-press for Delete (and the other actions); swipe for the same.
+private struct CardBrowserRow: View {
+    let card: Card
+    let courseName: String
+    let onEdit: () -> Void
+    let onThread: () -> Void
+    @Environment(CardStore.self) private var store
+    @Environment(DeleteActions.self) private var actions
+    @State private var confirmingDelete = false
+
+    var body: some View {
+        Button(action: onEdit) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(card.label.displayName).font(.caption.weight(.bold)).foregroundStyle(Theme.accent)
+                    if card.flagged { Image(systemName: "flag.fill").foregroundStyle(Theme.hard) }
+                    if card.suspended { Image(systemName: "pause.circle").foregroundStyle(Theme.ink2) }
+                    Spacer()
+                    Text(courseName).font(.caption).foregroundStyle(Theme.ink2)
+                }
+                Text(CardText.plainPreview(card.front)).font(.headline).lineLimit(2)
+                Text(CardText.plainPreview(card.back)).font(.subheadline).foregroundStyle(Theme.ink2).lineLimit(2)
+            }
+        }
+        .buttonStyle(.plain)
+        .longPressDelete(actions.request(for: card), trigger: $confirmingDelete) {
+            Button(action: onThread) { Label("Talk to Claude about this card", systemImage: "bubble.left.and.bubble.right") }
+            Button { toggle { $0.flagged.toggle() } } label: { Label(card.flagged ? "Remove flag" : "Flag", systemImage: "flag") }
+            Button { toggle { $0.suspended.toggle() } } label: { Label(card.suspended ? "Unsuspend" : "Suspend", systemImage: "pause") }
+        }
+        .swipeActions {
+            Button { onThread() } label: { Label("Claude", systemImage: "sparkles") }.tint(Theme.accent)
+            // Not role: .destructive: the card stays until the confirmation is accepted.
+            Button { confirmingDelete = true } label: { Label("Delete", systemImage: "trash") }.tint(.red)
+            Button { toggle { $0.suspended.toggle() } } label: { Label("Suspend", systemImage: "pause") }
+            Button { toggle { $0.flagged.toggle() } } label: { Label("Flag", systemImage: "flag") }.tint(Theme.hard)
+        }
+    }
+
+    private func toggle(_ change: @escaping (inout Card) -> Void) {
+        var c = card
+        change(&c)
+        Task { await store.save(c) }
     }
 }
 

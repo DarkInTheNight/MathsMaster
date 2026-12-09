@@ -107,12 +107,42 @@ final class CardStore {
         for course in courses { await writeDeck(course) }
     }
 
+    /// Deleting a card leaves a tombstone (`deletedAt`) in `cards.json` for 60 days: it drops out of review and the
+    /// browser, appears in Settings › Recently Deleted, and its review history in `Reviews/` is left alone.
     func delete(_ card: Card) async {
-        var c = card
-        c.deletedAt = Date()
-        c.updatedAt = Date()
-        await save(c)
+        await save(CardTrash.deleted(card))
     }
+
+    /// Deletes every live card of a course's deck (the course itself stays).
+    func deleteAll(in courseID: UUID) async {
+        var changed = false
+        for i in cards.indices where cards[i].courseID == courseID && !cards[i].isDeleted {
+            cards[i] = CardTrash.deleted(cards[i])
+            changed = true
+        }
+        if changed { await writeDeck(courseID) }
+    }
+
+    func restore(_ card: Card) async {
+        await save(CardTrash.restored(card))
+    }
+
+    /// Restores several cards at once (one deck write per course).
+    func restore(_ restoring: [Card]) async {
+        await saveMany(restoring.map { CardTrash.restored($0) })
+    }
+
+    /// Removes a deleted card from the deck file for good. Its review lines stay in the logs, but with no card they
+    /// no longer count anywhere.
+    func purge(_ purging: [Card]) async {
+        let ids = Set(purging.map(\.id))
+        let courses = Set(purging.map(\.courseID))
+        cards.removeAll { ids.contains($0.id) }
+        for course in courses { await writeDeck(course) }
+    }
+
+    /// Deleted cards still within their 60 days.
+    var recentlyDeletedCards: [Card] { CardTrash.recentlyDeleted(cards) }
 
     private func writeDeck(_ courseID: UUID) async {
         guard let library, let store = library.fileStore, let course = library.manifest.course(courseID),

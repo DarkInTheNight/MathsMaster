@@ -3,6 +3,7 @@ import SwiftUI
 struct SidebarView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(InboxStore.self) private var inbox
+    @Environment(DeleteActions.self) private var actions
     @Binding var selection: SidebarItem?
     /// What the "Add courses" sheet opens with (nil = closed).
     @State private var addRequest: AddRequest?
@@ -47,6 +48,7 @@ struct SidebarView: View {
                 Section(isExpanded: expandedBinding(section.expandKey)) {
                     ForEach(section.courses) { course in
                         CourseRow(course: course)
+                            .longPressDelete(actions.request(for: course))
                             .tag(SidebarItem.course(course.id))
                     }
                     if section.courses.isEmpty {
@@ -66,6 +68,7 @@ struct SidebarView: View {
                 Section("Other courses in this year") {
                     ForEach(year.otherCourses) { course in
                         CourseRow(course: course)
+                            .longPressDelete(actions.request(for: course))
                             .tag(SidebarItem.course(course.id))
                     }
                 }

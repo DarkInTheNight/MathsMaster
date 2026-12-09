@@ -62,6 +62,7 @@ struct DocumentTile: View {
 
 /// A titled horizontal group of document tiles.
 struct DocumentGrid: View {
+    @Environment(DeleteActions.self) private var actions
     let documents: [DocumentSummary]
     let colourFor: (DocumentSummary) -> Color
     /// Adds "Make cards with Claude" to each tile's context menu.
@@ -76,7 +77,7 @@ struct DocumentGrid: View {
                     DocumentTile(document: document, colour: colourFor(document))
                 }
                 .buttonStyle(.plain)
-                .contextMenu {
+                .longPressDelete(actions.request(for: document)) {
                     if let makeCards, document.kind != .notebook {
                         Button { makeCards(document) } label: { Label("Make cards with Claude", systemImage: "sparkles") }
                     }

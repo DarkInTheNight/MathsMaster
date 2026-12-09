@@ -56,12 +56,19 @@ Tests/MathsMasterCoreTests/     Swift Testing unit tests for Core
   - `loadManifest(for:)` / `saveManifest(_:for:)`: a document's page list (`DocumentManifest`)
   - `importPDFs(_:into:kind:)`, `createNotebook(in:title:template:)`
   - `deckURL(course)`, `reviewLogURL(for:)`, `fileStore`, `noteOpened(_:pageIndex:)`, `recents`, `upcomingSheets`
-- `FileStore` (actor): `readData`, `writeData`, `readJSON`, `writeJSON`, `append` (logs), `listDirectory` (handles iCloud placeholders), `importFile`, `moveToTrash`, `pdfPageSizes`, `url(_:)` (relative path → URL).
+- `FileStore` (actor): `readData`, `writeData`, `readJSON`, `writeJSON`, `append` (logs), `listDirectory` (handles iCloud placeholders), `importFile`, `moveToTrash` (loose files), `trashEntry` / `restoreEntry` / `purgeEntry` (Recently Deleted), `pdfPageSizes`, `url(_:)` (relative path → URL).
 - On-disk layout: `LibraryLayout` and DESIGN.md §7.2.
   - Lecture notes: `Courses/<course>/Lecture notes/<name>.pdf` + `<name>.pdf.ink/document.json` + `pages/<pageID>.drawing`
   - Example sheets: `Example sheets/<name>.pdf` (questions) + `<name>.sheet/document.json` (answer pages, `ExampleSheetInfo`) + `pages/`
   - Notebooks: `Notebooks/<name>.mmnote/document.json` + `pages/`
   - Cards: `Courses/<course>/cards.json` (`DeckFile`); review logs: `Reviews/<installID>/<yyyy-MM>.jsonl` (`ReviewEntry` lines)
+
+### Deleting (one mechanism everywhere; Core/Storage/LibraryTrash, Core/Logic/DeleteLogic, UI/Components/LongPressDelete + DeleteActions, UI/Settings/RecentlyDeletedView)
+
+- **How a view offers Delete:** `.longPressDelete(actions.request(for: item))` with `@Environment(DeleteActions.self) var actions`. The modifier adds a destructive **Delete** to the item's long-press menu (put the item's other actions in the `extra:` closure: a view has one context menu), then shows an alert (“Delete “X”? …what else goes with it… You can restore it from Settings › Recently Deleted”) and only then runs the action. Swipe actions call the same confirmation through `trigger:`. Never use a bare `.contextMenu` / `.onDelete` / `role: .destructive` button that deletes without it. `DeleteActions` has one `request(…)` per item kind: course, document (lecture PDF / example sheet / notebook), card, a course's deck, Inbox batch, proposed card (= reject), pending Inbox job; notebook pages build theirs in `PagesSheet`.
+- **Files are moved, never erased:** `LibraryStore.deleteCourse/deleteDocument` and `InboxStore.deleteJob` move the files into `.trash/<id>/items/<n>/…` with a `record.json` (`TrashRecord`: title, what went with it, date, original relative paths, and for a course its `Course` entry). `LibraryTrash` (Core, plain `FileManager` with an injected coordinated move) does `trash` (all-or-nothing: a failed move is rolled back), `list`, `restore` (back to the old path, or one shared numbered name if that is taken: `Notes 2.pdf` + `Notes 2.pdf.ink`), `purge`. Deleting a course takes its whole folder (documents, `cards.json`, card media) and its manifest entry; its Inbox batches are hidden while it is gone (`InboxStore.visibleJobs`). Reviews/ logs are never edited, so a restored course resumes its schedule; a restored document needs its course (otherwise: “Restore the course first”). Files in `.trash` are not backed up (BackupRules skips dot-folders; the server keeps what it already has). Nothing is purged automatically: only Settings › Recently Deleted › Empty or Delete Permanently erases.
+- **Cards** are tombstones (`Card.deletedAt`, `CardTrash`): out of review (`ReviewQueue.isStudyable`) and the browser, listed in Recently Deleted for 60 days (`DeckMerge.tombstoneLifetime`), restore wins a deck merge. Deleting a deck deletes its cards, not the course.
+- **Catalogue:** the optional Part IA “Introduction to Mechanics” is not offered; a library that already has it keeps it and can delete it like any course.
 
 ### Workstream D (VPS)
 

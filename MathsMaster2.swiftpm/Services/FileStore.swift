@@ -129,20 +129,46 @@ actor FileStore {
         return destination
     }
 
-    /// Moves an item to `.trash/<timestamp> <name>` (purged after 30 days, design plan §7.2).
+    /// Moves an item to `.trash/<timestamp> <name>` (loose files: conflict copies, erased page ink).
+    /// Things the user deletes go through `trashEntry` instead, which keeps a record so they can be restored.
     func moveToTrash(_ url: URL) throws {
         let trash = self.url(LibraryLayout.trashDir)
         try ensureDirectory(trash)
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
         let destination = freeURL(in: trash, name: "\(stamp) \(url.lastPathComponent)")
+        try Self.coordinatedMove(url, destination)
+    }
+
+    /// A move under file coordination (iCloud Drive safe).
+    nonisolated static func coordinatedMove(_ source: URL, _ destination: URL) throws {
         var coordinationError: NSError?
         var moveError: Error?
-        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: .forMoving, writingItemAt: destination, options: .forReplacing, error: &coordinationError) { from, to in
+        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: source, options: .forMoving, writingItemAt: destination, options: .forReplacing, error: &coordinationError) { from, to in
             do { try FileManager.default.moveItem(at: from, to: to) } catch { moveError = error }
         }
         if let coordinationError { throw coordinationError }
         if let moveError { throw moveError }
     }
+
+    // MARK: Recently Deleted (Core/Storage/LibraryTrash.swift)
+
+    private nonisolated var recentlyDeleted: LibraryTrash { LibraryTrash(root: root, move: Self.coordinatedMove) }
+
+    /// Moves library items (paths relative to the library root) into Recently Deleted, with a record to restore them.
+    @discardableResult
+    func trashEntry(kind: TrashKind, title: String, detail: String, relativePaths: [String],
+                    course: Course? = nil, courseID: UUID? = nil, courseName: String? = nil) throws -> TrashRecord {
+        try recentlyDeleted.trash(kind: kind, title: title, detail: detail, relativePaths: relativePaths,
+                                  course: course, courseID: courseID, courseName: courseName)
+    }
+
+    func trashRecords() -> [TrashRecord] { recentlyDeleted.list() }
+
+    func restoreEntry(_ record: TrashRecord) throws -> [String] { try recentlyDeleted.restore(record) }
+
+    func purgeEntry(_ record: TrashRecord) { recentlyDeleted.purge(record) }
+
+    func purgeAllEntries() { recentlyDeleted.purgeAll() }
 
     private func freeURL(in directory: URL, name: String) -> URL {
         let base = LibraryLayout.stripExtension(name)

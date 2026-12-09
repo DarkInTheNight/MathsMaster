@@ -3,6 +3,7 @@ import SwiftUI
 /// The launch screen: what to do now (design plan §2.3).
 struct TodayView: View {
     @Environment(LibraryStore.self) private var library
+    @Environment(DeleteActions.self) private var actions
     @Binding var selection: SidebarItem?
     @State private var showingAddCourses = false
 
@@ -81,6 +82,7 @@ struct TodayView: View {
                                 }
                             }
                             .buttonStyle(.plain)
+                            .longPressDelete(actions.request(for: item.document))
                         }
                     }
                 }
@@ -106,6 +108,7 @@ struct TodayView: View {
                                     .frame(width: 150)
                             }
                             .buttonStyle(.plain)
+                            .longPressDelete(actions.request(for: document))
                         }
                     }
                     .padding(.vertical, 4)

@@ -5,6 +5,7 @@ struct InboxView: View {
     @Environment(InboxStore.self) private var inbox
     @Environment(CardStore.self) private var cardStore
     @Environment(LibraryStore.self) private var library
+    @Environment(DeleteActions.self) private var actions
     @Environment(\.openRoute) private var openRoute
 
     @State private var selection: Selection?
@@ -76,11 +77,14 @@ struct InboxView: View {
                 }
                 if let notice { Text(notice).font(.callout).foregroundStyle(Theme.ink2) }
 
-                ForEach(inbox.pending) { item in Panel { PendingJobRow(item: item) } }
+                ForEach(inbox.pending) { item in
+                    Panel { PendingJobRow(item: item) }
+                        .longPressDelete(actions.request(for: item))
+                }
 
                 ForEach(inbox.sortedJobs) { job in jobSection(job) }
 
-                if inbox.jobs.isEmpty && inbox.pending.isEmpty { emptyState }
+                if inbox.sortedJobs.isEmpty && inbox.pending.isEmpty { emptyState }
             }
             .padding(20)
         }
@@ -124,10 +128,14 @@ struct InboxView: View {
                         showSheetDetail = !isWide
                     } label: { CardRow(entry: entry, selected: selection == Selection(jobID: job.id, cardID: entry.id)) }
                     .buttonStyle(.plain)
+                    .longPressDelete(actions.request(forProposal: entry, in: job)) {
+                        Button { Task { await inbox.accept(entry.card, in: job) } } label: { Label("Accept", systemImage: "checkmark") }
+                    }
                 }
                 if resolved.isFullyTriaged { Label("All triaged", systemImage: "checkmark.circle").foregroundStyle(Theme.good).font(.callout) }
             }
         }
+        .longPressDelete(actions.request(for: job))
     }
 
     private func countLine(_ r: InboxLogic.Resolved) -> String {

@@ -2,9 +2,18 @@ import SwiftUI
 
 @main
 struct MathsMasterApp: App {
-    @State private var library = LibraryStore()
-    @State private var cardStore = CardStore()
-    @State private var inbox = InboxStore()
+    @State private var library: LibraryStore
+    @State private var cardStore: CardStore
+    @State private var inbox: InboxStore
+    @State private var deleteActions: DeleteActions
+
+    init() {
+        let library = LibraryStore(), cardStore = CardStore(), inbox = InboxStore()
+        _library = State(initialValue: library)
+        _cardStore = State(initialValue: cardStore)
+        _inbox = State(initialValue: inbox)
+        _deleteActions = State(initialValue: DeleteActions(library: library, cards: cardStore, inbox: inbox))
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -13,6 +22,7 @@ struct MathsMasterApp: App {
                 .environment(library)
                 .environment(cardStore)
                 .environment(inbox)
+                .environment(deleteActions)
                 .task { await library.start() }
         }
     }
@@ -21,6 +31,7 @@ struct MathsMasterApp: App {
 /// Chooses between first-run, loading, error and the main split view.
 struct RootView: View {
     @Environment(LibraryStore.self) private var library
+    @Environment(DeleteActions.self) private var deleteActions
 
     var body: some View {
         Group {
@@ -38,6 +49,11 @@ struct RootView: View {
             }
         }
         .tint(Theme.accent)
+        .alert("Couldn't delete", isPresented: Binding(get: { deleteActions.failure != nil }, set: { if !$0 { deleteActions.failure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(deleteActions.failure ?? "")
+        }
     }
 }
 
