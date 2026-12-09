@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import logging
 import shutil
 import uuid
@@ -20,8 +21,9 @@ from pathlib import Path
 from typing import Callable
 
 from ..config import Settings
-from ..util import atomic_write_json, new_id, now_iso, read_json
+from ..util import BadPath, atomic_write_json, new_id, now_iso, read_json, resolve_under
 from . import prompts
+from .scan import (PdfToolsMissing, PdfTools, PdfUnreadable, human_size, merge_results, plan_chunks, probe_pdf)
 from .runner import ClaudeRunner, RunEvent, RunRequest
 from .validate import additions_only, check_result, lint_html
 from .workspace import ClaudeRequestError, Workspace, Workspaces, save_attachments
@@ -30,6 +32,8 @@ log = logging.getLogger("mathsmaster.jobs")
 
 ACTIVE = ("queued", "running")
 MAX_PROGRESS = 40
+# A run that failed for one of these won't get better by trying the same pages again right away.
+FATAL_CODES = {"claude_auth", "claude_limit", "claude_missing", "pdf_renderer_missing"}
 
 
 class RunFailed(Exception):
@@ -82,8 +86,9 @@ def decorate_result(kind: str, data: dict, ws: Workspace, job_id: str) -> dict:
 
 
 class JobManager:
-    def __init__(self, settings: Settings, workspaces: Workspaces, runner: ClaudeRunner):
+    def __init__(self, settings: Settings, workspaces: Workspaces, runner: ClaudeRunner, pdf_tools: PdfTools | None = None):
         self.settings = settings
+        self.pdf_tools = pdf_tools or PdfTools()
         self.workspaces = workspaces
         self.runner = runner
         self.dir = settings.data_dir / "jobs"
@@ -109,6 +114,10 @@ class JobManager:
                 self._progress(job, "Re-queued after a server restart" if job.get("startedAt") else "Queued")
                 self._save(job)
                 await self._queue.put(job["id"])
+        for d in self.dir.glob("*.units"):  # partial results of jobs that are gone or finished
+            owner = self._jobs.get(d.name.removesuffix(".units"))
+            if owner is None or owner["status"] == "succeeded":
+                shutil.rmtree(d, ignore_errors=True)
         for _ in range(self.settings.job_concurrency):
             self._workers.append(asyncio.create_task(self._worker()))
 
@@ -148,6 +157,7 @@ class JobManager:
             "checks": None,
             "error": None,
             "usage": None,
+            "scan": None,
             "device": device,
         }
         self._progress(job, "Queued")
@@ -188,6 +198,31 @@ class JobManager:
             self._tasks[job_id].cancel()
         return job
 
+    def retry(self, job_id: str) -> dict | None:
+        """Queue a failed or cancelled job again. A scanned-PDF job keeps the parts it already finished."""
+        job = self._jobs.get(job_id)
+        if not job:
+            return None
+        if job["status"] not in ("failed", "cancelled"):
+            raise ClaudeRequestError(409, "not_retryable", "only a failed or cancelled job can be tried again")
+        if job["attachments"] and not all((self.uploads / job_id / n).is_file() for n in job["attachments"]):
+            raise ClaudeRequestError(409, "attachments_gone", "this job's attachments were already cleaned up; send it again")
+        scan = job.get("scan")
+        done = 0
+        for u in (scan or {}).get("units", []):
+            if u["status"] == "done":
+                done += 1
+            else:
+                u["status"], u["error"] = "pending", None
+        job.update(status="queued", finishedAt=None, error=None)
+        self._progress(job, f"Trying again: {done} of {len(scan['units'])} parts are already done" if done and scan else "Trying again")
+        self._save(job)
+        if self._loop is not None:
+            self._loop.call_soon_threadsafe(self._queue.put_nowait, job_id)
+        else:
+            self._queue.put_nowait(job_id)
+        return job
+
     def counts(self) -> dict:
         out = {"queued": 0, "running": 0}
         for j in self._jobs.values():
@@ -209,7 +244,15 @@ class JobManager:
         job["error"] = error
         self._progress(job, {"succeeded": "Done", "failed": "Failed", "cancelled": "Cancelled"}.get(status, status))
         self._save(job)
-        shutil.rmtree(self.uploads / job["id"], ignore_errors=True)
+        # Failed or cancelled scanned-PDF jobs keep their finished parts (units dir) for "Try again".
+        if status == "succeeded":
+            shutil.rmtree(self.units_dir(job["id"]), ignore_errors=True)
+            shutil.rmtree(self.uploads / job["id"], ignore_errors=True)
+        elif not job.get("scan"):
+            shutil.rmtree(self.uploads / job["id"], ignore_errors=True)
+
+    def units_dir(self, job_id: str) -> Path:
+        return self.dir / f"{job_id}.units"
 
     async def _worker(self) -> None:
         while True:
@@ -252,14 +295,48 @@ class JobManager:
             if (src / name).is_file():
                 shutil.copy2(src / name, att_dir / name)
 
+        if job["kind"] == "generate_cards":
+            try:
+                scan = await asyncio.to_thread(self._plan_scan, job, ws)
+            except RunFailed as exc:
+                self._finish(job, "failed", {"code": exc.code, "message": exc.message})
+                return
+            if scan:
+                await self._run_scan(job, ws, run_id, out_dir)
+                return
+
+        prompt = prompts.job_prompt(job["kind"], job["params"], ws, run_id, job["attachments"])
+        try:
+            data, errors, usage = await self._ask(job, ws, run_id, out_dir, prompt, self.settings.job_timeout_s)
+        except RunFailed as exc:
+            self._finish(job, "failed", {"code": exc.code, "message": exc.message})
+            return
+        job["usage"] = usage
+        if data is None or not isinstance(data, dict):
+            self._finish(job, "failed", {"code": "bad_output", "message": "; ".join(errors[:5])})
+            return
+        job["result"] = decorate_result(job["kind"], data, ws, job["id"])
+        job["checks"] = {"passed": not errors, "problems": errors}
+        if errors:
+            self._progress(job, f"Delivered with {len(errors)} unresolved check problem(s)")
+        self._finish(job, "succeeded")
+
+    async def _ask(
+        self, job: dict, ws: Workspace, run_id: str, out_dir: Path, prompt: str, timeout_s: int, label: str = ""
+    ) -> tuple[dict | None, list[str], dict]:
+        """One Claude conversation: ask, validate runs/<id>/out/result.json, resume the session to fix problems.
+
+        Returns (data, remaining problems, usage). Raises RunFailed if Claude itself fails.
+        """
+        kind = job["kind"]
         session_id = str(uuid.uuid4())
         job["sessionId"] = session_id
-        prompt = prompts.job_prompt(job["kind"], job["params"], ws, run_id, job["attachments"])
         last_saved = [0.0]
+        prefix = f"{label}: " if label else ""
 
         def on_event(ev: RunEvent) -> None:
             if ev.type == "status":
-                self._progress(job, ev.data.get("text", ""))
+                self._progress(job, prefix + ev.data.get("text", ""))
                 loop = asyncio.get_running_loop()
                 if loop.time() - last_saved[0] > 2:
                     last_saved[0] = loop.time()
@@ -270,7 +347,7 @@ class JobManager:
         data = None
         usage_total = {"costUsd": 0.0, "durationMs": 0, "numTurns": 0}
         for round_ in range(self.settings.fix_rounds + 1):
-            self._progress(job, "Asking Claude" if round_ == 0 else f"Asking Claude to fix {len(errors)} problem(s)")
+            self._progress(job, prefix + ("Asking Claude" if round_ == 0 else f"Asking Claude to fix {len(errors)} problem(s)"))
             self._save(job)
             req = RunRequest(
                 prompt=prompt,
@@ -280,14 +357,10 @@ class JobManager:
                 model=self.settings.claude_model,
                 tools=self.settings.claude_tools,
                 effort=self.settings.claude_effort_jobs,
-                timeout_s=self.settings.job_timeout_s,
+                timeout_s=timeout_s,
                 extra_args=self.settings.claude_extra_args,
             )
-            try:
-                result = await run_claude(self.runner, req, on_event)
-            except RunFailed as exc:
-                self._finish(job, "failed", {"code": exc.code, "message": exc.message})
-                return
+            result = await run_claude(self.runner, req, on_event)
             for k in usage_total:
                 v = result.get(k)
                 if isinstance(v, (int, float)):
@@ -296,21 +369,261 @@ class JobManager:
             out_file = out_dir / "result.json"
             try:
                 data = json.loads(out_file.read_text("utf-8"))
-                errors = check_result(job["kind"], data, ws.cards() if job["kind"] == "enhance_cards" else None)
+                errors = check_result(kind, data, ws.cards() if kind == "enhance_cards" else None)
             except FileNotFoundError:
                 data, errors = None, [f"runs/{run_id}/out/result.json was not written"]
             except (json.JSONDecodeError, UnicodeDecodeError) as exc:
                 data, errors = None, [f"result.json is not valid JSON: {exc}"]
             if not errors:
                 break
-            prompt = prompts.fix_prompt(job["kind"], run_id, errors)
+            prompt = prompts.fix_prompt(kind, run_id, errors)
+        return data, errors, usage_total
 
-        job["usage"] = usage_total
-        if data is None or not isinstance(data, dict):
-            self._finish(job, "failed", {"code": "bad_output", "message": "; ".join(errors[:5])})
+    # ------------------------------------------------------------- scanned / handwritten PDFs
+    def _plan_scan(self, job: dict, ws: Workspace) -> dict | None:
+        """Decide whether this generate_cards job needs page images (see claude/scan.py); build or reuse the plan.
+
+        Returns the plan stored in job["scan"], or None when every PDF in scope is one Claude can read itself.
+        """
+        existing = job.get("scan")
+        if existing and existing.get("units"):
+            for u in existing["units"]:
+                if u["status"] == "running":
+                    u["status"] = "pending"
+            return existing
+        s = self.settings
+        given = [d for d in (job["params"].get("documents") or []) if isinstance(d, str)]
+        if given:
+            candidates = given
+        else:
+            candidates = sorted(
+                p.relative_to(ws.course_dir).as_posix() for p in ws.course_dir.rglob("*")
+                if p.suffix.lower() == ".pdf" and p.is_file() and not any(part.startswith(".") for part in p.relative_to(ws.course_dir).parts)
+            )
+        pdfs = []
+        for rel in candidates:
+            if not rel.lower().endswith(".pdf"):
+                continue
+            try:
+                path = resolve_under(ws.course_dir, rel)
+            except BadPath:
+                continue
+            if path.is_file():
+                pdfs.append((rel, path))
+        if not pdfs:
+            return None
+        direct_max = s.pdf_direct_max_mb * 1024 * 1024
+        tools = self.pdf_tools
+        probes = []
+        for rel, path in pdfs:
+            size = path.stat().st_size
+            if not tools.available():
+                if size > direct_max:
+                    raise RunFailed(
+                        "pdf_renderer_missing",
+                        f"{rel} is {human_size(size)}, too big to send whole, and this server can't render its pages "
+                        "because poppler-utils isn't installed. On the server run: sudo apt install poppler-utils",
+                    )
+                continue  # can't tell: leave small PDFs to Claude as before
+            try:
+                probes.append(probe_pdf(tools, path, rel, direct_max_bytes=direct_max))
+            except PdfToolsMissing as exc:
+                raise RunFailed("pdf_renderer_missing", f"The server can't read PDF pages: {exc}. Install poppler-utils.") from exc
+        scanned = [p for p in probes if p.mode == "images"]
+        if not scanned:
+            return None
+        for p in scanned:
+            if not p.readable:
+                raise RunFailed("pdf_unreadable", f"{p.path} is {human_size(p.size_bytes)} and the server couldn't open it as a PDF. Is the file damaged? Export it again and back up.")
+        scan_paths = {p.path for p in scanned}
+        if given:
+            text_docs = [d for d in given if d not in scan_paths]
+        else:
+            text_docs = [p.path for p in probes if p.mode == "text"]
+        units: list[dict] = []
+
+        def unit(**kw) -> dict:
+            return {"i": len(units), "status": "pending", "attempts": 0, "error": None, "cards": 0, "problems": [], "usage": None,
+                    "durationS": None, **kw}
+
+        if text_docs:
+            units.append(unit(kind="text", documents=text_docs, first=0, last=0, pages=0))
+        docs = []
+        for p in scanned:
+            docs.append({"path": p.path, "pages": p.pages, "sizeBytes": p.size_bytes, "reason": p.reason})
+            parts = plan_chunks(p.pages, s.scan_chunk_pages)
+            for first, last in parts:
+                units.append(unit(kind="pages", document=p.path, first=first, last=last, pages=last - first + 1,
+                                  part=0, parts=len(parts)))
+        for p in scanned:
+            mine = [u for u in units if u["kind"] == "pages" and u["document"] == p.path]
+            for k, u in enumerate(mine, 1):
+                u["part"], u["parts"] = k, len(mine)
+        first = scanned[0]
+        why = (
+            f"{first.path} has no text layer ({human_size(first.size_bytes)}, {first.pages} pages of photos)"
+            if first.reason == "no_text_layer"
+            else f"{first.path} is too big to send whole ({human_size(first.size_bytes)})"
+        )
+        scan = {
+            "mode": "pages",
+            "note": f"{why}, so the server is reading its page images instead. This can take a while "
+                    f"({len(units)} part{'s' if len(units) != 1 else ''}, one after the other).",
+            "documents": docs,
+            "units": units,
+            "pagesTotal": sum(p.pages for p in scanned),
+            "pagesDone": 0,
+            "partsTotal": len(units),
+            "partsDone": 0,
+            "current": None,
+            "etaSeconds": None,
+        }
+        job["scan"] = scan
+        self._progress(job, scan["note"])
+        return scan
+
+    @staticmethod
+    def _scan_refresh(scan: dict) -> None:
+        units = scan["units"]
+        scan["partsDone"] = sum(1 for u in units if u["status"] == "done")
+        scan["pagesDone"] = sum(u["pages"] for u in units if u["status"] == "done")
+        durations = [u["durationS"] for u in units if u["status"] == "done" and u["kind"] == "pages" and u.get("durationS")]
+        remaining = sum(1 for u in units if u["status"] != "done" and u["kind"] == "pages")
+        scan["etaSeconds"] = int(sum(durations) / len(durations) * remaining) if durations else None
+
+    async def _run_scan(self, job: dict, ws: Workspace, run_id: str, out_dir: Path) -> None:
+        scan, s = job["scan"], self.settings
+        udir = self.units_dir(job["id"])
+        udir.mkdir(parents=True, exist_ok=True)
+        pages_rel = f"runs/{run_id}/pages"
+        pages_abs = ws.root / pages_rel
+        self._scan_refresh(scan)
+        loop = asyncio.get_running_loop()
+        try:
+            for u in scan["units"]:
+                result_file = udir / f"unit-{u['i']:03d}.json"
+                if u["status"] == "done" and result_file.is_file():
+                    continue
+                label = "Other documents" if u["kind"] == "text" else (
+                    f"Pages {u['first']}–{u['last']} of {self._doc_pages(scan, u['document'])}"
+                    + (f" (part {u['part']} of {u['parts']})" if u["parts"] > 1 else ""))
+                u["status"], u["error"] = "running", None
+                scan["current"] = {"unit": u["i"], "label": label, "first": u.get("first"), "last": u.get("last")}
+                self._progress(job, f"{label}: starting")
+                self._save(job)
+                started = loop.time()
+                data = None
+                for attempt in range(1, s.scan_chunk_retries + 2):
+                    u["attempts"] += 1
+                    for f in out_dir.glob("*"):
+                        f.unlink()
+                    try:
+                        data, errors, usage = await self._scan_unit(job, ws, run_id, out_dir, u, label, pages_rel, pages_abs)
+                    except RunFailed as exc:
+                        if exc.code in FATAL_CODES or exc.code in ("pdf_unreadable",):
+                            u["status"] = "pending"
+                            raise
+                        u["error"] = {"code": exc.code, "message": exc.message}
+                        self._progress(job, f"{label}: failed ({exc.message[:200]})" + (", trying again" if attempt <= s.scan_chunk_retries else ""))
+                        self._save(job)
+                        data = None
+                        continue
+                    if isinstance(data, dict):
+                        u["problems"], u["usage"] = errors[:20], usage
+                        break
+                    u["error"] = {"code": "bad_output", "message": "; ".join(errors[:3])}
+                    self._progress(job, f"{label}: Claude didn't deliver usable cards" + (", trying again" if attempt <= s.scan_chunk_retries else ""))
+                    data = None
+                if data is None:
+                    u["status"] = "failed"
+                    err = u["error"] or {"code": "claude_error", "message": "failed"}
+                    raise RunFailed(err["code"], err["message"])
+                atomic_write_json(result_file, data)
+                u["status"], u["cards"], u["durationS"] = "done", len(data.get("cards") or []), round(loop.time() - started)
+                self._scan_refresh(scan)
+                done = f"{scan['pagesDone']} of {scan['pagesTotal']} pages done" if scan["pagesTotal"] else f"{scan['partsDone']} of {scan['partsTotal']} parts done"
+                eta = f", about {max(1, round(scan['etaSeconds'] / 60))} min left" if scan.get("etaSeconds") else ""
+                self._progress(job, f"{label}: done, {u['cards']} cards ({done}{eta})")
+                self._save(job)
+        except RunFailed as exc:
+            scan["current"] = None
+            self._scan_refresh(scan)
+            bad = next((u for u in scan["units"] if u["status"] in ("failed", "pending") and u.get("kind") == "pages"), None)
+            text = exc.message.strip().rstrip(".")
+            if bad and exc.code not in FATAL_CODES:
+                text = f"Pages {bad['first']}–{bad['last']} couldn't be read: {text}"
+            kept = f" The {scan['pagesDone']} pages already read are kept." if scan["pagesDone"] else ""
+            self._finish(job, "failed", {"code": exc.code, "message": f"{text}.{kept} Tap “Try again” to carry on from there."})
             return
-        job["result"] = decorate_result(job["kind"], data, ws, job["id"])
-        job["checks"] = {"passed": not errors, "problems": errors}
-        if errors:
-            self._progress(job, f"Delivered with {len(errors)} unresolved check problem(s)")
+        finally:
+            shutil.rmtree(pages_abs, ignore_errors=True)
+            scan["current"] = None
+
+        parts = []
+        for u in scan["units"]:
+            label = "Other documents" if u["kind"] == "text" else f"Pages {u['first']}–{u['last']}"
+            parts.append((label, json.loads((udir / f"unit-{u['i']:03d}.json").read_text("utf-8"))))
+        merged = merge_results(parts)
+        problems = [f"{('Pages %d–%d' % (u['first'], u['last'])) if u['kind'] == 'pages' else 'Other documents'}: {p}"
+                    for u in scan["units"] for p in u["problems"]]
+        usage = {"costUsd": 0.0, "durationMs": 0, "numTurns": 0}
+        for u in scan["units"]:
+            for k in usage:
+                usage[k] += (u.get("usage") or {}).get(k) or 0
+        job["usage"] = usage
+        job["result"] = decorate_result("generate_cards", merged, ws, job["id"])
+        job["checks"] = {"passed": not problems, "problems": problems}
+        if problems:
+            self._progress(job, f"Delivered with {len(problems)} unresolved check problem(s)")
         self._finish(job, "succeeded")
+
+    @staticmethod
+    def _doc_pages(scan: dict, document: str) -> int:
+        return next((d["pages"] for d in scan["documents"] if d["path"] == document), 0)
+
+    async def _scan_unit(self, job, ws, run_id, out_dir, u, label, pages_rel, pages_abs):
+        """One unit: render its pages (if any), run Claude on them, delete the images."""
+        if u["kind"] == "text":
+            task = prompts.text_documents_task(job["params"], ws, run_id, u["documents"])
+            prompt = prompts.job_prompt("generate_cards", job["params"], ws, run_id, [], task=task)
+            return await self._ask(job, ws, run_id, out_dir, prompt, self.settings.job_timeout_s, label)
+        s, tools = self.settings, self.pdf_tools
+        first, last = u["first"], u["last"]
+        context = first - 1 if first > 1 else None
+        shutil.rmtree(pages_abs, ignore_errors=True)
+        self._progress(job, f"{label}: rendering page images")
+        self._save(job)
+        try:
+            rendered = await asyncio.to_thread(
+                tools.render, ws.course_dir / u["document"], context or first, last, pages_abs, s.scan_long_edge, s.scan_jpeg_quality)
+        except PdfToolsMissing as exc:
+            raise RunFailed("pdf_renderer_missing", f"The server can't render PDF pages: {exc}. Install poppler-utils.") from exc
+        except PdfUnreadable as exc:
+            raise RunFailed("pdf_unreadable", f"The pages couldn't be rendered: {exc}") from exc
+        got = {p for p, _ in rendered}
+        missing = [p for p in range(first, last + 1) if p not in got]
+        if missing:
+            raise RunFailed("pdf_unreadable", f"pages {missing[0]}–{missing[-1]} of {u['document']} couldn't be rendered")
+        # Fronts of what the earlier parts of this document produced, so this part doesn't repeat them.
+        earlier: list[str] = []
+        for prev in job["scan"]["units"]:
+            f = self.units_dir(job["id"]) / f"unit-{prev['i']:03d}.json"
+            if prev["i"] < u["i"] and prev["status"] == "done" and prev.get("document") == u["document"] and f.is_file():
+                try:
+                    cards = json.loads(f.read_text("utf-8")).get("cards") or []
+                except (OSError, ValueError):
+                    cards = []
+                earlier += [c.get("front", "") for c in cards if isinstance(c, dict)]
+        shown = []
+        for front in earlier[-40:]:
+            text = " ".join(re.sub(r"<[^>]*>", " ", front).split())
+            shown.append(text[:140])
+        total = self._doc_pages(job["scan"], u["document"])
+        task = prompts.pages_task(
+            job["params"], ws, run_id, document=u["document"], first=first, last=last, total_pages=total, pages_dir=pages_rel,
+            context_page=context, chunk=u["part"], chunks=u["parts"], earlier_fronts=shown)
+        prompt = prompts.job_prompt("generate_cards", job["params"], ws, run_id, [], task=task)
+        try:
+            return await self._ask(job, ws, run_id, out_dir, prompt, s.scan_chunk_timeout_s, label)
+        finally:
+            shutil.rmtree(pages_abs, ignore_errors=True)

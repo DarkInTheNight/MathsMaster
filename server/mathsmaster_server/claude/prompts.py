@@ -65,12 +65,11 @@ def job_task(kind: str, params: dict, ws: Workspace, run_id: str, attachments: l
     att = _attachments_block(run_id, attachments)
 
     if kind == "generate_cards":
+        docs = "these documents: " + ", ".join(f"course/{d}" for d in params["documents"]) if params.get("documents") else ""
         if params.get("lectures"):
-            scope = f"lectures {params['lectures']}"
-        elif params.get("documents"):
-            scope = "these documents: " + ", ".join(f"course/{d}" for d in params["documents"])
+            scope = f"lectures {params['lectures']}" + (f", in {docs}" if docs else "")
         else:
-            scope = "the whole course"
+            scope = docs or "the whole course"
         return (
             f"# Task: generate cards for {ws.course.name}, {scope}\n\n"
             "Follow the guidelines' workflow end to end: read all the relevant material first, chunk it, "
@@ -133,14 +132,72 @@ def job_task(kind: str, params: dict, ws: Workspace, run_id: str, attachments: l
     raise ValueError(kind)
 
 
-def job_prompt(kind: str, params: dict, ws: Workspace, run_id: str, attachments: list[str]) -> str:
+def job_prompt(kind: str, params: dict, ws: Workspace, run_id: str, attachments: list[str], task: str | None = None) -> str:
     return "\n\n".join(
         [
             marker(kind, f"runs/{run_id}/out"),
             "# MathsMaster request",
             context_block(ws),
-            job_task(kind, params, ws, run_id, attachments),
+            task if task is not None else job_task(kind, params, ws, run_id, attachments),
         ]
+    )
+
+
+def text_documents_task(params: dict, ws: Workspace, run_id: str, documents: list[str]) -> str:
+    """generate_cards over the documents Claude can read itself (text PDFs, other files), when scanned PDFs are handled separately."""
+    return job_task("generate_cards", {**params, "documents": documents}, ws, run_id, [])
+
+
+def pages_task(
+    params: dict,
+    ws: Workspace,
+    run_id: str,
+    *,
+    document: str,
+    first: int,
+    last: int,
+    total_pages: int,
+    pages_dir: str,
+    context_page: int | None,
+    chunk: int,
+    chunks: int,
+    earlier_fronts: list[str],
+) -> str:
+    """One chunk of a scanned/handwritten PDF: Claude reads the rendered page images, not the PDF."""
+    out = f"runs/{run_id}/out/result.json"
+    extra = (params.get("instructions") or "").strip()
+    extra_block = f"\n\nThe student adds: {extra}" if extra else ""
+    lectures = f"\n\nOnly make cards for lectures {params['lectures']} (the notes' headings or dates tell you which lecture a page belongs to); skip pages outside that range." if params.get("lectures") else ""
+    names = f"{pages_dir}/page-{first:04d}.jpg" + (f" … {pages_dir}/page-{last:04d}.jpg" if last > first else "")
+    ctx = ""
+    if context_page:
+        ctx = (
+            f"\n\n`{pages_dir}/page-{context_page:04d}.jpg` is page {context_page}, the last page of the previous part. It is there for "
+            "context only: don't make cards from content that lies wholly on it (that was done already); but if a topic starts "
+            f"there and runs on into page {first}, write it up completely from both pages."
+        )
+    earlier = ""
+    if earlier_fronts:
+        shown = "\n".join(f"- {f}" for f in earlier_fronts)
+        earlier = (
+            "\n\nCards already made from the earlier pages of this document (fronts only; don't repeat any of them, and don't "
+            f"write a second card for something they already cover):\n{shown}"
+        )
+    return (
+        f"# Task: generate cards for {ws.course.name} from pages {first}–{last} of `{document}` (part {chunk} of {chunks}; the document has {total_pages} pages)\n\n"
+        f"`course/{document}` is a scanned, handwritten notebook: every page is a photo with no text layer, and the file is far too large "
+        "for your PDF reader. **Don't open the PDF.** The server rendered the pages of this part to images for you "
+        f"(long edge about 1600 px): {names}. The number in each file name is the page number in the PDF.\n\n"
+        f"Open every page image from {first} to {last} with Read, in order, and read it carefully: it is handwriting, so apply the "
+        "guidelines' rules for handwritten notes in full (transcribe faithfully, keep the author's notation, and where a word or symbol "
+        "can't be read with confidence write `[unclear in notes: read as …]` and list it in the report's `unclear`). Zero omission "
+        "still applies to every page of this part: skipping a page means writing it under `notDone`. Then follow the guidelines' "
+        f"workflow for these pages (plan, write the cards, check them).{ctx}{earlier}{lectures}{extra_block}\n\n"
+        f"Each card's `source` is `{{\"document\": \"{document}\", \"page\": <the PDF page number, as in the file name>}}`.\n\n"
+        f"# Output\n\nWrite `{out}`:\n"
+        '{"cards": [{"front": "...", "back": "...", "label": "Theorem", "lecture": 14, '
+        f'"source": {{"document": "{document}", "page": {first}}}, "tags": ["..."], "status": "new"}}], '
+        '"report": {"summary": "...", "possibleErrors": [], "unclear": [], "notDone": []}}'
     )
 
 

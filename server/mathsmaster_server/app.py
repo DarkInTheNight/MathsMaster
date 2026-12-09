@@ -18,6 +18,7 @@ from .anki import AnkiImportError
 from .auth import Device, TokenStore
 from .claude.jobs import JobManager
 from .claude.runner import CliRunner, ClaudeRunner, FakeRunner
+from .claude.scan import PdfTools
 from .claude.threads import ThreadManager
 from .claude.workspace import GUIDELINES_REL, ClaudeRequestError, Workspaces
 from .config import Settings
@@ -85,7 +86,7 @@ def make_runner(settings: Settings) -> ClaudeRunner:
     return CliRunner(settings.claude_bin)
 
 
-def create_app(settings: Settings, runner: ClaudeRunner | None = None) -> FastAPI:
+def create_app(settings: Settings, runner: ClaudeRunner | None = None, pdf_tools: PdfTools | None = None) -> FastAPI:
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     runner = runner or make_runner(settings)
     tokens = TokenStore(settings.tokens_path)
@@ -93,7 +94,7 @@ def create_app(settings: Settings, runner: ClaudeRunner | None = None) -> FastAP
                     settings.data_dir / "trash", settings.trash_days)
     workspaces = Workspaces(settings.mirror_dir, settings.data_dir / "workspaces")
     imports = ImportManager(settings.data_dir, settings.mirror_dir, settings.max_upload_bytes, settings.trash_days)
-    jobs = JobManager(settings, workspaces, runner)
+    jobs = JobManager(settings, workspaces, runner, pdf_tools)
     threads = ThreadManager(settings, workspaces, runner)
 
     @contextlib.asynccontextmanager
@@ -183,6 +184,7 @@ def create_app(settings: Settings, runner: ClaudeRunner | None = None) -> FastAP
                 "model": settings.claude_model,
             },
             "jobs": jobs.counts(),
+            "pdf": {"renderer": jobs.pdf_tools.available()},
         }
 
     # ------------------------------------------------------------------ mirror
@@ -276,6 +278,14 @@ def create_app(settings: Settings, runner: ClaudeRunner | None = None) -> FastAP
     @app.get("/v1/jobs/{job_id}", tags=["claude"], summary="Job status, progress and (when done) result")
     async def get_job(job_id: str, dev: Device = Depends(device)):
         job = jobs.get(job_id)
+        if not job:
+            raise ApiError(404, "not_found", "no such job")
+        return job_view(job)
+
+    @app.post("/v1/jobs/{job_id}/retry", tags=["claude"],
+              summary="Try a failed or cancelled job again (a scanned-PDF job keeps the parts it already finished)")
+    async def retry_job(job_id: str, dev: Device = Depends(device)):
+        job = jobs.retry(job_id)
         if not job:
             raise ApiError(404, "not_found", "no such job")
         return job_view(job)

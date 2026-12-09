@@ -47,7 +47,7 @@ Written for Debian 12 / Ubuntu 22.04+ (anything with systemd and Python ≥ 3.11
 ### 1. Install the service
 
 ```bash
-sudo apt install -y python3 python3-venv git
+sudo apt install -y python3 python3-venv git poppler-utils
 git clone https://github.com/DarkInTheNight/MathsMaster.git /srv/mathsmaster-src
 cd /srv/mathsmaster-src/server
 sudo ./deploy/install.sh
@@ -158,6 +158,7 @@ All settings are environment variables (see [`deploy/mathsmaster.env.example`](d
 ## How the Claude side works
 
 - **Workspace per course** (`$MM_DATA_DIR/workspaces/<courseId>/`): before every run the mirrored course folder is copied in (changed files only; PencilKit `.drawing` files, `attempts/` and `threads/` skipped) with the guidelines next to it. Claude runs there, never in the mirror, so a stray edit can't touch the backup. The path is stable, which is what lets Claude Code resume a thread's session.
+- **Scanned / handwritten PDFs:** a PDF with no text layer (a Genius Scan photo PDF) or over 18 MB is never sent whole to Claude Code (its PDF reader stops at ~20 MB and can't read photos). poppler (`apt install poppler-utils`) renders it a part at a time to ~1600 px JPEGs; one Claude run reads each part (8 pages by default); the cards are merged in page order. Progress is in `job.scan`; a failed job resumes with `POST /v1/jobs/{id}/retry` (the app's “Try again”). Details: API.md → “Scanned and handwritten PDFs”. Roughly 3–6 minutes per 8 handwritten pages, so a 66-page notebook takes about 30–50 minutes.
 - **Prompt:** the first turn of every session carries the app adapter ([`claude/prompts/app-adapter.md`](mathsmaster_server/claude/prompts/app-adapter.md)), the guidelines verbatim, the course's `ai-instructions.md` and a file inventory. Resumed thread turns repeat it only when those files changed.
 - **Output** is a JSON file Claude writes in `runs/<id>/out/`, not parsed prose. The server runs the guidelines' delivery checks on it (no `$`/`**`, balanced delimiters/braces/environments/tags, the HTML subset, no raw `<`, no contextual numbering or cross-card references, additions-only edits) and resumes the session to fix failures.
 - **Swappable runner:** `claude/runner.py` defines the interface. `CliRunner` spawns `claude -p --output-format stream-json`; `FakeRunner` runs a Python callback. Tests use `FakeRunner` and `tests/fake_claude.py` (a stand-in binary that speaks stream-json), so CI never needs a login and no AI ever runs on GitHub Actions.

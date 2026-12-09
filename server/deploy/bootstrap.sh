@@ -7,7 +7,7 @@
 #
 # What it does (each step is skipped when already done):
 #   1. swap file (default 2 GB, only if the box has no swap) + swappiness 10
-#   2. apt packages (python3-venv, git, curl, ufw, restic, …)
+#   2. apt packages (python3-venv, git, curl, ufw, poppler-utils, restic, …)
 #   3. non-root admin user `deploy` (sudo, key-only) with your public key in authorized_keys
 #   4. UFW: deny incoming; allow SSH; allow everything arriving over tailscale0
 #   5. Tailscale install + (first run) prints the login link; `tailscale serve` exposes the service on the tailnet only
@@ -59,7 +59,7 @@ sysctl -q -p /etc/sysctl.d/99-mathsmaster.conf >/dev/null
 # 2. packages -----------------------------------------------------------------------------------
 step "packages"
 apt-get update -qq
-apt-get install -y -qq python3 python3-venv python3-pip git curl ca-certificates ufw >/dev/null
+apt-get install -y -qq python3 python3-venv python3-pip git curl ca-certificates ufw poppler-utils >/dev/null  # poppler: scanned PDFs are read as page images
 [ "$SNAPSHOTS" = 1 ] && apt-get install -y -qq restic >/dev/null
 python3 -c 'import sys; assert sys.version_info >= (3, 11)' || { echo "Python 3.11+ needed" >&2; exit 1; }
 

@@ -108,6 +108,8 @@ struct GenerateCardsSheet: View {
                 Label(message, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.again).font(.callout)
             }
 
+            if submitting { submitProgress }
+
             Button {
                 Task { await send() }
             } label: {
@@ -120,6 +122,22 @@ struct GenerateCardsSheet: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .disabled(submitting || lecturesInvalid || documentsInvalid || !canTry)
+        }
+    }
+
+    /// While sending: the upload of the notes (a big scanned PDF takes a while) and then the hand-over to Claude.
+    @ViewBuilder
+    private var submitProgress: some View {
+        let backup = BackupController.shared
+        VStack(alignment: .leading, spacing: 6) {
+            if backup.isRunning, let p = backup.progress {
+                if let fraction = p.fileFraction { ProgressView(value: fraction) }
+                Text(p.text).font(.callout.weight(.medium))
+                Text("Uploading your latest notes so Claude can read them. A large scanned PDF can take a few minutes over Tailscale; keep the app open.")
+                    .font(.caption).foregroundStyle(Theme.ink2)
+            } else {
+                Text(backup.isRunning ? "Backing up your library…" : "Sending the request to Claude…").font(.callout.weight(.medium))
+            }
         }
     }
 

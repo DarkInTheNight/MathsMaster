@@ -49,11 +49,12 @@ What the Settings → VPS screen shows.
   "library": true,
   "guidelines": true,
   "claude": {"runner": "cli", "available": true, "model": "claude-opus-5-5"},
-  "jobs": {"queued": 1, "running": 1}
+  "jobs": {"queued": 1, "running": 1},
+  "pdf": {"renderer": true}
 }
 ```
 
-`library` / `guidelines`: whether `library.json` and `AI/card-guidelines.md` are in the mirror yet. Claude features need both.
+`library` / `guidelines`: whether `library.json` and `AI/card-guidelines.md` are in the mirror yet. Claude features need both. `pdf.renderer`: poppler-utils is installed, so scanned PDFs can be read (below).
 
 ## Backup mirror
 
@@ -254,6 +255,7 @@ Returns `202` with the job object.
   "checks": null,                         // {"passed": true, "problems": []} when succeeded
   "error": null,                          // {"code", "message"} when failed
   "usage": null,                          // {"costUsd", "durationMs", "numTurns"} as reported by Claude Code
+  "scan": null,                           // scanned-PDF progress, see "Scanned and handwritten PDFs" (else null)
   "device": "iPad · Playgrounds"
 }
 ```
@@ -288,11 +290,35 @@ If problems remain after the fix rounds, the job still succeeds with `checks.pas
 
 `source.document` paths are relative to the course folder. `insertions[].offset` is a character offset into the new text; deleting each inserted span gives back the original exactly (the additions-only rule, guidelines §6.2). HTML in every result uses the card subset with MathJax `\( \)` / `\[ \]`.
 
+### Scanned and handwritten PDFs (`generate_cards`)
+
+A PDF made of photos (Genius Scan, a phone camera: no text layer) can't be read by Claude Code, and its reader also refuses any PDF over about 20 MB. So for `generate_cards` the server probes every PDF in scope with poppler (`pdfinfo`, `pdftotext` on up to 12 sampled pages). A PDF with no text layer, or over `MM_PDF_DIRECT_MAX_MB` (18), is **never sent whole**: its pages are rendered to JPEGs (`pdftoppm`, long edge `MM_SCAN_LONG_EDGE` = 1600 px, quality `MM_SCAN_JPEG_QUALITY` = 80, about 0.2–0.4 MB each) a part at a time (`MM_SCAN_CHUNK_PAGES` = 8 pages), and Claude reads only those images, one Claude process at a time. Each part gets the guidelines (handwriting rules: `[unclear in notes: read as …]`), the page before it as context, and the fronts already made, so topics running across a page break are written once. The parts' cards are merged in page order and repeated cards at the boundaries are dropped. The raw PDF is never sent; page images are deleted after each part. Other documents in scope (text PDFs) are handled by one ordinary pass first.
+
+The plan and live progress are in `job.scan` (null for other jobs):
+
+```jsonc
+{
+  "mode": "pages",
+  "note": "Probability.pdf has no text layer (64 MB, 66 pages of photos), so the server is reading its page images instead. This can take a while (9 parts, one after the other).",
+  "documents": [{"path": "Lecture notes/Probability.pdf", "pages": 66, "sizeBytes": 67108864, "reason": "no_text_layer"}],  // reason: no_text_layer | too_large
+  "pagesTotal": 66, "pagesDone": 24,      // pages read so far (finished parts only)
+  "partsTotal": 9, "partsDone": 3,
+  "current": {"unit": 3, "label": "Pages 25–32 of 66 (part 4 of 9)", "first": 25, "last": 32},   // null when idle
+  "etaSeconds": 1800,                     // estimate from the parts finished so far; null before the first one
+  "units": [{"i": 0, "kind": "pages", "document": "…", "first": 1, "last": 8, "status": "done", "cards": 14, "attempts": 1, "durationS": 410, "error": null}]
+}
+```
+
+A part that fails (Claude error, timeout, unusable output) is retried `MM_SCAN_CHUNK_RETRIES` (2) times; if it still fails, the job fails with `error.message` naming the pages, and every finished part stays on disk. `POST /v1/jobs/{id}/retry` continues from the first unfinished part. The same happens after a server restart (the running job is re-queued and skips finished parts). `claude_auth` / `claude_limit` fail the job at once, also resumable. A job the server can't render (`pdf_renderer_missing`: poppler-utils not installed, `pdf_unreadable`: damaged file or a page poppler can't render) fails with a message saying so.
+
 ### `GET /v1/jobs?status=&courseId=&limit=50`
 Recent jobs, newest first, without `result`.
 
 ### `POST /v1/jobs/{job_id}/cancel`
 Cancels a queued job, or stops a running one (the Claude process is killed). Returns the job.
+
+### `POST /v1/jobs/{job_id}/retry`
+Queues a `failed` or `cancelled` job again and returns it. A scanned-PDF job keeps the parts it already finished and continues with the first unfinished one; any other job simply runs again (`409 attachments_gone` if its attachments were already cleaned up, `409 not_retryable` if it isn't failed or cancelled).
 
 ## Claude threads
 
@@ -390,7 +416,7 @@ If a Claude Code session has been lost on the VPS (e.g. after moving servers), t
 | 413 | `too_large` | over `MM_MAX_UPLOAD_MB` (files/packages) or 25 MB (attachments) |
 | 422 | `invalid_request` | JSON body doesn't match the schema |
 
-Job/thread failure codes (in `job.error.code` or the `error` event): `claude_auth` (Claude Code isn't signed in on the VPS), `claude_limit` (subscription usage limit reached: try later), `claude_missing` (Claude Code not installed), `timeout`, `bad_output` (no valid result file after the fix rounds), `claude_error`, `cancelled`, `interrupted`, `internal_error`.
+Job/thread failure codes (in `job.error.code` or the `error` event): `claude_auth` (Claude Code isn't signed in on the VPS), `claude_limit` (subscription usage limit reached: try later), `claude_missing` (Claude Code not installed), `timeout`, `bad_output` (no valid result file after the fix rounds), `claude_error`, `pdf_renderer_missing`, `pdf_unreadable`, `cancelled`, `interrupted`, `internal_error`.
 
 ## Limits
 
@@ -403,6 +429,10 @@ Job/thread failure codes (in `job.error.code` or the `error` event): `claude_aut
 | Job timeout | 6 h | `MM_JOB_TIMEOUT_S` |
 | Thread reply timeout | 30 min | `MM_THREAD_TIMEOUT_S` |
 | Fix rounds after failed checks | 2 | `MM_FIX_ROUNDS` |
+| Scanned PDFs: pages per Claude run | 8 | `MM_SCAN_CHUNK_PAGES` |
+| Scanned PDFs: page image long edge / JPEG quality | 1600 px / 80 | `MM_SCAN_LONG_EDGE`, `MM_SCAN_JPEG_QUALITY` |
+| PDF size sent whole (bigger ones are rendered to images) | 18 MB | `MM_PDF_DIRECT_MAX_MB` |
+| Scanned PDFs: timeout of one part / retries | 40 min / 2 | `MM_SCAN_CHUNK_TIMEOUT_S`, `MM_SCAN_CHUNK_RETRIES` |
 | Trash / unclaimed import retention | 30 days | `MM_TRASH_DAYS` |
 
 ## Not yet

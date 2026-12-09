@@ -94,14 +94,7 @@ struct ServerSettingsSection: View {
         return "Not signed in or not installed"
     }
 
-    private func progressText(_ p: BackupProgress) -> String {
-        switch p.phase {
-        case .scanning: return "Looking for changes…"
-        case .comparing: return "Comparing \(p.done)/\(p.total)"
-        case .uploading: return "Uploading \(p.done + 1)/\(p.total): \((p.currentPath ?? "").split(separator: "/").last.map(String.init) ?? "")"
-        case .done: return "Done"
-        }
-    }
+    private func progressText(_ p: BackupProgress) -> String { p.text }
 
     private func saveToken() {
         do {
