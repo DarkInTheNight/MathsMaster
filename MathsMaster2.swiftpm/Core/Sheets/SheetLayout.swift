@@ -41,7 +41,7 @@ struct SheetLayout: Codable, Hashable, Sendable {
     var edited: Bool = false
 
     /// A little air above a question's first line, and below the previous question's last.
-    static let boundaryGap: Double = 3
+    static let boundaryGap: Double = 4
     /// Two starts closer than this on a page are the same line, as far as dragging is concerned.
     static let minimumSeparation: Double = 12
 

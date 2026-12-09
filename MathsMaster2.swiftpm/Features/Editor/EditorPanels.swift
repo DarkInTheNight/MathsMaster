@@ -251,11 +251,6 @@ struct QuestionImageArea: View {
         }
         .frame(maxWidth: .infinity)
         .background(Theme.surface)
-        .overlay(alignment: .bottomLeading) {
-            if ProcessInfo.processInfo.environment["MM_SMOKE_SCREEN"] != nil {
-                Text(QuestionImageRenderer.debugInfo).font(.system(size: 9)).foregroundStyle(.red)
-            }
-        }
     }
 
     private var missing: some View {

@@ -67,7 +67,7 @@ func makeSheetPDF(pages: [[PDFRow]], size: CGSize = CGSize(width: 595.276, heigh
         // Q3 runs over the page break: a region on each page.
         let q3 = layout.regions(for: 3)
         #expect(q3.map(\.page) == [0, 1])
-        #expect(q3[0].rect.y < 600 && q3[0].rect.y > 590)
+        #expect(q3[0].rect.y < 600 && q3[0].rect.y > 580)
         #expect(q3[1].rect.maxY < 300)
         // The page numbers are not part of any question.
         #expect(layout.pages[0].bottom < 800)

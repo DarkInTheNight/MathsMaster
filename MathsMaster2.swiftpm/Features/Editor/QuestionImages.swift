@@ -5,7 +5,6 @@ import PDFKit
 /// extracted text, so maths looks exactly as set. A question that runs over a page break is stacked from its pieces.
 @MainActor
 enum QuestionImageRenderer {
-    static var debugInfo = ""
     /// Width of the rendered image in pixels (crisp when the panel shows it at up to ~1.5× the sheet's size on a 2× screen).
     static let pixelWidth: CGFloat = 1500
     /// White space kept above and below the writing, in points.
@@ -73,7 +72,7 @@ enum QuestionImageRenderer {
             ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
             return true
         }
-        guard drawn else { debugInfo += " nodraw"; return image }
+        guard drawn else { return image }
         func rowHasInk(_ row: Int) -> Bool {
             let start = row * w
             for x in 0..<w where pixels[start + x] < 235 { return true }
@@ -84,7 +83,20 @@ enum QuestionImageRenderer {
         guard first < h else { return nil }
         var last = h - 1
         while last > first, !rowHasInk(last) { last -= 1 }
-        debugInfo += " [\(w)x\(h) ink \(first)...\(last) s\(image.scale)]"
+        // The top of the next question's first line can reach into the bottom edge of the crop (the text
+        // extractor's line boxes are a little tighter than the glyphs). A thin run of ink touching the bottom edge,
+        // with a clear gap above it, is such a sliver: drop it.
+        if last == h - 1 {
+            let sliverMax = Int(6 * image.scale)
+            let gapMin = Int(10 * image.scale)
+            var runStart = last
+            while runStart > first, rowHasInk(runStart - 1) { runStart -= 1 }
+            if h - runStart <= sliverMax, runStart > first {
+                var p = runStart - 1
+                while p > first, !rowHasInk(p) { p -= 1 }
+                if runStart - p >= gapMin { last = p }
+            }
+        }
         let pad = Int(padding * image.scale)
         let top = max(0, first - pad)
         let bottom = min(h, last + 1 + pad)
