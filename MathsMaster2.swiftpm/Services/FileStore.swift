@@ -193,4 +193,11 @@ actor FileStore {
             return bounds.width > 0 ? PageSize(width: Double(bounds.width), height: Double(bounds.height)) : .a4Portrait
         }
     }
+
+    /// The text lines of a question PDF with their positions, for finding where each question starts.
+    func sheetPageTexts(_ url: URL) throws -> [SheetPageText] {
+        let data = try readData(at: url)
+        guard let document = PDFDocument(data: data) else { throw CocoaError(.fileReadCorruptFile) }
+        return SheetPDFReader.pageTexts(of: document)
+    }
 }

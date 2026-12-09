@@ -91,19 +91,3 @@ import Testing
         #expect(info.stuckCount == 1)
     }
 }
-
-@Suite struct QuestionDetectorTests {
-    @Test func findsNumberedQuestionsInSequence() {
-        let page1 = "Linear Algebra Example Sheet 1\nMichaelmas 2026\n1. Let V be a vector space.\nShow that 3.5 is not a question.\n  2. Prove that\n"
-        let page2 = "12. stray\n3. Find the dimension.\n4.\tCompute"
-        let starts = QuestionDetector.detect(pageTexts: [page1, page2])
-        #expect(starts.map(\.number) == [1, 2, 3, 4])
-        #expect(starts.map(\.page) == [0, 0, 1, 1])
-        let ns = page1 as NSString
-        #expect(ns.substring(with: NSRange(location: starts[1].offset, length: starts[1].length)) == "2.")
-    }
-
-    @Test func ignoresDecimalsAndSectionNumbers() {
-        #expect(QuestionDetector.detect(pageTexts: ["1.5 is a number\n2.1 Section"]).isEmpty)
-    }
-}

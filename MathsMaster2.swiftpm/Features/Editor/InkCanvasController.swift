@@ -31,6 +31,10 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
     private let surround = PageSurroundView()
 
     private(set) var layout = PageStackLayout(sizes: [])
+    /// The gap between pages. Print-format example sheets use a wider one, so the edge of the paper is obvious.
+    private(set) var pageGap: Double = PageStackLayout.gap
+    /// Safe-margin guides on every page (Print-format example sheets). On screen only: never exported or printed.
+    private(set) var printGuides: PrintGuides?
     private var pageIDs: [UUID] = []
     private var sources: [PageBackgroundSource] = []
     private var pageViews: [UUID: TiledPageView] = [:]
@@ -43,6 +47,9 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
     private var pendingScrollPage: Int?
     private var bottomObscured: CGFloat = 0
     private var savedNavGestureTouchTypes: [(UIGestureRecognizer, [NSNumber])] = []
+
+    /// False while something covers the canvas (the answer-format chooser): no tool picker then.
+    var toolPickerEnabled = true
 
     var drawWithFinger = false {
         didSet { canvas.drawingPolicy = drawWithFinger ? .anyInput : .pencilOnly }
@@ -117,6 +124,7 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
 
     /// Shows the system tool picker for the canvas (it follows the first responder).
     func activateToolPicker() {
+        guard toolPickerEnabled else { return }
         toolPicker.setVisible(true, forFirstResponder: canvas)
         if canvas.window != nil, !canvas.isFirstResponder {
             canvas.becomeFirstResponder()
@@ -168,6 +176,12 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
 
     // MARK: Loading pages and ink
 
+    /// Call before `load`: the gap between pages and whether to draw the print safe-margin guides.
+    func configure(pageGap: Double, printGuides: PrintGuides?) {
+        self.pageGap = pageGap
+        self.printGuides = printGuides
+    }
+
     /// Shows `pages` with their backgrounds and ink (page coordinates, keyed by page ID).
     /// Called once when the document opens and again after page edits (insert, move, delete…).
     func load(pageIDs: [UUID], sources: [PageBackgroundSource], drawings: [UUID: PKDrawing],
@@ -177,7 +191,7 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
 
         self.pageIDs = pageIDs
         self.sources = sources
-        layout = PageStackLayout(sizes: sources.map { PageSize(width: Double($0.size.width), height: Double($0.size.height)) })
+        layout = PageStackLayout(sizes: sources.map { PageSize(width: Double($0.size.width), height: Double($0.size.height)) }, gap: pageGap)
 
         let style: UIUserInterfaceStyle = darkPaper ? .dark : .light
         canvas.overrideUserInterfaceStyle = style
@@ -195,7 +209,7 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
         for view in pageViews.values { view.removeFromSuperview() }
         pageViews = [:]
         pagesContainer.bounds = CGRect(x: 0, y: 0, width: layout.width, height: layout.height)
-        surround.update(layout: layout)
+        surround.update(layout: layout, guides: printGuides)
 
         if let relativeZoom { pendingRelativeZoom = relativeZoom }
         if lastLayoutWidth > 0 {
@@ -313,13 +327,13 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
     /// pages would move the existing ones (a wider page); the caller then reloads instead.
     @discardableResult
     func appendPages(ids: [UUID], sources newSources: [PageBackgroundSource]) -> Bool {
-        let newLayout = PageStackLayout(sizes: (sources + newSources).map { PageSize(width: Double($0.size.width), height: Double($0.size.height)) })
+        let newLayout = PageStackLayout(sizes: (sources + newSources).map { PageSize(width: Double($0.size.width), height: Double($0.size.height)) }, gap: pageGap)
         guard newLayout.width == layout.width, Array(newLayout.frames.prefix(layout.count)) == layout.frames else { return false }
         pageIDs += ids
         sources += newSources
         layout = newLayout
         pagesContainer.bounds = CGRect(x: 0, y: 0, width: layout.width, height: layout.height)
-        surround.update(layout: layout)
+        surround.update(layout: layout, guides: printGuides)
         updateGeometry()
         return true
     }
@@ -470,10 +484,14 @@ final class PageBoundCanvasView: PKCanvasView {
 /// the size of the whole stack with a hole for every page. Whatever ink sticks out over a page edge
 /// (the width of the pen at the edge, or a stroke that is still being drawn) is hidden behind it.
 /// A static shape that scrolls and zooms with the content, so it costs nothing while writing.
+/// For the Print format it also draws the safe-margin guides: a faint tint and a dashed line inside every page edge.
 final class PageSurroundView: UIView {
     override class var layerClass: AnyClass { CAShapeLayer.self }
 
     private let edges = CAShapeLayer()
+    private let guideTint = CAShapeLayer()
+    private let guideLine = CAShapeLayer()
+    private var hasGuides = false
     private var shape: CAShapeLayer { layer as! CAShapeLayer }
 
     var deskColour: UIColor = .gray {
@@ -488,27 +506,59 @@ final class PageSurroundView: UIView {
         edges.strokeColor = UIColor(white: 0, alpha: 0.22).cgColor
         edges.lineWidth = 1
         shape.addSublayer(edges)
+        let amber = UIColor(red: 0.86, green: 0.47, blue: 0.08, alpha: 1)
+        guideTint.fillRule = .evenOdd
+        guideTint.fillColor = amber.withAlphaComponent(0.08).cgColor
+        guideLine.fillColor = nil
+        guideLine.strokeColor = amber.withAlphaComponent(0.6).cgColor
+        guideLine.lineWidth = 1
+        shape.addSublayer(guideTint)
+        shape.addSublayer(guideLine)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    func update(layout: PageStackLayout) {
+    func update(layout: PageStackLayout, guides: PrintGuides? = nil) {
         let size = CGSize(width: layout.width, height: layout.height)
         bounds = CGRect(origin: .zero, size: size)
         let desk = UIBezierPath(rect: CGRect(origin: .zero, size: size))
         let outlines = UIBezierPath()
+        let tint = UIBezierPath()
+        let dashed = UIBezierPath()
         for f in layout.frames {
             let r = CGRect(x: f.x, y: f.y, width: f.width, height: f.height)
             desk.append(UIBezierPath(rect: r))
             outlines.append(UIBezierPath(rect: r))
+            if let guides {
+                let safe = guides.safeRect(in: f)
+                let inner = CGRect(x: safe.x, y: safe.y, width: safe.width, height: safe.height)
+                tint.append(UIBezierPath(rect: r))
+                tint.append(UIBezierPath(rect: inner))
+                dashed.append(UIBezierPath(rect: inner))
+            }
         }
         shape.path = desk.cgPath
         edges.path = outlines.cgPath
         edges.frame = bounds
+        hasGuides = guides != nil
+        guideTint.path = hasGuides ? tint.cgPath : nil
+        guideLine.path = hasGuides ? dashed.cgPath : nil
+        guideTint.frame = bounds
+        guideLine.frame = bounds
+        applyDash()
+    }
+
+    private func applyDash() {
+        let w = Double(guideLine.lineWidth)
+        guideLine.lineDashPattern = [NSNumber(value: w * 7), NSNumber(value: w * 5)]
     }
 
     /// Edge line width in content points (1 screen point at the current zoom).
     func setEdgeWidth(_ width: CGFloat) {
         if abs(edges.lineWidth - width) > 0.0001 { edges.lineWidth = width }
+        if hasGuides, abs(guideLine.lineWidth - width) > 0.0001 {
+            guideLine.lineWidth = width
+            applyDash()
+        }
     }
 }

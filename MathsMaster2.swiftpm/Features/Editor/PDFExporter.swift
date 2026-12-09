@@ -1,5 +1,6 @@
 import UIKit
 import PencilKit
+import PDFKit
 
 /// Export and print options (design plan §3.8). One sheet serves both.
 struct ExportOptions: Equatable {
@@ -22,6 +23,12 @@ struct ExportOptions: Equatable {
     var footer = true
     /// Example sheets: answers in question order, hand-in file name.
     var handIn = false
+    /// Per-question example sheets: a small "Question 3" on the first page of each question.
+    var questionLabels = true
+    /// Per-question example sheets: a PDF bookmark for each question.
+    var bookmarks = true
+    /// Per-question example sheets: a question with no writing still gets one blank page.
+    var includeUnanswered = false
 }
 
 /// Flattens pages to a PDF: the background as vectors (the original PDF page or the template),
@@ -32,6 +39,14 @@ enum PDFExporter {
         var source: PageBackgroundSource
         var drawing: PKDrawing
         var footer: String?
+        /// A small label in the top-right corner ("Question 3").
+        var label: String?
+    }
+
+    /// A PDF bookmark: a title and the index of the page it jumps to.
+    struct Bookmark: Equatable {
+        var title: String
+        var pageIndex: Int
     }
 
     static let inkDPI: CGFloat = 300
@@ -55,6 +70,9 @@ enum PDFExporter {
                     drawInk(prepare(item.drawing, options: options), in: rect)
                     if let footer = item.footer, options.footer {
                         drawFooter(footer, in: rect)
+                    }
+                    if let label = item.label {
+                        drawLabel(label, in: rect)
                     }
                 }
             }
@@ -88,6 +106,33 @@ enum PDFExporter {
             image = drawing.image(from: bounds, scale: scale)
         }
         image?.draw(in: bounds)
+    }
+
+    private static func drawLabel(_ text: String, in rect: CGRect) {
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: 9, weight: .semibold),
+            .foregroundColor: UIColor(white: 0.35, alpha: 1),
+        ]
+        let string = text as NSString
+        let size = string.size(withAttributes: attributes)
+        string.draw(at: CGPoint(x: rect.maxX - size.width - 24, y: 14), withAttributes: attributes)
+    }
+
+    /// Adds PDF bookmarks (the outline shown by PDF viewers) to rendered PDF data. Returns the data unchanged if it can't.
+    static func addBookmarks(_ bookmarks: [Bookmark], to data: Data) -> Data {
+        guard !bookmarks.isEmpty, let document = PDFDocument(data: data) else { return data }
+        let root = PDFOutline()
+        for bookmark in bookmarks {
+            guard let page = document.page(at: bookmark.pageIndex) else { continue }
+            let item = PDFOutline()
+            item.label = bookmark.title
+            let bounds = page.bounds(for: .mediaBox)
+            item.destination = PDFDestination(page: page, at: CGPoint(x: bounds.minX, y: bounds.maxY))
+            root.insertChild(item, at: root.numberOfChildren)
+        }
+        guard root.numberOfChildren > 0 else { return data }
+        document.outlineRoot = root
+        return document.dataRepresentation() ?? data
     }
 
     private static func drawFooter(_ text: String, in rect: CGRect) {

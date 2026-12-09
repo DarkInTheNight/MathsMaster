@@ -50,7 +50,7 @@ struct MainSplitView: View {
         .modifier(ThreadSmokeHook())
     }
 
-    /// CI screenshots only: `MM_SMOKE_SCREEN` (today | course | typing | notebook | review | cards | inbox | thread | anki | settings)
+    /// CI screenshots only: `MM_SMOKE_SCREEN` (today | course | typing | notebook | sheet | sheetprint | sheetchoose | review | cards | inbox | thread | anki | settings)
     /// jumps to a screen after launch. The variable is never set on a real device, so this is inert.
     private func applySmokeScreen() async {
         guard let screen = ProcessInfo.processInfo.environment["MM_SMOKE_SCREEN"], !screen.isEmpty else { return }
@@ -68,6 +68,20 @@ struct MainSplitView: View {
                 selection = .course(course.id)
                 try? await Task.sleep(for: .milliseconds(400))
                 if let doc = await library.createNotebook(in: course, title: "Sample notebook") { path = [.document(doc)] }
+            }
+        case "sheet", "sheetprint":
+            if let course {
+                selection = .course(course.id)
+                try? await Task.sleep(for: .milliseconds(400))
+                if let doc = await library.seedSmokeSheet(in: course, format: screen == "sheet" ? .perQuestion : .print) {
+                    path = [.document(doc)]
+                }
+            }
+        case "sheetchoose":
+            if let course {
+                selection = .course(course.id)
+                try? await Task.sleep(for: .milliseconds(400))
+                if let doc = await library.seedSmokeSheet(in: course, format: nil) { path = [.document(doc)] }
             }
         default: break
         }
