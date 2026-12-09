@@ -1,8 +1,8 @@
 import SwiftUI
 import PencilKit
 
-/// Page operations (design plan §3.5): go to, insert, duplicate, move, delete, change template,
-/// and for example sheets, which question a page answers.
+/// Page operations (design plan §3.5): go to, insert, duplicate, move, delete, change template.
+/// For an example sheet these are the pages on the canvas: the Print pages, or the current question's.
 struct PagesSheet: View {
     let model: EditorModel
     @Environment(\.dismiss) private var dismiss
@@ -114,13 +114,6 @@ struct PagesSheet: View {
             TemplateMenu(title: "Change paper", current: template) { t in
                 model.setTemplate(t, forPageAt: index)
                 refreshDrawings()
-            }
-        }
-        if model.isExampleSheet {
-            Menu("Answers question…") {
-                ForEach(model.questions) { q in
-                    Button("Q\(q.number)") { model.setQuestion(q.number, forPageAt: index) }
-                }
             }
         }
     }

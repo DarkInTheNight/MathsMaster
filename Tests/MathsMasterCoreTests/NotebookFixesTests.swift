@@ -122,9 +122,9 @@ import Testing
         }
     }
 
-    @Test func onlyNotebooksGrow() {
+    @Test func onlyNotebooksAndSheetAnswersGrow() {
         #expect(!decide(writing, kind: .lectureNotes))
-        #expect(!decide(writing, kind: .exampleSheet))
+        #expect(decide(writing, kind: .exampleSheet))
         #expect(!decide(writing, template: false))  // a PDF page at the end
         #expect(!decide(writing, pages: AutoPagePolicy.maximumPages))
     }

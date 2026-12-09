@@ -290,12 +290,17 @@ final class LibraryStore {
         let title = LibraryLayout.stripExtension(pdf.lastPathComponent)
         switch kind {
         case .exampleSheet:
-            // The questions PDF stays as the reference; answers start on one answer-sheet page.
-            return DocumentManifest(
+            // The questions PDF stays as the source of the questions. Where each question starts is detected now
+            // (and can be corrected in the editor); the answer pages are made when the owner picks an answer format.
+            var manifest = DocumentManifest(
                 id: UUID(), kind: .exampleSheet, title: title, sourcePDF: pdf.lastPathComponent,
-                pages: [Page(background: .template(.answerSheet), question: 1)],
-                sheet: ExampleSheetInfo(), createdAt: now, updatedAt: now
+                pages: [], sheet: ExampleSheetInfo(), createdAt: now, updatedAt: now
             )
+            if let texts = try? await store.sheetPageTexts(pdf) {
+                manifest.applyDetectedLayout(SheetQuestionDetector.detect(pages: texts))
+                AppLog.shared.info("\(title): found \(manifest.sheet?.layout?.starts.count ?? 0) questions")
+            }
+            return manifest
         case .lectureNotes, .notebook:
             let sizes = try await store.pdfPageSizes(pdf)
             let relative = store.relativePath(of: pdf)

@@ -44,7 +44,11 @@ private struct EditorScreen: View {
     @State private var showingPages = false
     @State private var showingExport = false
     @State private var exportHandIn = false
+    @State private var showingQuestionEditor = false
+    @State private var confirmCopyAnswers = false
     @State private var referenceFraction: CGFloat = 0.4
+    @State private var topDragStart: Double?
+    @State private var sideDragStart: Double?
 
     var body: some View {
         content
@@ -54,6 +58,14 @@ private struct EditorScreen: View {
             }
             .sheet(isPresented: $showingExport, onDismiss: { model.canvasController.activateToolPicker() }) {
                 ExportSheet(model: model, handIn: exportHandIn)
+            }
+            .sheet(isPresented: $showingQuestionEditor, onDismiss: { model.canvasController.activateToolPicker() }) {
+                QuestionEditorSheet(model: model)
+            }
+            .confirmationDialog("Copy your per-question answers into the Print pages?", isPresented: $confirmCopyAnswers, titleVisibility: .visible) {
+                Button("Copy them across") { model.copyAnswersToPrint() }
+            } message: {
+                Text("They're added to the Print pages in question order, without unused pages. The per-question pages stay as they are.")
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase != .active { flushInBackground() }
@@ -75,23 +87,81 @@ private struct EditorScreen: View {
             ContentUnavailableView("Couldn't open", systemImage: "exclamationmark.triangle", description: Text(message))
         case .ready:
             VStack(spacing: 0) {
-                if model.isExampleSheet {
-                    QuestionBar(model: model)
+                if showsQuestionPanel {
+                    QuestionStrip(model: model) { showingQuestionEditor = true }
                     Divider()
                 }
                 GeometryReader { geo in
-                    HStack(spacing: 0) {
-                        if model.showReference, let pdf = model.referencePDF {
-                            ReferencePane(model: model, pdf: pdf)
-                                .frame(width: max(240, geo.size.width * referenceFraction))
-                            divider(totalWidth: geo.size.width)
+                    let side = model.panelPosition == .side
+                    VStack(spacing: 0) {
+                        if showsQuestionImage, !side, let q = model.currentQuestion {
+                            QuestionImageArea(model: model, number: q, availableWidth: geo.size.width,
+                                              maxHeight: geo.size.height * model.panelTopFraction) { showingQuestionEditor = true }
+                            topGrabber(totalHeight: geo.size.height)
                         }
-                        InkCanvasView(controller: model.canvasController)
+                        HStack(spacing: 0) {
+                            if showsQuestionImage, side, let q = model.currentQuestion {
+                                let width = max(240, geo.size.width * model.panelSideFraction)
+                                QuestionImageArea(model: model, number: q, availableWidth: width, maxHeight: geo.size.height,
+                                                  fillsHeight: true) { showingQuestionEditor = true }
+                                    .frame(width: width)
+                                sideGrabber(totalWidth: geo.size.width)
+                            }
+                            if model.showReference, let pdf = model.referencePDF {
+                                ReferencePane(model: model, pdf: pdf)
+                                    .frame(width: max(240, geo.size.width * referenceFraction))
+                                divider(totalWidth: geo.size.width)
+                            }
+                            InkCanvasView(controller: model.canvasController)
+                        }
                     }
                 }
             }
             .ignoresSafeArea(.container, edges: .bottom)
+            .overlay {
+                if model.needsFormatChoice { AnswerFormatChooser(model: model) }
+            }
         }
+    }
+
+    private var showsQuestionPanel: Bool { model.isExampleSheet && model.sheetFormat != nil }
+    private var showsQuestionImage: Bool { showsQuestionPanel && !model.panelCollapsed && model.currentQuestion != nil }
+
+    /// Drag the bar under the question image to change how much of the screen it may take.
+    private func topGrabber(totalHeight: CGFloat) -> some View {
+        Rectangle()
+            .fill(Theme.line)
+            .frame(height: 6)
+            .overlay(Capsule().fill(Theme.ink2.opacity(0.5)).frame(width: 36, height: 3))
+            .contentShape(Rectangle().inset(by: -10))
+            .gesture(
+                DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                    .onChanged { value in
+                        guard totalHeight > 0 else { return }
+                        if topDragStart == nil { topDragStart = model.panelTopFraction }
+                        let fraction = (topDragStart ?? model.panelTopFraction) + Double(value.translation.height / totalHeight)
+                        model.panelTopFraction = min(0.6, max(0.12, fraction))
+                    }
+                    .onEnded { _ in topDragStart = nil }
+            )
+    }
+
+    private func sideGrabber(totalWidth: CGFloat) -> some View {
+        Rectangle()
+            .fill(Theme.line)
+            .frame(width: 6)
+            .overlay(Capsule().fill(Theme.ink2.opacity(0.5)).frame(width: 3, height: 36))
+            .contentShape(Rectangle().inset(by: -8))
+            .gesture(
+                DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                    .onChanged { value in
+                        guard totalWidth > 0 else { return }
+                        if sideDragStart == nil { sideDragStart = model.panelSideFraction }
+                        let fraction = (sideDragStart ?? model.panelSideFraction) + Double(value.translation.width / totalWidth)
+                        model.panelSideFraction = min(0.6, max(0.2, fraction))
+                    }
+                    .onEnded { _ in sideDragStart = nil }
+            )
     }
 
     private func divider(totalWidth: CGFloat) -> some View {
@@ -127,6 +197,7 @@ private struct EditorScreen: View {
                 .keyboardShortcut("z", modifiers: [.command, .shift])
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
+            if model.isExampleSheet { sheetMenu }
             referenceMenu
             Button { showingPages = true } label: { Label("Pages", systemImage: "square.grid.2x2") }
             shareMenu
@@ -136,8 +207,35 @@ private struct EditorScreen: View {
 
     private var pageLine: String {
         var line = "p. \(model.currentPageIndex + 1) / \(model.pageCount)"
-        if model.isExampleSheet, let q = model.currentQuestion { line = "Q\(q) · " + line }
+        if model.isExampleSheet, model.sheetFormat == .perQuestion, let q = model.currentQuestion { line = "Q\(q) · " + line }
+        if model.isExampleSheet, let format = model.sheetFormat, format == .print { line = "Print · " + line }
         return line
+    }
+
+    /// Example sheets: how they are answered, and where the questions start.
+    private var sheetMenu: some View {
+        Menu {
+            Section("Answer format") {
+                ForEach(AnswerFormat.allCases, id: \.self) { format in
+                    Button {
+                        model.setFormat(format)
+                    } label: {
+                        if model.sheetFormat == format {
+                            Label(format.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(format.displayName)
+                        }
+                    }
+                }
+            }
+            if model.canCopyAnswersToPrint, model.sheetFormat == .print {
+                Button("Copy my per-question answers into these pages…", systemImage: "doc.on.doc") { confirmCopyAnswers = true }
+            }
+            Divider()
+            Button("Fix where questions start…", systemImage: "scissors") { showingQuestionEditor = true }
+        } label: {
+            Label("Sheet", systemImage: "list.number")
+        }
     }
 
     private var referenceMenu: some View {
@@ -167,16 +265,15 @@ private struct EditorScreen: View {
                 exportHandIn = false
                 showingExport = true
             }
-            if model.isExampleSheet {
-                Button("Hand in…", systemImage: "tray.and.arrow.up") {
-                    exportHandIn = true
-                    showingExport = true
-                }
-            }
             Button("Print…", systemImage: "printer") {
                 var options = ExportOptions()
-                options.handIn = model.isExampleSheet
-                options.templateLines = model.document.kind != .notebook
+                if model.isExampleSheet {
+                    options.templateLines = false
+                    options.footer = false
+                    options.handIn = model.sheetFormat == .perQuestion
+                } else {
+                    options.templateLines = model.document.kind != .notebook
+                }
                 model.printPDF(options: options)
             }
         } label: {

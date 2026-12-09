@@ -51,6 +51,10 @@ struct DocumentTile: View {
     private var meta: String {
         var parts = ["\(document.pageCount) page\(document.pageCount == 1 ? "" : "s")"]
         if let sheet = document.sheet {
+            if !sheet.questions.isEmpty {
+                parts = ["\(sheet.questions.count) questions"]
+                if sheet.doneCount > 0 { parts.append("\(sheet.doneCount) done") }
+            }
             if let date = sheet.supervisionDate {
                 parts.append("supervision \(date.date().formatted(.dateTime.day().month(.abbreviated)))")
             }

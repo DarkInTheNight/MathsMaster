@@ -41,6 +41,35 @@ extension EditorModel {
         return indices
     }
 
+    /// What an example sheet exports, in order: the Print run without its unused trailing pages, or each question's
+    /// pages in question order without theirs (design plan §3.7). A page counts as blank when its drawing has no strokes.
+    func sheetEntries(for options: ExportOptions) -> [SheetExportPlanner.Entry] {
+        commitShownRun()
+        let drawings = currentDrawings()
+        let hasInk: (UUID) -> Bool = { !(drawings[$0]?.strokes.isEmpty ?? true) }
+        func current() -> [SheetExportPlanner.Entry] {
+            guard manifest.pages.indices.contains(currentPageIndex) else { return [] }
+            let page = manifest.pages[currentPageIndex]
+            return [SheetExportPlanner.Entry(page: page, question: page.question, firstOfQuestion: false)]
+        }
+        switch sheetFormat {
+        case .print:
+            if options.scope == .current { return current() }
+            return SheetExportPlanner.printRun(sheetRuns.printPages, hasInk: hasInk)
+                .map { SheetExportPlanner.Entry(page: $0, question: nil, firstOfQuestion: false) }
+        case .perQuestion:
+            if options.scope == .current { return current() }
+            let order = SheetExportPlanner.order(questions: questions.map(\.number), pages: sheetRuns.questionPages)
+            if options.scope == .currentQuestion, let q = currentQuestion {
+                return SheetExportPlanner.perQuestion(order: [q], pages: sheetRuns.questionPages, hasInk: hasInk, includeUnanswered: true)
+            }
+            return SheetExportPlanner.perQuestion(order: order, pages: sheetRuns.questionPages, hasInk: hasInk,
+                                                  includeUnanswered: options.includeUnanswered)
+        case nil:
+            return []
+        }
+    }
+
     func exportFileName(options: ExportOptions) -> String {
         let courseName = course?.name ?? ""
         if options.handIn {
@@ -55,6 +84,7 @@ extension EditorModel {
     }
 
     func renderPDF(options: ExportOptions) -> Data {
+        if isExampleSheet, sheetFormat != nil { return renderSheetPDF(options: options) }
         let drawings = currentDrawings()
         let indices = pageIndices(for: options)
         let name = (UserDefaults.standard.string(forKey: editorHandInNameKey) ?? "").trimmingCharacters(in: .whitespaces)
@@ -65,11 +95,38 @@ extension EditorModel {
             if options.handIn, !name.isEmpty { parts.append(name) }
             if let course { parts.append(course.name) }
             parts.append(manifest.title)
-            if isExampleSheet, let q = manifest.effectiveQuestion(ofPageAt: index) { parts.append("Q\(q)") }
             parts.append("\(position + 1) / \(indices.count)")
             return PDFExporter.Item(source: source, drawing: drawings[page.id] ?? PKDrawing(), footer: parts.joined(separator: "  ·  "))
         }
         return PDFExporter.render(items, title: manifest.title, options: options)
+    }
+
+    /// An example sheet: clean A4 pages with ink only (Print), or the questions joined in order with a small
+    /// label and a bookmark on each question's first page (per-question PDF).
+    private func renderSheetPDF(options: ExportOptions) -> Data {
+        let drawings = currentDrawings()
+        let entries = sheetEntries(for: options)
+        let name = (UserDefaults.standard.string(forKey: editorHandInNameKey) ?? "").trimmingCharacters(in: .whitespaces)
+        var items: [PDFExporter.Item] = []
+        var bookmarks: [PDFExporter.Bookmark] = []
+        for entry in entries {
+            guard let source = backgroundSource(for: entry.page) else { continue }
+            var parts: [String] = []
+            if !name.isEmpty { parts.append(name) }
+            if let course { parts.append(course.name) }
+            parts.append(manifest.title)
+            if let q = entry.question { parts.append("Q\(q)") }
+            parts.append("\(items.count + 1) / \(entries.count)")
+            var label: String?
+            if sheetFormat == .perQuestion, entry.firstOfQuestion, let q = entry.question {
+                if options.questionLabels { label = "Question \(q)" }
+                if options.bookmarks { bookmarks.append(PDFExporter.Bookmark(title: "Question \(q)", pageIndex: items.count)) }
+            }
+            items.append(PDFExporter.Item(source: source, drawing: drawings[entry.page.id] ?? PKDrawing(),
+                                          footer: parts.joined(separator: "  ·  "), label: label))
+        }
+        let data = PDFExporter.render(items, title: manifest.title, options: options)
+        return PDFExporter.addBookmarks(bookmarks, to: data)
     }
 
     /// Renders, saves to `Exports/` in the library (so it also reaches the PC through iCloud)

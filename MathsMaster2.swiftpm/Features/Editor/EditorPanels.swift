@@ -60,11 +60,10 @@ struct ReferencePDFView: UIViewRepresentable {
         guard let page = document.page(at: target.pageIndex) else { return }
         // Let the layout settle first (the pane may have just appeared).
         DispatchQueue.main.async {
-            if let range = target.selectionRange, let selection = page.selection(for: range) {
-                let bounds = selection.bounds(for: page)
-                view.go(to: PDFDestination(page: page, at: CGPoint(x: 0, y: bounds.maxY + 24)))
-                selection.color = UIColor.systemYellow.withAlphaComponent(0.45)
-                view.highlightedSelections = [selection]
+            if let topY = target.topY {
+                let media = page.bounds(for: .mediaBox)
+                // PDF space has its origin at the bottom left; `topY` is measured from the top.
+                view.go(to: PDFDestination(page: page, at: CGPoint(x: media.minX, y: media.maxY - CGFloat(topY) + 24)))
             } else {
                 view.go(to: page)
             }
@@ -72,43 +71,65 @@ struct ReferencePDFView: UIViewRepresentable {
     }
 }
 
-/// Example-sheet question navigator and per-question status (design plan §3.7).
-struct QuestionBar: View {
+/// The slim question header of an example sheet (design plan §3.7): previous / next, a pill for every question,
+/// done, status, collapse and options. One 44 pt row; the question's image goes under it or beside the page.
+struct QuestionStrip: View {
     let model: EditorModel
+    let onEdit: () -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
+            step("chevron.left", label: "Previous question", delta: -1)
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(model.questions) { question in
-                            pill(question)
-                                .id(question.number)
+                            pill(question).id(question.number)
                         }
-                        Button {
-                            model.addQuestion()
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(.caption.weight(.bold))
-                                .frame(width: 30, height: 30)
-                                .background(Theme.surface2, in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Add a question")
                     }
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 2)
                 }
                 .onChange(of: model.currentQuestion) { _, q in
                     if let q { withAnimation { proxy.scrollTo(q, anchor: .center) } }
                 }
+                .onAppear {
+                    if let q = model.currentQuestion { proxy.scrollTo(q, anchor: .center) }
+                }
             }
+            step("chevron.right", label: "Next question", delta: 1)
             if let q = model.currentQuestion {
+                doneButton(q)
                 statusMenu(q)
-                    .padding(.trailing, 12)
             }
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { model.panelCollapsed.toggle() }
+            } label: {
+                Image(systemName: model.panelCollapsed ? "chevron.down.circle" : "chevron.up.circle")
+                    .font(.title3)
+                    .frame(width: 34, height: 34)
+            }
+            .accessibilityLabel(model.panelCollapsed ? "Show the question" : "Hide the question")
+            optionsMenu
         }
-        .padding(.vertical, 6)
+        .padding(.horizontal, 10)
+        .frame(height: 44)
         .background(Theme.surface)
+    }
+
+    private func step(_ symbol: String, label: String, delta: Int) -> some View {
+        let index = model.viewedQuestionIndex ?? 0
+        let target = index + delta
+        return Button {
+            if delta < 0 { model.previousQuestion() } else { model.nextQuestion() }
+        } label: {
+            Image(systemName: symbol)
+                .font(.subheadline.weight(.bold))
+                .frame(width: 34, height: 34)
+                .background(Theme.surface2, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!model.questions.indices.contains(target))
+        .accessibilityLabel(label)
     }
 
     private func pill(_ question: SheetQuestion) -> some View {
@@ -121,13 +142,28 @@ struct QuestionBar: View {
                 if question.status == .done { Image(systemName: "checkmark").font(.caption2.weight(.bold)) }
                 Text("Q\(question.number)").font(.subheadline.weight(.semibold)).monospacedDigit()
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 11)
             .frame(height: 30)
             .foregroundStyle(isCurrent ? Color.white : question.status.tint)
             .background(isCurrent ? question.status.tint : question.status.tint.opacity(0.13), in: Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Question \(question.number), \(question.status.displayName)")
+    }
+
+    /// One tap: done (or back to attempted).
+    private func doneButton(_ q: Int) -> some View {
+        let done = model.status(of: q) == .done
+        return Button {
+            model.setStatus(done ? .attempted : .done, for: q)
+        } label: {
+            Image(systemName: done ? "checkmark.circle.fill" : "checkmark.circle")
+                .font(.title3)
+                .foregroundStyle(done ? Theme.good : Theme.ink2)
+                .frame(width: 34, height: 34)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(done ? "Question \(q) is done. Tap to undo." : "Mark question \(q) done")
     }
 
     private func statusMenu(_ q: Int) -> some View {
@@ -141,13 +177,97 @@ struct QuestionBar: View {
                 }
             }
         } label: {
-            Label("Q\(q): \(status.displayName)", systemImage: status.symbol)
+            Label(status.displayName, systemImage: status.symbol)
                 .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 10)
                 .frame(height: 30)
                 .foregroundStyle(status.tint)
                 .background(status.tint.opacity(0.13), in: Capsule())
         }
+    }
+
+    private var optionsMenu: some View {
+        Menu {
+            if let line = model.manifest.sheet?.progressLine {
+                Text(line)
+            }
+            Section("Question image") {
+                Button {
+                    model.panelPosition = .top
+                } label: {
+                    Label("Above the page", systemImage: model.panelPosition == .top ? "checkmark" : "rectangle.tophalf.inset.filled")
+                }
+                Button {
+                    model.panelPosition = .side
+                } label: {
+                    Label("Beside the page", systemImage: model.panelPosition == .side ? "checkmark" : "rectangle.lefthalf.inset.filled")
+                }
+            }
+            Button("Whole sheet", systemImage: "doc.text") {
+                model.showReference.toggle()
+            }
+            Button("Fix where questions start…", systemImage: "scissors", action: onEdit)
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.title3)
+                .frame(width: 34, height: 34)
+        }
+        .accessibilityLabel("Question options")
+    }
+}
+
+/// The current question as an image cropped from the sheet. Taller than the space it gets: scrolls.
+struct QuestionImageArea: View {
+    let model: EditorModel
+    let number: Int
+    let availableWidth: CGFloat
+    /// The tallest this may be (top) or the height it fills (side).
+    let maxHeight: CGFloat
+    var fillsHeight = false
+    let onEdit: () -> Void
+
+    /// Question text is shown at most this much bigger than on paper.
+    private static let maxMagnification: CGFloat = 1.35
+
+    var body: some View {
+        Group {
+            if let image = model.questionImage(for: number) {
+                let scale = min(Self.maxMagnification, max(0.1, (availableWidth - 24) / max(1, image.size.width)))
+                let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+                ScrollView(.vertical, showsIndicators: size.height > maxHeight) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: size.width, height: size.height)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .frame(height: fillsHeight ? maxHeight : min(size.height + 12, maxHeight))
+                .accessibilityLabel("Question \(number)")
+            } else {
+                missing
+                    .frame(height: fillsHeight ? maxHeight : min(96, maxHeight))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .background(Theme.surface)
+    }
+
+    private var missing: some View {
+        VStack(spacing: 8) {
+            Text("Question \(number) isn't marked on the sheet yet.")
+                .font(.subheadline)
+                .foregroundStyle(Theme.ink2)
+            HStack(spacing: 12) {
+                Button("Mark questions…", action: onEdit)
+                    .buttonStyle(.borderedProminent)
+                Button("Show the whole sheet") { model.showReference = true }
+                    .buttonStyle(.bordered)
+            }
+            .controlSize(.small)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity)
     }
 }
 

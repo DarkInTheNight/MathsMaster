@@ -125,10 +125,61 @@ struct Rect: Codable, Hashable, Sendable {
     var height: Double
 }
 
+/// How the owner answers an example sheet (chosen per sheet, changeable). Each format keeps its own pages, so
+/// switching never loses ink: see `SheetRuns` and design plan §3.7.
+enum AnswerFormat: String, Codable, CaseIterable, Hashable, Sendable {
+    /// One continuous run of plain A4 pages that are printed on paper.
+    case print
+    /// Fresh pages for each question, joined into one PDF for online hand-in.
+    case perQuestion
+
+    var displayName: String {
+        switch self {
+        case .print: return "Print"
+        case .perQuestion: return "Per-question PDF"
+        }
+    }
+}
+
 struct ExampleSheetInfo: Codable, Hashable, Sendable {
     var questions: [SheetQuestion] = []
     var supervisionDate: CalendarDate?
     var handInDate: CalendarDate?
+    /// Nil until the owner picks one (the editor asks on first open).
+    var format: AnswerFormat?
+    /// Where each question starts in the question PDF: detected automatically, correctable by hand.
+    var layout: SheetLayout?
+    /// The Print format's own run of pages. (The per-question format's pages are `DocumentManifest.pages`.)
+    var printPages: [Page] = []
+    /// The question shown in the editor's header when the sheet was last open.
+    var lastQuestion: Int?
+
+    init(questions: [SheetQuestion] = [], supervisionDate: CalendarDate? = nil, handInDate: CalendarDate? = nil,
+         format: AnswerFormat? = nil, layout: SheetLayout? = nil, printPages: [Page] = [], lastQuestion: Int? = nil) {
+        self.questions = questions
+        self.supervisionDate = supervisionDate
+        self.handInDate = handInDate
+        self.format = format
+        self.layout = layout
+        self.printPages = printPages
+        self.lastQuestion = lastQuestion
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case questions, supervisionDate, handInDate, format, layout, printPages, lastQuestion
+    }
+
+    /// Tolerant: sheets saved before the answer formats existed have none of the newer keys.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        questions = try c.decodeIfPresent([SheetQuestion].self, forKey: .questions) ?? []
+        supervisionDate = try c.decodeIfPresent(CalendarDate.self, forKey: .supervisionDate)
+        handInDate = try c.decodeIfPresent(CalendarDate.self, forKey: .handInDate)
+        format = try c.decodeIfPresent(AnswerFormat.self, forKey: .format)
+        layout = try c.decodeIfPresent(SheetLayout.self, forKey: .layout)
+        printPages = try c.decodeIfPresent([Page].self, forKey: .printPages) ?? []
+        lastQuestion = try c.decodeIfPresent(Int.self, forKey: .lastQuestion)
+    }
 
     var stuckCount: Int { questions.filter { $0.status == .stuck }.count }
     var doneCount: Int { questions.filter { $0.status == .done }.count }
@@ -138,6 +189,23 @@ struct SheetQuestion: Codable, Hashable, Identifiable, Sendable {
     var id: Int { number }
     var number: Int
     var status: QuestionStatus = .notStarted
+    /// Where the question is on the question PDF (a cache of `SheetLayout.regions`), so it can be shown as a cropped image.
+    var regions: [QuestionRegion] = []
+
+    init(number: Int, status: QuestionStatus = .notStarted, regions: [QuestionRegion] = []) {
+        self.number = number
+        self.status = status
+        self.regions = regions
+    }
+
+    enum CodingKeys: String, CodingKey { case number, status, regions }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        number = try c.decode(Int.self, forKey: .number)
+        status = try c.decodeIfPresent(QuestionStatus.self, forKey: .status) ?? .notStarted
+        regions = try c.decodeIfPresent([QuestionRegion].self, forKey: .regions) ?? []
+    }
 }
 
 enum QuestionStatus: String, Codable, CaseIterable, Hashable, Sendable {

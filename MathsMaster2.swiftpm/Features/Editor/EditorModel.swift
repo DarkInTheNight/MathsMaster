@@ -27,9 +27,32 @@ final class EditorModel {
     /// Bumped to make the reference pane scroll to `referenceTarget`.
     private(set) var referenceTarget: ReferenceTarget?
 
-    // Example sheets
-    private(set) var questionStarts: [QuestionDetector.Start] = []
+    // Example sheets (design plan §3.7). `manifest.pages` is always the run being edited: the Print
+    // format's continuous run, or the pages of the question being answered. `runs` holds all of them.
     private(set) var questionsPDF: PDFDocument?
+    /// Nil until the owner picks one (the chooser is on screen until then).
+    private(set) var sheetFormat: AnswerFormat?
+    /// The question shown in the header; in the per-question format also the one whose pages are on the canvas.
+    private(set) var viewedQuestion: Int?
+    /// Bumped when the question rectangles change, so views refresh their images.
+    private(set) var layoutRevision = 0
+    private(set) var isSwitching = false
+
+    // The question panel (slim header). Remembered per install.
+    enum PanelPosition: String { case top, side }
+    var panelCollapsed: Bool {
+        didSet { UserDefaults.standard.set(panelCollapsed, forKey: Self.panelCollapsedKey) }
+    }
+    var panelPosition: PanelPosition {
+        didSet { UserDefaults.standard.set(panelPosition.rawValue, forKey: Self.panelPositionKey) }
+    }
+    /// Top: the most of the screen height the question may take. Side: the share of the width.
+    var panelTopFraction: Double {
+        didSet { UserDefaults.standard.set(panelTopFraction, forKey: Self.panelTopFractionKey) }
+    }
+    var panelSideFraction: Double {
+        didSet { UserDefaults.standard.set(panelSideFraction, forKey: Self.panelSideFractionKey) }
+    }
 
     private var fingerDrawing: Bool
     var drawWithFinger: Bool {
@@ -49,14 +72,22 @@ final class EditorModel {
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var manifestDirty = false
     @ObservationIgnored private var autoAppendTask: Task<Void, Never>?
+    @ObservationIgnored private var runs = SheetRuns()
+    @ObservationIgnored private var questionImages: [Int: UIImage] = [:]
+    @ObservationIgnored private var pendingQuestion: Int?
 
     private static let drawWithFingerKey = "editor.drawWithFinger"
+    private static let panelCollapsedKey = "editor.sheet.panelCollapsed"
+    private static let panelPositionKey = "editor.sheet.panelPosition"
+    private static let panelTopFractionKey = "editor.sheet.panelTopFraction"
+    private static let panelSideFractionKey = "editor.sheet.panelSideFraction"
     static let autosaveDelay: Duration = .seconds(2)
 
     struct ReferenceTarget: Equatable {
         var token = UUID()
         var pageIndex: Int
-        var selectionRange: NSRange?
+        /// Points from the top of the page to scroll to.
+        var topY: Double?
     }
 
     init(document: DocumentSummary, library: LibraryStore) {
@@ -66,6 +97,13 @@ final class EditorModel {
         self.manifest = DocumentManifest(id: document.id, kind: document.kind, title: document.title, sourcePDF: nil,
                                          pages: [], createdAt: now, updatedAt: now)
         self.fingerDrawing = UserDefaults.standard.bool(forKey: Self.drawWithFingerKey)
+        let defaults = UserDefaults.standard
+        self.panelCollapsed = defaults.bool(forKey: Self.panelCollapsedKey)
+        self.panelPosition = PanelPosition(rawValue: defaults.string(forKey: Self.panelPositionKey) ?? "") ?? .top
+        let top = defaults.double(forKey: Self.panelTopFractionKey)
+        self.panelTopFraction = top > 0 ? min(0.6, max(0.12, top)) : 0.3
+        let side = defaults.double(forKey: Self.panelSideFractionKey)
+        self.panelSideFraction = side > 0 ? min(0.6, max(0.2, side)) : 0.34
         canvasController.drawWithFinger = fingerDrawing
         canvasController.delegate = self
     }
@@ -89,7 +127,10 @@ final class EditorModel {
             phase = .failed("Couldn't open \(document.title): \(error.localizedDescription)")
             return
         }
-        if manifest.pages.isEmpty {
+        if isExampleSheet {
+            await loadQuestions(store: store)
+            prepareSheetRuns()
+        } else if manifest.pages.isEmpty {
             manifest.insertTemplatePage(at: 0)
             manifestDirty = true
         }
@@ -98,10 +139,10 @@ final class EditorModel {
         self.sources = sources
         await sources.load(paths: pdfPaths())
 
-        // Ink: one file per page; only read the ones that exist.
+        // Ink: one file per page; only read the ones that exist. (A sheet has two runs of pages: read both.)
         let existing = Set(((try? await store.listDirectory(document.pagesURL)) ?? []).map(\.lastPathComponent))
         var drawings: [UUID: PKDrawing] = [:]
-        for page in manifest.pages {
+        for page in allPages {
             let name = LibraryLayout.pageInkFileName(pageID: page.id)
             guard existing.contains(name) else { continue }
             do {
@@ -113,16 +154,25 @@ final class EditorModel {
         }
         savedDrawings = drawings
 
-        if isExampleSheet { await loadQuestions(store: store) }
-
         let startPage = manifest.lastPosition.flatMap { pos in manifest.pages.firstIndex { $0.id == pos.pageID } } ?? 0
         let zoom = manifest.lastPosition.map { CGFloat($0.zoom) } ?? 1
         currentPageIndex = startPage
-        reloadCanvas(drawings: drawings, scrollTo: startPage, relativeZoom: zoom)
-        if isExampleSheet, questionsPDF != nil { showReference = true }
+        reloadCanvas(drawings: shownDrawings(), scrollTo: startPage, relativeZoom: zoom)
         phase = .ready
         library.noteOpened(document, pageIndex: startPage)
         if manifestDirty { await saveManifest() }
+    }
+
+    /// Every page of the document, whichever run it belongs to.
+    private var allPages: [Page] {
+        isExampleSheet ? runs.printPages + runs.questionPages : manifest.pages
+    }
+
+    /// The saved ink of the pages on the canvas.
+    private func shownDrawings() -> [UUID: PKDrawing] {
+        var result: [UUID: PKDrawing] = [:]
+        for page in manifest.pages { if let d = savedDrawings[page.id] { result[page.id] = d } }
+        return result
     }
 
     private func pdfPaths() -> Set<String> {
@@ -136,6 +186,10 @@ final class EditorModel {
         guard let sources else { return }
         let pageSources = manifest.pages.map { sources.source(for: $0) }
         let dark = !pageSources.isEmpty && pageSources.allSatisfy(\.isDarkPaper)
+        // Print-format sheets: a wide gap and safe-margin guides, so the edge of the paper is unmistakable.
+        let printing = isExampleSheet && sheetFormat == .print
+        canvasController.configure(pageGap: printing ? PrintGuides.pageGap : PageStackLayout.gap,
+                                   printGuides: printing ? .standard : nil)
         canvasController.load(pageIDs: manifest.pages.map(\.id), sources: pageSources, drawings: drawings,
                               darkPaper: dark, scrollToPage: page, relativeZoom: relativeZoom)
         refreshUndoState()
@@ -199,11 +253,21 @@ final class EditorModel {
     private func saveManifest() async {
         manifestDirty = false
         do {
-            try await library.saveManifest(manifest, for: document)
+            try await library.saveManifest(manifestForDisk(), for: document)
         } catch {
             manifestDirty = true
             AppLog.shared.error("Saving \(document.title) failed: \(error.localizedDescription)")
         }
+    }
+
+    /// What goes into `document.json`. For an example sheet `manifest.pages` is only the run on the canvas, so the
+    /// pages of both runs come from `runs` (the per-question pages as `pages`, the print run in `sheet.printPages`).
+    private func manifestForDisk() -> DocumentManifest {
+        guard isExampleSheet else { return manifest }
+        commitShownRun()
+        var disk = manifest
+        runs.write(into: &disk)
+        return disk
     }
 
     // MARK: Undo
@@ -245,32 +309,33 @@ final class EditorModel {
         }
     }
 
-    // MARK: Growing notebooks
+    // MARK: Growing notebooks and answer pages
 
     /// Waits for a pause in the writing (so nothing happens between two strokes), then looks at
-    /// the last page. Only notebooks grow: lecture notes follow their PDF, and example sheets
-    /// add answer pages per question.
+    /// the last page. Notebooks and example-sheet answer pages grow; lecture notes follow their PDF.
     private func scheduleAutoAppend() {
-        guard document.kind == .notebook, phase == .ready else { return }
+        guard AutoPagePolicy.grows(document.kind), phase == .ready, !needsFormatChoice else { return }
         autoAppendTask?.cancel()
         autoAppendTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled else { return }
             self?.appendPageIfNeeded()
+            self?.markAttemptedIfWriting()
         }
     }
 
     /// Appends one blank page after the last when there is real writing on the last page
     /// (`AutoPagePolicy`). The decision depends only on what is on the canvas now, so undo,
     /// erasing and a quick burst of strokes can't add more than one page per page written on.
+    /// In the per-question format the canvas holds one question's pages, so the page is that question's.
     func appendPageIfNeeded() {
-        guard phase == .ready, !manifest.pages.isEmpty else { return }
+        guard phase == .ready, !manifest.pages.isEmpty, !needsFormatChoice else { return }
         let last = manifest.pages.count - 1
         let ink = canvasController.inkSummary(ofPage: last)
         guard AutoPagePolicy.shouldAppendPage(kind: manifest.kind, pageCount: manifest.pages.count,
                                               lastPageIsTemplate: manifest.lastPageIsTemplate, lastPageInk: ink) else { return }
         var updated = manifest
-        let page = updated.appendBlankPage()
+        let page = updated.appendBlankPage(question: shownQuestion)
         guard let source = sources?.source(for: page) else { return }
         if canvasController.appendPages(ids: [page.id], sources: [source]) {
             manifest = updated
@@ -281,9 +346,19 @@ final class EditorModel {
         }
     }
 
+    /// Writing on a question's page marks it Attempted (unless the owner already set a status).
+    private func markAttemptedIfWriting() {
+        guard sheetFormat == .perQuestion, let q = shownQuestion, status(of: q) == .notStarted,
+              !canvasController.pagesWithInk().isEmpty else { return }
+        setStatus(.attempted, for: q)
+    }
+
+    /// The question whose pages are on the canvas (per-question format only).
+    private var shownQuestion: Int? { sheetFormat == .perQuestion ? viewedQuestion : nil }
+
     func insertPage(at index: Int, template: PageTemplate? = nil) {
         editPages(scrollTo: { _ in index }) { m, _ in
-            let question = m.kind == .exampleSheet ? m.effectiveQuestion(ofPageAt: max(0, index - 1)) : nil
+            let question = shownQuestion
             m.insertTemplatePage(at: index, template: template, question: question)
         }
     }
@@ -291,8 +366,9 @@ final class EditorModel {
     /// Adds `count` blank pages after the last one in one go (the "Add pages" menu).
     func addPagesAtEnd(count: Int) {
         guard count > 0 else { return }
+        let question = shownQuestion
         editPages { m, _ in
-            for _ in 0..<min(count, max(0, AutoPagePolicy.maximumPages - m.pages.count)) { m.appendBlankPage() }
+            for _ in 0..<min(count, max(0, AutoPagePolicy.maximumPages - m.pages.count)) { m.appendBlankPage(question: question) }
         }
     }
 
@@ -321,13 +397,6 @@ final class EditorModel {
         }
     }
 
-    func setQuestion(_ question: Int?, forPageAt index: Int) {
-        guard manifest.pages.indices.contains(index) else { return }
-        manifest.pages[index].question = question
-        manifestDirty = true
-        Task { await flush() }
-    }
-
     /// The template of the current page, if it's a template page (for menus).
     var currentTemplate: PageTemplate? {
         guard manifest.pages.indices.contains(currentPageIndex),
@@ -346,13 +415,20 @@ final class EditorModel {
         canvasController.scrollTo(pageIndex: index, animated: true)
     }
 
-    /// Ink per page as it is now (for export, thumbnails).
+    /// Ink per page as it is now (for export, thumbnails): the pages on the canvas as drawn, the rest of an
+    /// example sheet's pages as last saved.
     func currentDrawings() -> [UUID: PKDrawing] {
-        canvasController.splitDrawing()
+        var all = isExampleSheet ? savedDrawings : [:]
+        for (id, drawing) in canvasController.splitDrawing() { all[id] = drawing }
+        return all
     }
 
     // MARK: Example sheets (design plan §3.7)
 
+    var needsFormatChoice: Bool { isExampleSheet && sheetFormat == nil && phase == .ready }
+
+    /// Opens the question PDF and, the first time (sheets saved before detection existed, or a PDF whose text
+    /// couldn't be read at import), works out where the questions are.
     private func loadQuestions(store: FileStore) async {
         do {
             let data = try await store.readData(at: document.fileURL)
@@ -360,24 +436,79 @@ final class EditorModel {
             questionsPDF = pdf
             referencePDF = pdf
             referenceTitle = "Questions"
-            let texts = (0..<pdf.pageCount).map { pdf.page(at: $0)?.string ?? "" }
-            questionStarts = QuestionDetector.detect(pageTexts: texts)
-            var sheet = manifest.sheet ?? ExampleSheetInfo()
-            let before = sheet
-            sheet.ensureQuestions(count: max(questionStarts.count, sheet.questions.count == 0 ? 1 : 0))
-            if sheet != before || manifest.sheet == nil {
-                manifest.sheet = sheet
+            if manifest.sheet?.layout == nil {
+                manifest.applyDetectedLayout(SheetQuestionDetector.detect(pages: SheetPDFReader.pageTexts(of: pdf)))
                 manifestDirty = true
             }
+            var sheet = manifest.sheet ?? ExampleSheetInfo()
+            if sheet.questions.isEmpty {
+                sheet.ensureQuestions(count: 1)
+                manifestDirty = true
+            }
+            manifest.sheet = sheet
         } catch {
             AppLog.shared.error("Couldn't read the questions of \(document.title): \(error.localizedDescription)")
         }
     }
 
-    var questions: [SheetQuestion] { manifest.sheet?.questions ?? [] }
+    /// Splits the stored pages into the two runs and puts the right one on the canvas.
+    private func prepareSheetRuns() {
+        var sheet = manifest.sheet ?? ExampleSheetInfo()
+        if sheet.questions.isEmpty { sheet.ensureQuestions(count: 1) }
+        manifest.sheet = sheet
+        runs = SheetRuns(manifest: manifest)
+        runs.normalise(order: sheet.questionOrder)
+        sheetFormat = sheet.format
+        let numbers = sheet.questionOrder
+        viewedQuestion = sheet.lastQuestion.flatMap { numbers.contains($0) ? $0 : nil } ?? numbers.first
+        installShownRun()
+    }
 
-    /// The question the page on screen answers.
-    var currentQuestion: Int? { manifest.effectiveQuestion(ofPageAt: currentPageIndex) }
+    /// Puts the run for the current format into `manifest.pages` (making a first blank page if it has none).
+    private func installShownRun() {
+        switch sheetFormat {
+        case .print:
+            if runs.printPages.isEmpty {
+                runs.printPages = [Page(background: .template(.default))]
+                manifestDirty = true
+            }
+            manifest.pages = runs.printPages
+        case .perQuestion:
+            let order = manifest.sheet?.questionOrder ?? []
+            if viewedQuestion == nil || !order.contains(viewedQuestion ?? 0) { viewedQuestion = order.first }
+            guard let q = viewedQuestion else { manifest.pages = [Page(background: .template(.default))]; return }
+            var group = runs.pages(forQuestion: q)
+            if group.isEmpty {
+                group = [Page(background: .template(.default), question: q)]
+                runs.setPages(group, forQuestion: q, order: order)
+                manifestDirty = true
+            }
+            manifest.pages = group
+        case nil:
+            // Nothing is written until the owner picks a format; the chooser covers this blank page.
+            manifest.pages = [Page(background: .template(.default))]
+        }
+    }
+
+    /// Copies the pages on the canvas back into the run they came from.
+    func commitShownRun() {
+        guard isExampleSheet, let format = sheetFormat else { return }
+        switch format {
+        case .print:
+            runs.printPages = manifest.pages
+        case .perQuestion:
+            if let q = viewedQuestion { runs.setPages(manifest.pages, forQuestion: q, order: manifest.sheet?.questionOrder ?? [q]) }
+        }
+    }
+
+    /// Both runs of answer pages as of the last `commitShownRun()`.
+    var sheetRuns: SheetRuns { runs }
+
+    var questions: [SheetQuestion] { manifest.sheet?.questions ?? [] }
+    var layout: SheetLayout? { manifest.sheet?.layout }
+
+    /// The question being worked on (the header's question).
+    var currentQuestion: Int? { isExampleSheet ? viewedQuestion : nil }
 
     func status(of question: Int) -> QuestionStatus {
         manifest.sheet?.status(of: question) ?? .notStarted
@@ -391,34 +522,201 @@ final class EditorModel {
         Task { await flush() }
     }
 
-    /// Tapping Q4: the questions scroll to Q4 and the answers to the first page tagged Q4,
-    /// which is created if needed.
+    /// The question as an image cropped from the sheet, or nil if the sheet has no rectangle for it.
+    func questionImage(for number: Int) -> UIImage? {
+        _ = layoutRevision
+        if let cached = questionImages[number] { return cached }
+        guard let questionsPDF, let regions = manifest.sheet?.questions.first(where: { $0.number == number })?.regions,
+              !regions.isEmpty, let image = QuestionImageRenderer.render(regions: regions, from: questionsPDF) else { return nil }
+        questionImages[number] = image
+        return image
+    }
+
+    var viewedQuestionIndex: Int? {
+        guard let q = viewedQuestion else { return nil }
+        return questions.firstIndex { $0.number == q }
+    }
+
+    func nextQuestion() { stepQuestion(by: 1) }
+    func previousQuestion() { stepQuestion(by: -1) }
+
+    private func stepQuestion(by delta: Int) {
+        guard let index = viewedQuestionIndex, questions.indices.contains(index + delta) else { return }
+        goToQuestion(questions[index + delta].number)
+    }
+
+    /// Shows question `number` in the header, and scrolls the reference pane to it. In the per-question format
+    /// the canvas switches to that question's pages (made on first visit); in the Print format the pages stay.
     func goToQuestion(_ number: Int) {
-        if let start = questionStarts.first(where: { $0.number == number }) {
-            referenceTarget = ReferenceTarget(pageIndex: start.page, selectionRange: NSRange(location: start.offset, length: start.length))
-            if referencePDF !== questionsPDF, let questionsPDF {
-                referencePDF = questionsPDF
-                referenceTitle = "Questions"
-            }
+        guard isExampleSheet, questions.contains(where: { $0.number == number }) else { return }
+        viewedQuestion = number
+        if let start = layout?.start(of: number) {
+            referenceTarget = ReferenceTarget(pageIndex: start.page, topY: start.y)
         }
-        if let index = manifest.firstPageIndex(forQuestion: number) {
-            currentPageIndex = index
-            goToPage(index)
-        } else {
-            editPages(scrollTo: { m in m.firstPageIndex(forQuestion: number) }) { m, _ in
-                m.addAnswerPage(forQuestion: number)
-            }
+        switch sheetFormat {
+        case .perQuestion:
+            pendingQuestion = number
+            guard !isSwitching else { return }
+            isSwitching = true
+            Task { await drainQuestionSwitches() }
+        case .print:
+            var sheet = manifest.sheet ?? ExampleSheetInfo()
+            sheet.lastQuestion = number
+            manifest.sheet = sheet
+            manifestDirty = true
+            Task { await flush() }
+        case nil:
+            break
         }
     }
 
-    /// Adds the next question by hand (when detection missed some).
-    func addQuestion() {
+    /// Switches the canvas to the question asked for last (taps made while a switch runs are folded into one).
+    private func drainQuestionSwitches() async {
+        while let number = pendingQuestion {
+            pendingQuestion = nil
+            await saveInk()
+            commitShownRun()
+            viewedQuestion = number
+            installShownRun()
+            currentPageIndex = 0
+            reloadCanvas(drawings: shownDrawings(), scrollTo: 0)
+            var sheet = manifest.sheet ?? ExampleSheetInfo()
+            sheet.lastQuestion = number
+            manifest.sheet = sheet
+            manifestDirty = true
+            await flush()
+        }
+        isSwitching = false
+    }
+
+    /// Chooses (or changes) how this sheet is answered. Each format keeps its own pages, so nothing is lost.
+    func setFormat(_ format: AnswerFormat) {
+        guard isExampleSheet, phase == .ready, format != sheetFormat else { return }
+        Task { await switchFormat(format) }
+    }
+
+    private func switchFormat(_ format: AnswerFormat) async {
+        if sheetFormat != nil {
+            await saveInk()
+            commitShownRun()
+        }
+        sheetFormat = format
         var sheet = manifest.sheet ?? ExampleSheetInfo()
-        let next = (sheet.questions.map(\.number).max() ?? 0) + 1
-        sheet.ensureQuestions(count: next)
+        sheet.format = format
         manifest.sheet = sheet
+        installShownRun()
+        currentPageIndex = 0
+        reloadCanvas(drawings: shownDrawings(), scrollTo: 0)
         manifestDirty = true
-        goToQuestion(next)
+        await flush()
+    }
+
+    /// True when per-question answers exist that the Print run could start from.
+    var canCopyAnswersToPrint: Bool {
+        guard isExampleSheet, sheetFormat != nil else { return false }
+        let drawings = currentDrawings()
+        return allQuestionPages().contains { !(drawings[$0.id]?.strokes.isEmpty ?? true) }
+    }
+
+    private func allQuestionPages() -> [Page] {
+        commitShownRun()
+        return runs.questionPages
+    }
+
+    /// Copies the per-question answers, in question order without their unused trailing pages, into the Print
+    /// run (after anything already written there). The per-question pages are left as they are.
+    func copyAnswersToPrint() {
+        guard isExampleSheet, phase == .ready else { return }
+        Task { await performCopyAnswersToPrint() }
+    }
+
+    private func performCopyAnswersToPrint() async {
+        await saveInk()
+        commitShownRun()
+        let drawings = savedDrawings
+        let order = SheetExportPlanner.order(questions: manifest.sheet?.questionOrder ?? [], pages: runs.questionPages)
+        let result = runs.concatenatedForPrint(order: order) { !(drawings[$0]?.strokes.isEmpty ?? true) }
+        var writes: [(UUID, Data)] = []
+        for page in result.pages {
+            if let source = result.sources[page.id], let drawing = drawings[source] {
+                savedDrawings[page.id] = drawing
+                writes.append((page.id, drawing.dataRepresentation()))
+            }
+        }
+        let printHasInk = runs.printPages.contains { !(drawings[$0.id]?.strokes.isEmpty ?? true) }
+        runs.printPages = printHasInk ? runs.printPages + result.pages : result.pages
+        if let store = library.fileStore {
+            for (id, data) in writes {
+                let url = document.pagesURL.appendingPathComponent(LibraryLayout.pageInkFileName(pageID: id))
+                do { try await store.writeData(data, to: url) } catch {
+                    AppLog.shared.error("Copying answers into the print pages failed: \(error.localizedDescription)")
+                }
+            }
+        }
+        if sheetFormat == .print {
+            installShownRun()
+            reloadCanvas(drawings: shownDrawings(), scrollTo: 0)
+        }
+        manifestDirty = true
+        await flush()
+    }
+
+    // MARK: Correcting the questions by hand
+
+    /// Applies an edit to the sheet's questions (add, move or remove a split, detect again) to the whole document,
+    /// then puts the canvas back as it was. Statuses and written answers follow their questions.
+    private func applySheetEdit(_ edit: (inout DocumentManifest) -> Void) async {
+        guard isExampleSheet, phase == .ready else { return }
+        await saveInk()
+        var disk = manifestForDisk()
+        var info = disk.sheet ?? ExampleSheetInfo()
+        info.lastQuestion = viewedQuestion
+        disk.sheet = info
+        edit(&disk)
+        manifest.sheet = disk.sheet
+        runs = SheetRuns(manifest: disk)
+        runs.normalise(order: disk.sheet?.questionOrder ?? [])
+        viewedQuestion = disk.sheet?.lastQuestion
+        questionImages = [:]
+        layoutRevision += 1
+        if sheetFormat != nil {
+            installShownRun()
+            currentPageIndex = 0
+            reloadCanvas(drawings: shownDrawings(), scrollTo: 0)
+        }
+        manifestDirty = true
+        await flush()
+    }
+
+    func addQuestionStart(page: Int, y: Double) async -> Int? {
+        var added: Int?
+        await applySheetEdit { added = $0.insertQuestionStart(page: page, y: y) }
+        return added
+    }
+
+    func moveQuestionStart(number: Int, toY y: Double) async {
+        await applySheetEdit { _ = $0.moveQuestionStart(number: number, toY: y) }
+    }
+
+    func removeQuestionStart(number: Int) async {
+        await applySheetEdit { _ = $0.removeQuestionStart(number: number) }
+    }
+
+    /// Detects the questions again from the PDF's text. Statuses and answers of questions with the same number stay.
+    func findQuestionsAgain() async {
+        guard let questionsPDF else { return }
+        let layout = SheetQuestionDetector.detect(pages: SheetPDFReader.pageTexts(of: questionsPDF))
+        await applySheetEdit { $0.applyDetectedLayout(layout) }
+    }
+
+    /// For a sheet whose text couldn't be read: adds the next question without a place on the PDF.
+    func addQuestionWithoutRegion() async {
+        await applySheetEdit { m in
+            var sheet = m.sheet ?? ExampleSheetInfo()
+            let next = (sheet.questions.map(\.number).max() ?? 0) + 1
+            sheet.ensureQuestions(count: next)
+            m.sheet = sheet
+        }
     }
 
     // MARK: Reference pane
