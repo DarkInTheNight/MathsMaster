@@ -1,0 +1,274 @@
+import Foundation
+
+/// Where the server is and how to authenticate. The token is never printed (see `description`).
+struct VPSConfiguration: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+    var baseURL: URL
+    var token: String?
+
+    var description: String { "VPSConfiguration(\(baseURL.absoluteString), token: \(token == nil ? "none" : "<redacted>"))" }
+    var debugDescription: String { description }
+
+    /// Parses what the user typed. Adds `https://` when no scheme is given; only http(s) with a host is accepted.
+    static func parseBaseURL(_ text: String) -> URL? {
+        var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if !trimmed.contains("://") { trimmed = "https://" + trimmed }
+        while trimmed.hasSuffix("/") { trimmed.removeLast() }
+        guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http", let host = url.host, !host.isEmpty else { return nil }
+        return url
+    }
+}
+
+/// Typed async client for the VPS API (server/API.md). Value type, `Sendable`, never touches the main actor.
+/// The transport is injected: `URLSessionTransport` in the app, a `URLProtocol` mock in tests.
+struct VPSClient: Sendable {
+    let configuration: VPSConfiguration
+    let transport: VPSTransport
+
+    init(configuration: VPSConfiguration, transport: VPSTransport = URLSessionTransport()) {
+        self.configuration = configuration
+        self.transport = transport
+    }
+
+    // MARK: Meta
+
+    /// `GET /v1/health` (no auth): is anything there?
+    func health() async throws -> VPSHealth {
+        try await json(VPSHealth.self, "GET", "/v1/health", authorised: false)
+    }
+
+    /// `GET /v1/status`: authenticated, so a success also proves the token works.
+    func status() async throws -> VPSStatus {
+        try await json(VPSStatus.self, "GET", "/v1/status")
+    }
+
+    // MARK: Backup mirror
+
+    func manifest() async throws -> MirrorManifest {
+        try await json(MirrorManifest.self, "GET", "/v1/manifest")
+    }
+
+    /// `PUT /v1/files/{path}`: streams the file from disk. `sha256` makes the server verify the upload.
+    @discardableResult
+    func putFile(path: String, from file: URL, sha256: String?, modified: Date?) async throws -> MirrorEntry {
+        try await json(MirrorEntry.self, "PUT", "/v1/files/" + Self.encodedPath(path), body: .file(file),
+                       headers: Self.uploadHeaders(sha256: sha256, modified: modified))
+    }
+
+    @discardableResult
+    func putFile(path: String, data: Data, sha256: String? = nil, modified: Date? = nil) async throws -> MirrorEntry {
+        try await json(MirrorEntry.self, "PUT", "/v1/files/" + Self.encodedPath(path), body: .data(data),
+                       headers: Self.uploadHeaders(sha256: sha256, modified: modified))
+    }
+
+    /// `GET /v1/files/{path}`: raw bytes (restore).
+    func getFile(path: String) async throws -> Data {
+        try await raw("GET", "/v1/files/" + Self.encodedPath(path)).body
+    }
+
+    func deleteFile(path: String) async throws {
+        _ = try await raw("DELETE", "/v1/files/" + Self.encodedPath(path))
+    }
+
+    // MARK: Claude jobs
+
+    func submitJob(_ request: VPSJobRequest) async throws -> VPSJob {
+        try await json(VPSJob.self, "POST", "/v1/jobs", body: .data(try JSONCoding.encode(request, pretty: false)),
+                       headers: ["Content-Type": "application/json"])
+    }
+
+    func job(id: String) async throws -> VPSJob {
+        try await json(VPSJob.self, "GET", "/v1/jobs/" + Self.encodedSegment(id))
+    }
+
+    func jobs(status: VPSJobStatus? = nil, courseId: String? = nil, limit: Int = 50) async throws -> [VPSJob] {
+        var query = ["limit=\(limit)"]
+        if let status { query.append("status=\(status.rawValue)") }
+        if let courseId { query.append("courseId=" + Self.encodedQuery(courseId)) }
+        return try await json([VPSJob].self, "GET", "/v1/jobs?" + query.joined(separator: "&"))
+    }
+
+    func cancelJob(id: String) async throws -> VPSJob {
+        try await json(VPSJob.self, "POST", "/v1/jobs/" + Self.encodedSegment(id) + "/cancel")
+    }
+
+    /// Polls until the job finishes (succeeded, failed or cancelled). Stops with `.cancelled` if the calling task is cancelled.
+    /// Transient failures (offline, timeout) keep polling up to `maxTransientFailures` in a row.
+    func waitForJob(_ job: VPSJob, interval: Duration = .seconds(3), maxTransientFailures: Int = 5,
+                    sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+                    onUpdate: @Sendable (VPSJob) -> Void = { _ in }) async throws -> VPSJob {
+        var current = job
+        var failures = 0
+        while !current.status.isFinished {
+            do { try await sleep(interval) } catch { throw VPSError.cancelled }
+            if Task.isCancelled { throw VPSError.cancelled }
+            do {
+                current = try await self.job(id: current.id)
+                failures = 0
+                onUpdate(current)
+            } catch let error as VPSError where error.isTransient && failures < maxTransientFailures {
+                failures += 1
+            }
+        }
+        return current
+    }
+
+    // MARK: Claude threads
+
+    /// `POST /v1/threads/{id}`: streams the reply. Cancelling the consuming task stops the stream (the server run continues;
+    /// re-attach with `threadEvents` or read `thread(id:)`).
+    func sendThreadMessage(threadId: String, _ message: VPSThreadMessage) -> AsyncThrowingStream<VPSThreadEvent, Error> {
+        do {
+            let body = try JSONCoding.encode(message, pretty: false)
+            return eventStream(try request("POST", "/v1/threads/" + Self.encodedSegment(threadId), body: body,
+                                           headers: ["Content-Type": "application/json", "Accept": "text/event-stream"]))
+        } catch {
+            return AsyncThrowingStream { $0.finish(throwing: VPSError.from(error)) }
+        }
+    }
+
+    /// `GET /v1/threads/{id}/runs/{run}/events?after=`: re-attach after a dropped connection.
+    func threadEvents(threadId: String, runId: String, after: Int = -1) -> AsyncThrowingStream<VPSThreadEvent, Error> {
+        do {
+            let path = "/v1/threads/\(Self.encodedSegment(threadId))/runs/\(Self.encodedSegment(runId))/events?after=\(after)"
+            return eventStream(try request("GET", path, headers: ["Accept": "text/event-stream"]))
+        } catch {
+            return AsyncThrowingStream { $0.finish(throwing: VPSError.from(error)) }
+        }
+    }
+
+    func thread(id: String) async throws -> VPSThread {
+        try await json(VPSThread.self, "GET", "/v1/threads/" + Self.encodedSegment(id))
+    }
+
+    /// Forgets the server-side Claude session of a thread (the app's `threads/*.jsonl` stays).
+    func deleteThread(id: String) async throws {
+        _ = try await raw("DELETE", "/v1/threads/" + Self.encodedSegment(id))
+    }
+
+    // MARK: Anki import
+
+    /// `POST /v1/imports?filename=`: uploads an `.apkg`/`.colpkg` from disk; conversion runs on the server.
+    func startImport(package file: URL, filename: String? = nil) async throws -> VPSImportStatus {
+        try await json(VPSImportStatus.self, "POST", "/v1/imports?filename=" + Self.encodedQuery(filename ?? file.lastPathComponent),
+                       body: .file(file), headers: ["Content-Type": "application/octet-stream"])
+    }
+
+    func importStatus(id: String) async throws -> VPSImportStatus {
+        try await json(VPSImportStatus.self, "GET", "/v1/imports/" + Self.encodedSegment(id))
+    }
+
+    /// The full conversion as raw JSON (can be large; decode it in the import code, not on the main actor).
+    func importResult(id: String) async throws -> Data {
+        try await raw("GET", "/v1/imports/" + Self.encodedSegment(id) + "/result").body
+    }
+
+    func importMedia(id: String, name: String) async throws -> Data {
+        try await raw("GET", "/v1/imports/\(Self.encodedSegment(id))/media/\(Self.encodedSegment(name))").body
+    }
+
+    func deleteImport(id: String) async throws {
+        _ = try await raw("DELETE", "/v1/imports/" + Self.encodedSegment(id))
+    }
+
+    // MARK: Plumbing
+
+    private func request(_ method: String, _ pathAndQuery: String, authorised: Bool = true,
+                         body: Data? = nil, headers: [String: String] = [:]) throws -> URLRequest {
+        var base = configuration.baseURL.absoluteString
+        while base.hasSuffix("/") { base.removeLast() }
+        guard let url = URL(string: base + pathAndQuery) else { throw VPSError.invalidURL(base + pathAndQuery) }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.httpBody = body
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if authorised {
+            guard let token = configuration.token, !token.isEmpty else { throw VPSError.unauthorized("No token set.") }
+            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        }
+        for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
+        return request
+    }
+
+    private func raw(_ method: String, _ pathAndQuery: String, authorised: Bool = true,
+                     body: VPSRequestBody = .none, headers: [String: String] = [:]) async throws -> VPSResponse {
+        let urlRequest = try request(method, pathAndQuery, authorised: authorised, headers: headers)
+        let response: VPSResponse
+        do {
+            response = try await transport.send(urlRequest, body: body)
+        } catch {
+            throw VPSError.from(error)
+        }
+        guard (200..<300).contains(response.status) else { throw VPSError.from(status: response.status, body: response.body) }
+        return response
+    }
+
+    private func json<T: Decodable>(_ type: T.Type, _ method: String, _ pathAndQuery: String, authorised: Bool = true,
+                                    body: VPSRequestBody = .none, headers: [String: String] = [:]) async throws -> T {
+        let response = try await raw(method, pathAndQuery, authorised: authorised, body: body, headers: headers)
+        do {
+            return try JSONCoding.decode(type, from: response.body)
+        } catch {
+            throw VPSError.badResponse("\(T.self)")
+        }
+    }
+
+    /// Wraps `transport.stream` into typed events; HTTP errors are thrown before the first event.
+    private func eventStream(_ urlRequest: URLRequest) -> AsyncThrowingStream<VPSThreadEvent, Error> {
+        let transport = self.transport
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let (status, _, lines) = try await transport.stream(urlRequest)
+                    guard (200..<300).contains(status) else {
+                        var body = ""
+                        for try await line in lines { body += line }
+                        throw VPSError.from(status: status, body: Data(body.utf8))
+                    }
+                    var parser = SSEParser()
+                    for try await line in lines {
+                        if let (name, data) = parser.feed(line), let event = SSEParser.threadEvent(name: name, data: data) {
+                            continuation.yield(event)
+                            if case .done = event { break }
+                            if case .error = event { break }
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: VPSError.from(error))
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    // MARK: Encoding helpers
+
+    private static func uploadHeaders(sha256: String?, modified: Date?) -> [String: String] {
+        var headers = ["Content-Type": "application/octet-stream"]
+        if let sha256 { headers["X-Content-SHA256"] = sha256 }
+        if let modified { headers["X-Modified"] = modified.ISO8601Format() }
+        return headers
+    }
+
+    private static let segmentAllowed: CharacterSet = {
+        var set = CharacterSet.alphanumerics
+        set.insert(charactersIn: "-._~!$'()*,;:@=")   // "+" and "&" are encoded
+        return set
+    }()
+    private static let queryAllowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+
+    static func encodedSegment(_ segment: String) -> String {
+        segment.precomposedStringWithCanonicalMapping.addingPercentEncoding(withAllowedCharacters: segmentAllowed) ?? segment
+    }
+
+    /// A library-relative path ("Courses/Linear Algebra/cards.json") as URL path text; each segment encoded, NFC-normalised.
+    static func encodedPath(_ path: String) -> String {
+        path.split(separator: "/", omittingEmptySubsequences: true).map { encodedSegment(String($0)) }.joined(separator: "/")
+    }
+
+    static func encodedQuery(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: queryAllowed) ?? value
+    }
+}

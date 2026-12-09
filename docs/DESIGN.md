@@ -56,7 +56,7 @@ MathsMaster is a native SwiftUI iPad app: the single place for a Cambridge Part 
 ```
 Library (one folder in iCloud Drive)
 └── Year  (e.g. "Part IB 2026–27"; older years go under Archive)
-    └── Term  (Michaelmas · Lent · Easter)
+    └── Term  (Michaelmas · Lent · Easter; Easter only for parts with Easter lectures, i.e. Part IA)
         └── Course  (name, colour, term, lecturer, exam date)
             ├── Lecture notes   – PDFs, with your ink in a sidecar
             ├── Example sheets  – question PDF + answers notebook + per-question status + supervision date
@@ -225,7 +225,8 @@ Implementation rules: canvases use `drawingPolicy = .default` (the system respec
 ### 3.5 Pages and templates
 
 - **Paper:** A4 portrait by default (UK printing). A4 landscape and *Infinite* (a tall page for brainstorming, which prints split across pages) are also available.
-- **Templates (v1):** Blank · **Dot grid 5 mm (default)** · Squared 5 mm · Narrow ruled 7 mm with margin · **Answer sheet** (header fields *Course / Sheet / Q*, 5 mm squares, and a 30 mm right margin for supervisor comments). Paper colour can be white, cream or **dark**. Dark paper shows light ink on screen and still exports and prints as black on white.
+- **Templates (v1):** **Blank white (default)** · Dot grid 5 mm · Squared 5 mm · Narrow ruled 7 mm with margin · **Answer sheet** (header fields *Course / Sheet / Q*, 5 mm squares, and a 30 mm right margin for supervisor comments). Paper colour can be white, cream or **dark**. Dark paper shows light ink on screen and still exports and prints as black on white.
+- **Ink stays on the page, notebooks grow (v0.2):** the Pencil can only start a stroke on a page (hit test on the canvas); the desk around the pages is painted over the ink; and `splitDrawing()` cuts every stroke at the page edges before it is saved or exported (`PolylineClipper`). Writing on the last page of a *notebook* appends one blank page (`AutoPagePolicy`, decided from the ink on the last page, so undo/erase/tiny marks don't add pages); lecture PDFs and example sheets never grow by themselves. A blank trailing page of a notebook is left out of export and print.
 - **Template lines are drawn by the app, not baked into the page.** That's why *print without lines* is possible (§3.8).
 - **Page operations** (Pages grid or the page's context menu): insert before/after (template or a PDF page) · duplicate · move (drag in the grid) · delete (to Trash) · change template · bookmark · rotate (PDF pages).
 - **Real size:** a 13″ Air in portrait shows A4 at fit-width at about **94 % of real size**; an 11″ shows it at about **76 %** (screen widths of about 197 mm and 158 mm against A4's 210 mm). So the default zoom is *fit width* and you can zoom in to write small. A "margin-to-margin" double-tap zoom is planned for the 11″.
@@ -428,7 +429,7 @@ Swift Charts, on one scrolling page, filterable by course:
 ### 5.4 Your card guidelines in the app
 
 - **Where they live:** `MathsMaster/AI/card-guidelines.md` in your library. You edit them in *Settings → AI → Card guidelines*, and they're synced and backed up. Each course can add `Courses/<course>/ai-instructions.md`, e.g. notes on handwritten material (guidelines §7.2). **They stay out of the public repo.**
-- **Kept verbatim.** The app layers a short **app adapter** on top (in the repo, `Resources/Prompts/app-adapter.md`). It only overrides the delivery details, so you keep editing a single document you already know.
+- **Kept verbatim.** The VPS layers a short **app adapter** on top (in the repo, `server/mathsmaster_server/claude/prompts/app-adapter.md`; the VPS builds every prompt, so the adapter lives with it). It only overrides the delivery details, so you keep editing a single document you already know.
 
 | Guidelines section | In the app |
 |---|---|
@@ -613,7 +614,7 @@ MathsMaster/                               ← the folder you pick (iCloud Drive
 ├── Inbox/jobs/<jobID>.json                AI card batches + triage state
 ├── Exports/                               hand-ins and print PDFs
 ├── Logs/<installID>.log                   rolling diagnostics (there's no Xcode console, §8)
-└── .trash/                                deleted items, purged after 30 days
+└── .trash/<id>/                           Recently Deleted: record.json + the moved files; emptied only by you (Settings › Recently Deleted)
 ```
 
 - **IDs, not paths, are identity.** Every course, document, page and card has a UUID. Folder and file names are just for humans, so renaming in the app (or in Files) never breaks a link. On launch the app rebuilds an `ID → path` index by scanning.
@@ -659,14 +660,14 @@ MathsMaster/                               ← the folder you pick (iCloud Drive
 
 ### 7.7 The VPS: backup, Anki import and Claude (Phases 2–3)
 
-A small HTTPS service (behind Caddy) with a per-device bearer token:
+A small HTTPS service (behind Caddy or Tailscale) with a per-device bearer token. It lives in `server/`; the full contract the app codes against is [`server/API.md`](../server/API.md), and the deploy guide is [`server/README.md`](../server/README.md).
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /v1/manifest` · `PUT/GET /v1/files/{path}` | **Backup mirror**: the app uploads changed files (content hash; debounced; optionally Wi-Fi only). The server takes nightly snapshots (e.g. restic, 90 days). *Settings → Backups → Restore* always restores into a **new** folder, never over your library. |
-| `POST /v1/imports` · `GET /v1/imports/{id}` | **Anki import** (§4.8): upload an `.apkg`, get back cards + review history for the Inbox. |
-| `POST /v1/jobs` · `GET /v1/jobs/{id}` | **Claude batch jobs** (§5.5): card generation and deck enhancement over the mirrored course files. The result (cards JSON + report) goes into `Inbox/jobs/`. |
-| `POST /v1/threads/{id}` (SSE stream) | **Card and course threads** (§5.3): one resumable Claude Code session per thread, with the reply streamed. |
+| `GET /v1/manifest` · `PUT/GET/DELETE /v1/files/{path}` | **Backup mirror**: the app uploads changed files (content hash; debounced; optionally Wi-Fi only). The server takes nightly snapshots (e.g. restic, 90 days). *Settings → Backups → Restore* always restores into a **new** folder, never over your library. |
+| `POST /v1/imports` · `GET /v1/imports/{id}` (+ `/result`, `/media/{name}`) | **Anki import** (§4.8): upload an `.apkg`, get back cards + review history for the Inbox. |
+| `POST /v1/jobs` · `GET /v1/jobs/{id}` · `POST /v1/jobs/{id}/cancel` | **Claude batch jobs** (§5.5): card generation, deck enhancement, and one-shot explain / check my attempt / transcribe over the mirrored course files. The result (cards JSON + report) goes into `Inbox/jobs/`. |
+| `POST /v1/threads/{id}` (SSE stream) · `GET /v1/threads/{id}` | **Card and course threads** (§5.3): one resumable Claude Code session per thread, with the reply streamed. A dropped connection doesn't lose the reply. |
 | `POST /v1/fsrs/optimize` | (Phase 5) runs the FSRS optimiser on uploaded review logs. |
 
 The VPS is deliberately **not** the live sync: iCloud Drive already syncs files between the two app copies and the PC, and works offline. Because the mirror stays current, it's also what Claude reads when it needs your notes (§5.5).

@@ -1,0 +1,33 @@
+{
+  "counter": 4,
+  "releases": [
+    {
+      "version": "0.1",
+      "name": "MathsMaster-v0.1",
+      "bundleID": "com.darkinthenight.mathsmaster.v0-1",
+      "ref": "b1e392a8de10967f5413d8e8e9a9710e3023d33b",
+      "date": "2026-12-08T16:22:12Z"
+    },
+    {
+      "version": "0.2",
+      "name": "MathsMaster-v0.2",
+      "bundleID": "com.darkinthenight.mathsmaster.v0-2",
+      "ref": "6155873b31d0c8a2a3a95ec0a5c48550f9e31d56",
+      "date": "2026-12-08T18:44:43Z"
+    },
+    {
+      "version": "0.3",
+      "name": "MathsMaster-v0.3",
+      "bundleID": "com.darkinthenight.mathsmaster.v0-3",
+      "ref": "33503ed60c3c1828ae6882cc695734cfac550c20",
+      "date": "2026-12-08T21:36:37Z"
+    },
+    {
+      "version": "0.4",
+      "name": "MathsMaster-v0.4",
+      "bundleID": "com.darkinthenight.mathsmaster.v0-4",
+      "ref": "aed7755e6610a288b56de987fd727390ae1c5211",
+      "date": "2026-12-08T23:34:45Z"
+    }
+  ]
+}

@@ -1,0 +1,162 @@
+import SwiftUI
+
+struct SettingsView: View {
+    @Environment(LibraryStore.self) private var library
+    @State private var confirmForget = false
+    @State private var showingDiagnostics = false
+
+    private struct TermYear { var startYear: Int; var title: String; var terms: [Term]; var estimated: Bool }
+
+    /// The library's own years plus any built-in years it doesn't have, oldest first.
+    private var termYears: [TermYear] {
+        var byStart: [Int: TermYear] = [:]
+        for (y, terms) in CambridgeCalendar.knownTerms {
+            byStart[y] = TermYear(startYear: y, title: AcademicYear.label(startYear: y), terms: terms,
+                                  estimated: CambridgeCalendar.estimatedStartYears.contains(y))
+        }
+        for year in library.manifest.years {
+            guard let y = year.startYear else { continue }
+            byStart[y] = TermYear(startYear: y, title: year.name, terms: year.terms,
+                                  estimated: CambridgeCalendar.estimatedStartYears.contains(y))
+        }
+        return byStart.values.sorted { $0.startYear < $1.startYear }
+    }
+
+    var body: some View {
+        Form {
+            Section("Library") {
+                LabeledContent("Folder", value: library.rootURL?.lastPathComponent ?? "—")
+                LabeledContent("Courses", value: "\(library.manifest.courses.filter { !$0.archived }.count)")
+                LabeledContent("Documents", value: "\(library.allDocuments.count)")
+                NavigationLink { RecentlyDeletedView() } label: {
+                    Label("Recently Deleted", systemImage: "trash")
+                }
+                Button("Rescan library") {
+                    Task { await library.rescanAll() }
+                }
+                Button("Use a different folder…", role: .destructive) {
+                    confirmForget = true
+                }
+            }
+
+            Section {
+                ForEach(library.manifest.mappedStartYears, id: \.self) { y in
+                    Picker(AcademicYear.label(startYear: y), selection: Binding(
+                        get: { library.manifest.part(forStartYear: y) ?? .partIB },
+                        set: { p in Task { await library.setPart(p, forStartYear: y) } }
+                    )) {
+                        ForEach(TriposPart.allCases, id: \.self) { Text($0.displayName).tag($0) }
+                    }
+                }
+            } header: {
+                Text("Which part are you doing in each year?")
+            } footer: {
+                Text("Each year is one part and each part is taken once: choosing a part for one year swaps it with the year that had it. The sidebar shows the selected year's part. Courses you've already added stay in their year.")
+            }
+
+            ForEach(termYears, id: \.startYear) { entry in
+                Section {
+                    ForEach(entry.terms, id: \.name) { term in
+                        LabeledContent(term.name.displayName, value: "\(format(term.start)) – \(format(term.end))")
+                    }
+                } header: {
+                    Text(entry.title)
+                } footer: {
+                    Text(entry.estimated
+                        ? "Estimated Full Term dates (not yet confirmed). Week numbers count from the first Thursday of Full Term."
+                        : "Full Term dates. Week numbers on Today count from the first Thursday of Full Term.")
+                }
+            }
+
+            TypingSettingsSection()
+
+            ServerSettingsSection()
+
+            Section("This copy of the app") {
+                LabeledContent("Install ID", value: String(InstallIdentity.id.prefix(8)))
+                LabeledContent("Bundle", value: Bundle.main.bundleIdentifier ?? "—")
+                LabeledContent("Version", value: appVersion)
+                Button("Diagnostics") { showingDiagnostics = true }
+                NavigationLink("Keyboard test") { KeyboardTestView() }
+            }
+        }
+        .navigationTitle("Settings")
+        .confirmationDialog("Use a different library folder?", isPresented: $confirmForget, titleVisibility: .visible) {
+            Button("Choose another folder", role: .destructive) { library.forgetFolder() }
+        } message: {
+            Text("Nothing is deleted. The app just forgets this folder until you pick one again.")
+        }
+        .sheet(isPresented: $showingDiagnostics) {
+            NavigationStack { DiagnosticsView() }
+        }
+    }
+
+    private var appVersion: String {
+        let info = Bundle.main.infoDictionary
+        let short = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        return "\(short) (\(build))"
+    }
+
+    private func format(_ date: CalendarDate) -> String {
+        date.date().formatted(.dateTime.day().month(.abbreviated).year())
+    }
+}
+
+/// Settings › Typing: system keyboard vs the in-app keyboard (UI/Components/TextEntryField.swift).
+struct TypingSettingsSection: View {
+    var body: some View {
+        @Bindable var entry = TextEntryController.shared
+        Section {
+            Picker("Keyboard", selection: $entry.mode) {
+                ForEach(TextEntryMode.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            if entry.mode == .automatic && entry.inAppPreferred {
+                Button("Try the system keyboard again") {
+                    entry.inAppPreferred = false
+                    entry.userChoseSystem = false
+                }
+            }
+        } header: {
+            Text("Typing")
+        } footer: {
+            Text("When the app runs inside Swift Playgrounds, iPadOS may not show its keyboard (a known Playgrounds bug). Automatic then switches to the app's own keyboard and remembers it. Every text field also has a keyboard button to switch by hand.")
+        }
+    }
+}
+
+/// The in-app log (there's no Xcode console on the iPad). Also written to Logs/ in the library.
+struct DiagnosticsView: View {
+    @Environment(\.dismiss) private var dismiss
+    private let log = AppLog.shared
+
+    var body: some View {
+        List(log.lines.reversed()) { line in
+            VStack(alignment: .leading, spacing: 2) {
+                Text(line.message)
+                    .font(.system(.footnote, design: .monospaced))
+                    .foregroundStyle(line.level == .error ? Theme.again : Theme.ink)
+                Text(line.date.formatted(date: .omitted, time: .standard))
+                    .font(.caption2)
+                    .foregroundStyle(Theme.ink2)
+            }
+        }
+        .overlay {
+            if log.lines.isEmpty {
+                ContentUnavailableView("No log lines yet", systemImage: "text.alignleft")
+            }
+        }
+        .navigationTitle("Diagnostics")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Done") { dismiss() }
+            }
+            ToolbarItem(placement: .primaryAction) {
+                ShareLink(item: log.text) {
+                    Label("Share log", systemImage: "square.and.arrow.up")
+                }
+            }
+        }
+    }
+}
