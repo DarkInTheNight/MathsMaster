@@ -332,7 +332,8 @@ import Testing
     @Test func fourCoursesAddedToPartIALent2026AllAppear() {
         var m = LibraryManifest.makeNew()
         let lent = CourseTemplate.partIA.filter { $0.term == .lent }
-        #expect(m.addCourses(from: lent, startYear: 2025).count == 4)
+        let added = m.addCourses(from: lent, startYear: 2025)
+        #expect(added.count == 4)
         #expect(Set(listed(m, 2025, .lent)) == Set(lent.map(\.name)))
         #expect(SidebarLayout.year(in: m, startYear: 2025).otherCourses.isEmpty)
     }
@@ -381,10 +382,12 @@ import Testing
         m.courses[1].yearID = UUID()   // points at no academic year: in no sidebar section
         #expect(listed(m, 2026, .lent).count == 7)
         m.catalogueVersion = 3
-        #expect(m.migrateCatalogue())
+        let changed = m.migrateCatalogue()
+        #expect(changed)
         #expect(listed(m, 2026, .lent).count == 8)
         let fixed = m.courses.first { $0.id == lost.id }!
         #expect(fixed.folder == lost.folder && fixed.name == lost.name)
-        #expect(!m.migrateCatalogue())
+        let again = m.migrateCatalogue()
+        #expect(!again)
     }
 }
