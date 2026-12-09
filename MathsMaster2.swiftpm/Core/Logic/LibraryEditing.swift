@@ -30,6 +30,24 @@ extension LibraryManifest {
         return course
     }
 
+    /// True if the academic year starting in `startYear` already holds a (not archived) course for `template`.
+    /// A course of the same name in another year doesn't count: each year has its own copy.
+    func hasCourse(matching template: CourseTemplate, startYear: Int) -> Bool {
+        courses.contains { c in
+            !c.archived && template.matches(courseName: c.name) && year(id: c.yearID)?.startYear == startYear
+        }
+    }
+
+    /// Adds each template that `startYear` doesn't hold yet. Returns the courses added, in order.
+    @discardableResult
+    mutating func addCourses(from templates: [CourseTemplate], startYear: Int) -> [Course] {
+        var added: [Course] = []
+        for t in templates where !hasCourse(matching: t, startYear: startYear) {
+            added.append(addCourse(name: t.name, term: t.term, lectures: t.lectures, startYear: startYear, part: t.part))
+        }
+        return added
+    }
+
     mutating func updateCourse(_ course: Course) {
         guard let i = courses.firstIndex(where: { $0.id == course.id }) else { return }
         courses[i] = course

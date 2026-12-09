@@ -157,14 +157,13 @@ final class LibraryStore {
     }
 
     /// `startYear`: the academic year (Michaelmas start) to add into; nil = the current year.
+    /// A course already in that year is skipped; the same course in another year doesn't count.
     func addCourses(from templates: [CourseTemplate], startYear: Int? = nil) async {
-        var added: [Course] = []
-        for t in templates where !manifest.courses.contains(where: { t.matches(courseName: $0.name) && !$0.archived }) {
-            added.append(manifest.addCourse(name: t.name, term: t.term, lectures: t.lectures, startYear: startYear, part: t.part))
-        }
+        let year = startYear ?? manifest.currentYear?.startYear ?? CambridgeCalendar.knownTerms.keys.min() ?? 2025
+        let added = manifest.addCourses(from: templates, startYear: year)
         await saveManifest()
         for course in added { await createCourseFolder(course) }
-        AppLog.shared.info("Added \(added.count) course(s)")
+        AppLog.shared.info("Added \(added.count) of \(templates.count) course(s)")
     }
 
     @discardableResult

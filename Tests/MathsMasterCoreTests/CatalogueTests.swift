@@ -307,4 +307,84 @@ import Testing
         let again = try JSONCoding.decode(LibraryManifest.self, from: try JSONCoding.encode(m))
         #expect(again.courses.first?.part == .partIA)
     }
+
+    // MARK: Adding a batch of courses to a term (v0.5 bug: only some of them appeared)
+
+    private func listed(_ m: LibraryManifest, _ startYear: Int, _ term: TermName) -> [String] {
+        SidebarLayout.year(in: m, startYear: startYear).sections.first { $0.term == term }!.courses.map(\.name)
+    }
+
+    @Test func sixCoursesAddedToLent2027AllAppearInThatTerm() {
+        var m = LibraryManifest.makeNew()
+        let lent = CourseTemplate.partIB.filter { $0.term == .lent }
+        let six = Array(lent.prefix(6))
+        let added = m.addCourses(from: six, startYear: 2026)
+        #expect(added.count == 6)
+        #expect(Set(listed(m, 2026, .lent)) == Set(six.map(\.name)))
+        #expect(SidebarLayout.year(in: m, startYear: 2026).sections.first { $0.term == .lent }!.header == "Part IB · Lent 2027")
+        #expect(SidebarLayout.year(in: m, startYear: 2026).otherCourses.isEmpty)
+        // all eight, and again: nothing is added twice
+        m.addCourses(from: lent, startYear: 2026)
+        m.addCourses(from: lent, startYear: 2026)
+        #expect(listed(m, 2026, .lent).count == 8)
+    }
+
+    @Test func fourCoursesAddedToPartIALent2026AllAppear() {
+        var m = LibraryManifest.makeNew()
+        let lent = CourseTemplate.partIA.filter { $0.term == .lent }
+        #expect(m.addCourses(from: lent, startYear: 2025).count == 4)
+        #expect(Set(listed(m, 2025, .lent)) == Set(lent.map(\.name)))
+        #expect(SidebarLayout.year(in: m, startYear: 2025).otherCourses.isEmpty)
+    }
+
+    @Test func aCourseAlreadyInAnotherYearDoesNotBlockAddingItToThisOne() {
+        // the same title in a different year used to make "Add courses" skip it silently
+        var m = LibraryManifest.makeNew()
+        m.addCourse(name: "Probability", term: .lent, startYear: 2026, part: .partIA)   // stray, in the Part IB year
+        m.addCourse(name: "Statistics", term: .lent, startYear: 2025, part: .partIB)    // stray, in the Part IA year
+        let ia = m.addCourses(from: CourseTemplate.partIA.filter { $0.term == .lent }, startYear: 2025)
+        let ib = m.addCourses(from: CourseTemplate.partIB.filter { $0.term == .lent }, startYear: 2026)
+        #expect(ia.count == 4)
+        #expect(ib.count == 8)
+        #expect(listed(m, 2025, .lent).count == 4)
+        #expect(listed(m, 2026, .lent).count == 8)
+        #expect(m.hasCourse(matching: CourseTemplate.template(named: "Probability")!, startYear: 2025))
+        #expect(!m.hasCourse(matching: CourseTemplate.template(named: "Analysis I")!, startYear: 2026))
+    }
+
+    @Test func oneAtATimeAndBatchGiveTheSameResult() {
+        var batch = LibraryManifest.makeNew()
+        var single = LibraryManifest.makeNew()
+        let lent = CourseTemplate.partIB.filter { $0.term == .lent }
+        batch.addCourses(from: lent, startYear: 2026)
+        for t in lent { single.addCourses(from: [t], startYear: 2026) }
+        #expect(Set(listed(batch, 2026, .lent)) == Set(listed(single, 2026, .lent)))
+        #expect(Set(batch.courses.map(\.folder)).count == batch.courses.count)
+        #expect(Set(batch.courses.map(\.id)).count == batch.courses.count)
+    }
+
+    @Test func sameTitleInDifferentTermsOrYearsKeepsEveryCourse() {
+        var m = LibraryManifest.makeNew()
+        m.addCourse(name: "Revision", term: .michaelmas, startYear: 2026, part: .partIB)
+        m.addCourse(name: "Revision", term: .lent, startYear: 2026, part: .partIB)
+        m.addCourse(name: "Revision", term: .lent, startYear: 2025, part: .partIA)
+        #expect(listed(m, 2026, .michaelmas) == ["Revision"])
+        #expect(listed(m, 2026, .lent) == ["Revision"])
+        #expect(listed(m, 2025, .lent) == ["Revision"])
+        #expect(Set(m.courses.map(\.folder)).count == 3)
+    }
+
+    @Test func aCourseWhoseYearWasLostIsRepairedNotDeleted() {
+        var m = LibraryManifest.makeNew()
+        m.addCourses(from: CourseTemplate.partIB.filter { $0.term == .lent }, startYear: 2026)
+        let lost = m.courses[1]
+        m.courses[1].yearID = UUID()   // points at no academic year: in no sidebar section
+        #expect(listed(m, 2026, .lent).count == 7)
+        m.catalogueVersion = 3
+        #expect(m.migrateCatalogue())
+        #expect(listed(m, 2026, .lent).count == 8)
+        let fixed = m.courses.first { $0.id == lost.id }!
+        #expect(fixed.folder == lost.folder && fixed.name == lost.name)
+        #expect(!m.migrateCatalogue())
+    }
 }
