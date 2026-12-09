@@ -170,14 +170,16 @@ extension Course {
 
 extension LibraryManifest {
     /// Version of the catalogue/year-part layout this code writes (`catalogueVersion`).
-    static let currentCatalogueVersion = 2
+    static let currentCatalogueVersion = 3
 
     /// Brings courses saved by an earlier version up to date. Idempotent; returns true if anything
     /// changed (then save). Ids and folders are never touched.
     ///  * Renamed catalogue courses get their official name ("Algebra and Geometry" → "Groups").
     ///  * A wrongly-termed, untouched course gets the right term.
     ///  * `part` is filled in (catalogue part, else the part of the year the course sits in).
-    ///  * Once (catalogueVersion < 2): a course whose part differs from the part of its academic
+    ///  * Once (catalogueVersion < 3): Variational Principles and Optimisation saved as Part IB
+    ///    (they were listed there before v0.5) become Part IA courses.
+    ///  * Once (catalogueVersion < 3): a course whose part differs from the part of its academic
     ///    year moves to the year that part is mapped to, so it shows under the right year.
     @discardableResult
     mutating func migrateCatalogue() -> Bool {
@@ -203,7 +205,11 @@ extension LibraryManifest {
                 }
             }
         }
-        if (catalogueVersion ?? 1) < 2 {
+        if (catalogueVersion ?? 1) < 3 {
+            for i in courses.indices where courses[i].part == .partIB
+                && ["Variational Principles", "Optimisation"].contains(courses[i].name) {
+                courses[i].part = .partIA
+            }
             for i in courses.indices {
                 guard let p = courses[i].part,
                       let currentStart = year(id: courses[i].yearID)?.startYear,

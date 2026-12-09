@@ -238,6 +238,24 @@ import Testing
         #expect(SidebarLayout.year(in: m, startYear: 2025).otherCourses.isEmpty)
     }
 
+    @Test func savedVPOAndOptimisationInPartIBMoveToPartIA() {
+        var m = LibraryManifest.makeNew()
+        _ = m.addCourse(name: "Variational Principles", term: .easter, startYear: 2026)
+        _ = m.addCourse(name: "Optimisation", term: .easter, startYear: 2026)
+        _ = m.addCourse(name: "Linear Algebra", term: .michaelmas, startYear: 2026)
+        for i in m.courses.indices { m.courses[i].part = .partIB }
+        m.catalogueVersion = 2
+        #expect(m.migrateCatalogue())
+        for c in m.courses where c.name != "Linear Algebra" {
+            #expect(c.part == .partIA)
+            #expect(m.year(id: c.yearID)?.startYear == 2025)
+        }
+        let la = m.courses.first { $0.name == "Linear Algebra" }!
+        #expect(la.part == .partIB)
+        #expect(m.year(id: la.yearID)?.startYear == 2026)
+        #expect(!m.migrateCatalogue())
+    }
+
     @Test func migrationIsIdempotentAndLeavesLaterMappingChangesAlone() {
         var m = legacyLibrary()
         _ = m.migrateCatalogue()
