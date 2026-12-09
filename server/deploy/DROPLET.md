@@ -57,4 +57,4 @@ If Tailscale is a problem (e.g. the tailnet's HTTPS certificates cannot be enabl
 
 ## Pre-existing software on the first droplet
 
-Before the install the droplet ran `predbot.service` (a trading bot in `/opt/predbot`, crash-looping every 30 s since its API moved). The unit was stopped and disabled; **its files, user and `.env` were left untouched** (`systemctl enable --now predbot` brings it back). Delete `/opt/predbot`, `/home/predbot` and `/etc/systemd/system/predbot.service` yourself if it is truly dead.
+It ran `predbot.service`, a dead trading bot crash-looping on a moved API. With the owner's OK it was stopped and removed (`/opt/predbot`, `/home/predbot`, the unit and the `predbot` user).
