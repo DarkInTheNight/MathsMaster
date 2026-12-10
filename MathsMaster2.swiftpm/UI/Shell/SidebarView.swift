@@ -6,9 +6,10 @@ struct SidebarView: View {
     @Environment(DeleteActions.self) private var actions
     @Binding var selection: SidebarItem?
     @Binding var pickedStartYear: Int?
+    var onSelect: () -> Void = {}
     /// What the "Add courses" sheet opens with (nil = closed).
     @State private var addRequest: AddRequest?
-    /// Hoisted out of `ForEach` rows so no `List` cell hosts its own `.alert` modifier.
+    /// Hoisted out of `ForEach` rows so a single `.alert` handles course deletion.
     @State private var pendingDelete: DeleteRequest?
 
     private struct AddRequest: Identifiable {
@@ -24,64 +25,53 @@ struct SidebarView: View {
     var body: some View {
         let year = SidebarLayout.year(in: library.manifest, startYear: startYear)
         ScrollViewReader { proxy in
-            List(selection: $selection) {
-                Section {
-                    Label("Today", systemImage: "sun.max").tag(SidebarItem.today)
-                    Label("Cards", systemImage: "rectangle.on.rectangle.angled").tag(SidebarItem.cards)
-                    Label("Search", systemImage: "magnifyingglass").tag(SidebarItem.search)
-                    Label("Inbox", systemImage: "tray").tag(SidebarItem.inbox)
-                        .badge(inbox.pendingCardCount)
-                }
+            // Plain, non-lazy ScrollView + VStack instead of List(selection:): eliminates UIKit
+            // UICollectionView sidebar cell recycling/realization bugs in Swift Playgrounds 4.7 /
+            // iPadOS 26 that left Lent & Easter course rows blank and unclickable on device.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    navRow("Today", systemImage: "sun.max", item: .today)
+                    navRow("Cards", systemImage: "rectangle.on.rectangle.angled", item: .cards)
+                    navRow("Search", systemImage: "magnifyingglass", item: .search)
+                    navRow("Inbox", systemImage: "tray", item: .inbox, badge: inbox.pendingCardCount)
 
-                Section {
-                    Picker(selection: Binding(get: { startYear }, set: { pickedStartYear = $0 })) {
-                        ForEach(SidebarLayout.startYears(in: library.manifest), id: \.self) { y in
-                            Text(SidebarLayout.yearLabel(startYear: y, in: library.manifest)).tag(y)
-                        }
-                    } label: {
-                        Label("Academic year", systemImage: "calendar")
-                    }
-                    .pickerStyle(.menu)
-                }
+                    yearPicker
+                        .padding(.top, 10)
+                        .padding(.bottom, 4)
 
-                // Standard sections (never `Section(isExpanded:)`): every term stays open across
-                // year switches and avoids UIKit sidebar outline-disclosure blank-row glitches.
-                ForEach(year.sections) { section in
-                    Section(section.header) {
+                    ForEach(year.sections) { section in
+                        sectionHeader(section.header)
                         if section.courses.isEmpty {
-                            Button {
-                                addRequest = AddRequest(startYear: section.startYear)
-                            } label: {
-                                Label("Add courses", systemImage: "plus.circle")
-                                    .foregroundStyle(Theme.ink2)
-                            }
+                            addCoursesRow(startYear: section.startYear)
                         } else {
                             ForEach(section.courses) { course in
                                 courseRow(course)
                             }
                         }
                     }
-                }
 
-                if !year.otherCourses.isEmpty {
-                    Section("Other courses in this year") {
+                    if !year.otherCourses.isEmpty {
+                        sectionHeader("Other courses in this year")
                         ForEach(year.otherCourses) { course in
                             courseRow(course)
                         }
                     }
-                }
 
-                Section("Library") {
-                    Label("All documents", systemImage: "doc.on.doc").tag(SidebarItem.allDocuments)
-                    Label("Notebooks", systemImage: "book.closed").tag(SidebarItem.notebooks)
-                    Label("Example sheets", systemImage: "list.number").tag(SidebarItem.exampleSheets)
-                }
+                    sectionHeader("Library")
+                    navRow("All documents", systemImage: "doc.on.doc", item: .allDocuments)
+                    navRow("Notebooks", systemImage: "book.closed", item: .notebooks)
+                    navRow("Example sheets", systemImage: "list.number", item: .exampleSheets)
 
-                Section {
-                    Label("Settings", systemImage: "gearshape").tag(SidebarItem.settings)
+                    Divider()
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+
+                    navRow("Settings", systemImage: "gearshape", item: .settings)
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .listStyle(.sidebar)
             .navigationTitle("MathsMaster")
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
@@ -106,16 +96,159 @@ struct SidebarView: View {
         }
     }
 
-    private func courseRow(_ course: Course) -> some View {
-        CourseRow(course: course)
-            .contextMenu {
-                Button(role: .destructive) {
-                    askDelete(actions.request(for: course))
+    private func select(_ item: SidebarItem) {
+        selection = item
+        onSelect()
+    }
+
+    private var yearPicker: some View {
+        let label = SidebarLayout.yearLabel(startYear: startYear, in: library.manifest)
+        return Menu {
+            ForEach(SidebarLayout.startYears(in: library.manifest), id: \.self) { y in
+                Button {
+                    pickedStartYear = y
                 } label: {
-                    Label("Delete", systemImage: "trash")
+                    if y == startYear {
+                        Label(SidebarLayout.yearLabel(startYear: y, in: library.manifest), systemImage: "checkmark")
+                    } else {
+                        Text(SidebarLayout.yearLabel(startYear: y, in: library.manifest))
+                    }
                 }
             }
-            .tag(SidebarItem.course(course.id))
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "calendar")
+                    .font(.body)
+                    .foregroundStyle(Theme.accent)
+                    .frame(width: 24, alignment: .center)
+                Text(label)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Academic year")
+        .accessibilityValue(label)
+    }
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(Color.secondary)
+            .padding(.horizontal, 10)
+            .padding(.top, 14)
+            .padding(.bottom, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func navRow(_ title: String, systemImage: String, item: SidebarItem, badge: Int = 0) -> some View {
+        let isSelected = selection == item
+        return Button {
+            select(item)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: systemImage)
+                    .font(.body)
+                    .foregroundStyle(Theme.accent)
+                    .frame(width: 24, alignment: .center)
+                Text(title)
+                    .font(.body)
+                    .fontWeight(isSelected ? .semibold : .regular)
+                    .foregroundStyle(isSelected ? Theme.accent : Color.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if badge > 0 {
+                    Text("\(badge)")
+                        .font(.footnote.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.primary.opacity(0.08), in: Capsule())
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+            .background(
+                isSelected ? Theme.accent.opacity(0.16) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func addCoursesRow(startYear: Int) -> some View {
+        Button {
+            addRequest = AddRequest(startYear: startYear)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "plus.circle")
+                    .font(.body)
+                    .foregroundStyle(Theme.ink2)
+                    .frame(width: 24, alignment: .center)
+                Text("Add courses")
+                    .font(.body)
+                    .foregroundStyle(Theme.ink2)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func courseRow(_ course: Course) -> some View {
+        let item = SidebarItem.course(course.id)
+        let isSelected = selection == item
+        return Button {
+            select(item)
+        } label: {
+            HStack(spacing: 10) {
+                Circle()
+                    .fill(course.colour.color)
+                    .frame(width: 11, height: 11)
+                    .frame(width: 24, alignment: .center)
+                Text(course.name)
+                    .font(.body)
+                    .fontWeight(isSelected ? .semibold : .regular)
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+            .background(
+                isSelected ? Theme.accent.opacity(0.16) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .contextMenu {
+            Button(role: .destructive) {
+                askDelete(actions.request(for: course))
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+        }
+        .id(course.id)
     }
 
     /// Waits for the context menu to close first so UIKit doesn't drop the confirmation alert.
@@ -133,6 +266,7 @@ struct CourseRow: View {
     var body: some View {
         Label {
             Text(course.name)
+                .foregroundStyle(Color.primary)
         } icon: {
             Circle()
                 .fill(course.colour.color)
