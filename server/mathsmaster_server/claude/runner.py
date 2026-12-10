@@ -357,6 +357,8 @@ class AgyRunner:
     def available(self) -> bool:
         return self.binary_available() and self.token_present()
 
+    _EFFORT_SUFFIXES = ("-none", "-low", "-medium", "-high", "-xhigh", "-max")
+
     def argv(self, req: RunRequest) -> list[str]:
         args = [
             self.binary,
@@ -366,7 +368,9 @@ class AgyRunner:
             "--disable-slash-commands",
             "--dangerously-skip-permissions",
         ]
-        if req.effort:
+        # `agy` model IDs already encode their reasoning tier (e.g. `gemini-4-neon-medium`),
+        # and `agy` rejects `--effort` when it disagrees with the model suffix.
+        if req.effort and not req.model.lower().endswith(self._EFFORT_SUFFIXES):
             args += ["--effort", req.effort]
         if req.resume and req.session_id:
             args += ["--conversation", req.session_id]

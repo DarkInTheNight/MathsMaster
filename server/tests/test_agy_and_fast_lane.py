@@ -106,6 +106,43 @@ def test_agy_cold_ndjson_and_structured_output(tmp_path, monkeypatch):
     assert "--input-format" in call["argv"] and "--output-format" in call["argv"]
     assert "--json-schema" in call["argv"] and "--disable-slash-commands" in call["argv"]
     assert "--dangerously-skip-permissions" in call["argv"]
+    # Suffixed model IDs (gemini-4-neon-low) omit redundant/conflicting --effort.
+    assert "--effort" not in call["argv"]
+
+
+def test_agy_argv_effort_suffix_handling_and_doctor_live(tmp_path):
+    runner = AgyRunner(str(FAKE_AGY), token_file=tmp_path / "tok")
+    # Model with built-in effort suffix must NOT pass a conflicting --effort flag.
+    argv_suffixed = runner.argv(agy_req(tmp_path, model="gemini-4-neon-medium", effort="low"))
+    assert "--effort" not in argv_suffixed
+    # Unsuffixed model IDs still forward --effort.
+    argv_plain = runner.argv(agy_req(tmp_path, model="gemini-4-neon", effort="medium"))
+    assert argv_plain[argv_plain.index("--effort") + 1] == "medium"
+
+    # `doctor --live` with agy active (jobs=gemini-4-neon-medium) succeeds cleanly.
+    import shutil
+    import subprocess
+    import sys
+
+    tok = tmp_path / "agy-token"
+    tok.write_text("signed-in")
+    env = {
+        "MM_DATA_DIR": str(tmp_path / "data"),
+        "MM_AGY_BIN": str(FAKE_AGY),
+        "MM_AGY_TOKEN_FILE": str(tok),
+        "MM_CLAUDE_BIN": str(FAKE_CLAUDE),
+        "PATH": "/usr/bin:/bin",
+    }
+    run = lambda *a: subprocess.run(
+        [sys.executable, "-m", "mathsmaster_server", *a],
+        capture_output=True, text=True, env=env, cwd=Path(__file__).parent.parent,
+    )
+    assert run("token", "add", "iPad").returncode == 0
+    d = run("doctor", "--live")
+    has_poppler = all(shutil.which(b, path="/usr/bin:/bin") for b in ("pdfinfo", "pdftotext", "pdftoppm"))
+    assert d.returncode == (0 if has_poppler else 1), d.stdout + d.stderr
+    assert "Antigravity CLI answered with gemini-4-neon-medium" in d.stdout
+    assert "Event loop is closed" not in d.stderr
 
 
 @pytest.mark.parametrize("mode,code", [("auth", "claude_auth"), ("limit", "claude_limit"), ("crash", "claude_error")])
