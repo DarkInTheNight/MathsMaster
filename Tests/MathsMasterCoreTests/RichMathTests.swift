@@ -199,5 +199,9 @@ struct RichMathTests {
         let svgPreview = CardText.plainPreview(svgFront)
         #expect(svgPreview.contains("[diagram]"))
         #expect(!svgPreview.contains("\\("))
+
+        // Section chip titles strip LaTeX delimiters cleanly (no raw \(n = 2\) in chips)
+        let sections = CardText.sections(in: #"<b>1. Statement:</b> x <b>2. Venn Diagram (\(n = 2\)):</b> y"#)
+        #expect(sections == ["Statement", "Venn Diagram (n = 2)"])
     }
 }

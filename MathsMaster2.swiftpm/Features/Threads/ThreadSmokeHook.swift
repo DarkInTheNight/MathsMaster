@@ -63,7 +63,13 @@ struct ThreadSmokeHook: ViewModifier {
     private func setUp() async {
         let screen = ProcessInfo.processInfo.environment["MM_SMOKE_SCREEN"]
         guard screen == "thread" || screen == "math-chat" else { return }
-        try? await Task.sleep(for: .milliseconds(800))
+        // Wait for initial CardStore.load(from:) to finish so it never overwrites the seeded smoke card.
+        var waited = 0
+        while !cards.loaded && waited < 50 {
+            try? await Task.sleep(for: .milliseconds(100))
+            waited += 1
+        }
+        try? await Task.sleep(for: .milliseconds(300))
         guard let store = library.fileStore else { return }
 
         let targetCourse: Course?

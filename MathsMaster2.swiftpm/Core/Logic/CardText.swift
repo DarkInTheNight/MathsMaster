@@ -230,7 +230,7 @@ enum CardText {
             if let r = title.range(of: #"^\d+[.)]\s*"#, options: .regularExpression) {
                 title.removeSubrange(r)
             }
-            return title
+            return plainPreview(title, limit: 60)
         }
     }
 

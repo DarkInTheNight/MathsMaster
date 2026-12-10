@@ -1066,33 +1066,49 @@ public enum RichMathHTML {
           }
           th { background: var(--table-head); font-weight: 600; }
 
-          /* Diagrams & media scale cleanly without distorting MathJax equation SVGs */
+          /* Diagrams & media scale cleanly without touching MathJax equation SVGs */
           img { max-width: 100%; height: auto; border-radius: 6px; }
-          svg { max-width: 100%; height: auto; color: var(--ink); }
-          #c > svg, p > svg, div > svg { display: block; margin: 0.55em auto; }
+          #c > svg, p > svg, div > svg, li > svg, td > svg, .ln > svg {
+            max-width: 100%;
+            height: auto;
+            display: block;
+            margin: 0.55em auto;
+            color: var(--ink);
+          }
 
-          /* MathJax 3 SVG containers */
+          /* MathJax 3 SVG containers — preserve exact TeX inline width/height/vertical-align */
           mjx-container {
             color: inherit;
             display: inline-block;
-            vertical-align: baseline;
+            overflow: visible;
           }
           mjx-container svg {
-            max-width: none !important;
-            height: revert !important;
-            display: inline-block !important;
-            margin: 0 !important;
+            max-width: none;
+            overflow: visible;
           }
-          .mm-display, mjx-container[display="true"] {
-            display: block !important;
+          .mm-display {
+            display: block;
             max-width: 100%;
             overflow-x: auto;
             overflow-y: hidden;
             -webkit-overflow-scrolling: touch;
+            margin: 0.65em 0;
+            padding: 2px 0;
           }
-          .mm-display { margin: 0.65em 0; }
-          .mm-display mjx-container[display="true"] { margin: 0 !important; padding: 3px 2px; }
-          mjx-container[display="true"] { margin: 0.65em 0 !important; padding: 3px 2px; text-align: center; }
+          mjx-container[display="true"] {
+            display: flex !important;
+            justify-content: safe center;
+            max-width: 100%;
+            overflow-x: auto;
+            overflow-y: hidden;
+            -webkit-overflow-scrolling: touch;
+            margin: 0.65em 0 !important;
+            padding: 3px 2px;
+          }
+          .mm-display mjx-container[display="true"] {
+            margin: 0 !important;
+            padding: 2px 2px;
+          }
 
           /* Tappable card lines in per-card chat */
           .sel-on .ln {
