@@ -230,23 +230,242 @@ enum CardText {
             if let r = title.range(of: #"^\d+[.)]\s*"#, options: .regularExpression) {
                 title.removeSubrange(r)
             }
-            return title
+            return plainPreview(title, limit: 60)
         }
     }
 
     // MARK: Plain text
 
-    /// A one-line preview for lists: tags dropped, entities and maths delimiters simplified.
+    /// A clean one-line preview for lists: tags dropped, entities decoded, and common LaTeX converted to Unicode
+    /// so card rows never show raw ugly backslashes.
     static func plainPreview(_ html: String, limit: Int = 140) -> String {
         var s = html.replacingOccurrences(of: #"<svg[\s\S]*?</svg>"#, with: " [diagram] ", options: .regularExpression)
         s = s.replacingOccurrences(of: #"<br\s*/?>"#, with: " ", options: .regularExpression)
+        s = s.replacingOccurrences(of: #"</(p|div|li|tr|h[1-6])>"#, with: " ", options: [.regularExpression, .caseInsensitive])
         s = s.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
-        for (entity, char) in [("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&"), ("&nbsp;", " "), ("&quot;", "\"")] {
+        for (entity, char) in [("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&"), ("&nbsp;", " "), ("&quot;", "\""), ("&#39;", "'"), ("&apos;", "'")] {
             s = s.replacingOccurrences(of: entity, with: char)
         }
-        for delimiter in ["\\(", "\\)", "\\[", "\\]"] { s = s.replacingOccurrences(of: delimiter, with: "") }
+        s = latexToUnicode(s)
+        s = s.replacingOccurrences(of: #"\*\*([^\*]+)\*\*"#, with: "$1", options: .regularExpression)
+        s = s.replacingOccurrences(of: #"`([^`]+)`"#, with: "$1", options: .regularExpression)
         s = s.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
         return s.count > limit ? String(s.prefix(limit)) + "…" : s
+    }
+
+    /// Best-effort LaTeX-to-Unicode converter for compact 1-2 line previews (never for full card/chat rendering).
+    static func latexToUnicode(_ text: String) -> String {
+        var s = text
+        // Strip inline math delimiters cleanly (no extra spaces inside parens like (\(n=2\)) -> (n=2))
+        for d in ["\\\\(", "\\\\)", "\\(", "\\)"] {
+            s = s.replacingOccurrences(of: d, with: "")
+        }
+        // Display delimiters get a space so adjacent words never glue together
+        for d in ["\\\\[", "\\\\]", "\\[", "\\]", "$$"] {
+            s = s.replacingOccurrences(of: d, with: " ")
+        }
+        // Strip safe paired single-$ delimiters without touching escaped \$
+        s = replaceRegex(s, pattern: #"(?<!\\)\$([^$\n]+?)(?<!\\)\$"#) { $0[1] }
+
+        // Strip \begin{env} / \end{env}
+        s = s.replacingOccurrences(of: #"\\(begin|end)\{[^}]*\}"#, with: " ", options: .regularExpression)
+        // Row breaks \\ inside environments
+        s = s.replacingOccurrences(of: #"\\\\(\[[^\]]*\])?"#, with: "; ", options: .regularExpression)
+
+        // Blackboard bold \mathbb{X}
+        let bb: [String: String] = [
+            "P": "ℙ", "E": "𝔼", "R": "ℝ", "N": "ℕ", "Z": "ℤ", "Q": "ℚ", "C": "ℂ", "F": "𝔽", "H": "ℍ", "1": "𝟙"
+        ]
+        s = replaceRegex(s, pattern: #"\\mathbb\{([A-Za-z0-9])\}"#) { bb[$0[1]] ?? $0[1] }
+
+        // \frac{a}{b}, \dfrac{a}{b}, \tfrac{a}{b} (two passes handles one level of nesting)
+        for _ in 0..<2 {
+            s = replaceTwoArgCommand(s, names: ["frac", "dfrac", "tfrac"]) { num, den in
+                let n = num.count > 1 && num.contains(where: { $0 == " " || $0 == "+" || $0 == "-" }) ? "(\(num))" : num
+                let d = den.count > 1 && den.contains(where: { $0 == " " || $0 == "+" || $0 == "-" }) ? "(\(den))" : den
+                return "\(n)/\(d)"
+            }
+            s = replaceTwoArgCommand(s, names: ["binom", "dbinom", "tbinom"]) { n, k in "C(\(n), \(k))" }
+            s = replaceOneArgCommand(s, names: ["sqrt"]) { inner in
+                inner.count <= 1 ? "√\(inner)" : "√(\(inner))"
+            }
+            s = replaceOneArgCommand(s, names: [
+                "text", "textrm", "textit", "textbf", "mathrm", "mathbf", "mathit", "mathcal",
+                "mathsf", "mathfrak", "mathscr", "operatorname", "boldsymbol", "bm", "overline",
+                "underline", "widehat", "widetilde", "hat", "bar", "tilde", "vec", "dot", "ddot"
+            ]) { $0 }
+        }
+
+        // Spacing & sizing macros
+        s = s.replacingOccurrences(of: #"\\(left|right|bigl|bigr|Bigl|Bigr|biggl|biggr|Biggl|Biggr|big|Big|bigg|Bigg|displaystyle|textstyle|scriptstyle|limits|nolimits|notag|nonumber)\b"#,
+                                   with: "", options: .regularExpression)
+        for space in ["\\qquad", "\\quad", "\\,", "\\;", "\\:", "\\!", "\\ "] {
+            s = s.replacingOccurrences(of: space, with: " ")
+        }
+
+        // Common LaTeX symbols -> Unicode (word-boundary safe via command scanner)
+        s = replaceLatexCommands(s)
+
+        // Simple superscripts
+        let supers: [(String, String)] = [
+            ("^{-1}", "⁻¹"), ("^2", "²"), ("^3", "³"), ("^n", "ⁿ"), ("^{2}", "²"), ("^{3}", "³"), ("^{n}", "ⁿ"), ("^*", "*")
+        ]
+        for (pat, rep) in supers { s = s.replacingOccurrences(of: pat, with: rep) }
+
+        // Escaped punctuation \{ \} \% \_ \$ \& \#
+        for (esc, ch) in [("\\{", "{"), ("\\}", "}"), ("\\%", "%"), ("\\_", "_"), ("\\$", "$"), ("\\&", "&"), ("\\#", "#")] {
+            s = s.replacingOccurrences(of: esc, with: ch)
+        }
+        // Clean alignment tabs & remaining grouping braces
+        s = s.replacingOccurrences(of: " & ", with: " ")
+        s = s.replacingOccurrences(of: "{", with: "").replacingOccurrences(of: "}", with: "")
+        return s
+    }
+
+    private static let latexSymbols: [String: String] = [
+        // Greek lowercase
+        "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "epsilon": "ε", "varepsilon": "ε",
+        "zeta": "ζ", "eta": "η", "theta": "θ", "vartheta": "θ", "iota": "ι", "kappa": "κ",
+        "lambda": "λ", "mu": "μ", "nu": "ν", "xi": "ξ", "pi": "π", "varpi": "π",
+        "rho": "ρ", "varrho": "ρ", "sigma": "σ", "varsigma": "ς", "tau": "τ", "upsilon": "υ",
+        "phi": "φ", "varphi": "φ", "chi": "χ", "psi": "ψ", "omega": "ω",
+        // Greek uppercase
+        "Gamma": "Γ", "Delta": "Δ", "Theta": "Θ", "Lambda": "Λ", "Xi": "Ξ", "Pi": "Π",
+        "Sigma": "Σ", "Upsilon": "Υ", "Phi": "Φ", "Psi": "Ψ", "Omega": "Ω",
+        // Relations & logic
+        "le": "≤", "leq": "≤", "leqslant": "≤", "ge": "≥", "geq": "≥", "geqslant": "≥",
+        "ne": "≠", "neq": "≠", "approx": "≈", "equiv": "≡", "sim": "∼", "simeq": "≃", "cong": "≅",
+        "propto": "∝", "ll": "≪", "gg": "≫", "lt": "<", "gt": ">", "coloneqq": "≔",
+        "in": "∈", "notin": "∉", "ni": "∋", "subset": "⊂", "subseteq": "⊆", "supset": "⊃", "supseteq": "⊇",
+        "cup": "∪", "cap": "∩", "bigcup": "⋃", "bigcap": "⋂", "bigsqcup": "⨆", "sqcup": "⊔",
+        "setminus": "∖", "emptyset": "∅", "varnothing": "∅",
+        "forall": "∀", "exists": "∃", "nexists": "∄", "neg": "¬", "lnot": "¬", "land": "∧", "wedge": "∧", "lor": "∨", "vee": "∨",
+        // Arrows
+        "to": "→", "rightarrow": "→", "longrightarrow": "→", "leftarrow": "←", "longleftarrow": "←",
+        "leftrightarrow": "↔", "Rightarrow": "⇒", "Longrightarrow": "⇒", "implies": "⇒",
+        "Leftarrow": "⇐", "Longleftarrow": "⇐", "Leftrightarrow": "⇔", "iff": "⇔",
+        "mapsto": "↦", "uparrow": "↑", "downarrow": "↓", "nearrow": "↗", "searrow": "↘",
+        // Operators & calculus
+        "infty": "∞", "sum": "∑", "prod": "∏", "int": "∫", "iint": "∬", "oint": "∮",
+        "partial": "∂", "nabla": "∇", "times": "×", "cdot": "·", "cdots": "⋯", "ldots": "…", "dots": "…", "vdots": "⋮", "ddots": "⋱",
+        "pm": "±", "mp": "∓", "circ": "∘", "oplus": "⊕", "otimes": "⊗", "perp": "⊥", "parallel": "∥",
+        "mid": "|", "Vert": "‖", "vert": "|", "langle": "⟨", "rangle": "⟩", "lfloor": "⌊", "rfloor": "⌋", "lceil": "⌈", "rceil": "⌉",
+        "blacksquare": "∎", "square": "□", "qed": "∎", "ell": "ℓ", "hbar": "ℏ", "Re": "Re", "Im": "Im",
+        // Common function names (drop backslash cleanly)
+        "sin": "sin", "cos": "cos", "tan": "tan", "cot": "cot", "sec": "sec", "csc": "csc",
+        "arcsin": "arcsin", "arccos": "arccos", "arctan": "arctan", "sinh": "sinh", "cosh": "cosh", "tanh": "tanh",
+        "exp": "exp", "log": "log", "ln": "ln", "det": "det", "dim": "dim", "ker": "ker", "deg": "deg",
+        "gcd": "gcd", "min": "min", "max": "max", "sup": "sup", "inf": "inf", "lim": "lim", "limsup": "lim sup", "liminf": "lim inf",
+        "arg": "arg", "Pr": "Pr", "hom": "hom", "mod": "mod", "pmod": "mod", "bmod": "mod"
+    ]
+
+    private static func replaceLatexCommands(_ text: String) -> String {
+        guard text.contains("\\") else { return text }
+        let chars = Array(text)
+        let n = chars.count
+        var out = ""
+        out.reserveCapacity(n)
+        var i = 0
+        while i < n {
+            if chars[i] == "\\" && i + 1 < n && chars[i + 1].isLetter {
+                var j = i + 1
+                while j < n && chars[j].isLetter { j += 1 }
+                let cmd = String(chars[(i + 1)..<j])
+                if let sym = latexSymbols[cmd] {
+                    out += sym
+                    // Add a separating space if followed immediately by a letter/digit and symbol is a word
+                    if j < n && (chars[j].isLetter || chars[j].isNumber) && sym.last?.isLetter == true {
+                        out.append(" ")
+                    }
+                } else {
+                    // Drop the raw backslash for unknown commands so previews stay readable
+                    out += cmd
+                }
+                i = j
+            } else {
+                out.append(chars[i])
+                i += 1
+            }
+        }
+        return out
+    }
+
+    private static func replaceOneArgCommand(_ text: String, names: [String], format: (String) -> String) -> String {
+        var s = text
+        for name in names {
+            let needle = "\\\(name){"
+            while let range = s.range(of: needle) {
+                guard let (arg, endIdx) = readBracedGroup(in: s, openBrace: s.index(before: range.upperBound)) else { break }
+                s.replaceSubrange(range.lowerBound..<endIdx, with: format(arg))
+            }
+        }
+        return s
+    }
+
+    private static func replaceTwoArgCommand(_ text: String, names: [String], format: (String, String) -> String) -> String {
+        var s = text
+        for name in names {
+            let needle = "\\\(name){"
+            while let range = s.range(of: needle) {
+                guard let (first, afterFirst) = readBracedGroup(in: s, openBrace: s.index(before: range.upperBound)) else { break }
+                var nextStart = afterFirst
+                while nextStart < s.endIndex && s[nextStart] == " " { nextStart = s.index(after: nextStart) }
+                guard nextStart < s.endIndex && s[nextStart] == "{",
+                      let (second, afterSecond) = readBracedGroup(in: s, openBrace: nextStart) else { break }
+                s.replaceSubrange(range.lowerBound..<afterSecond, with: format(first, second))
+            }
+        }
+        return s
+    }
+
+    private static func readBracedGroup(in text: String, openBrace: String.Index) -> (String, String.Index)? {
+        guard openBrace < text.endIndex && text[openBrace] == "{" else { return nil }
+        var depth = 0
+        var idx = openBrace
+        var escaped = false
+        while idx < text.endIndex {
+            let ch = text[idx]
+            if escaped {
+                escaped = false
+            } else if ch == "\\" {
+                escaped = true
+            } else if ch == "{" {
+                depth += 1
+            } else if ch == "}" {
+                depth -= 1
+                if depth == 0 {
+                    let contentStart = text.index(after: openBrace)
+                    return (String(text[contentStart..<idx]), text.index(after: idx))
+                }
+            }
+            idx = text.index(after: idx)
+        }
+        return nil
+    }
+
+    private static func replaceRegex(_ text: String, pattern: String, transform: ([String]) -> String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
+        let ns = text as NSString
+        let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return text }
+        var out = ""
+        var cursor = 0
+        for m in matches {
+            let r = m.range
+            if r.location > cursor {
+                out += ns.substring(with: NSRange(location: cursor, length: r.location - cursor))
+            }
+            let groups = (0..<m.numberOfRanges).map { idx -> String in
+                let gr = m.range(at: idx)
+                return gr.location == NSNotFound ? "" : ns.substring(with: gr)
+            }
+            out += transform(groups)
+            cursor = r.location + r.length
+        }
+        if cursor < ns.length {
+            out += ns.substring(from: cursor)
+        }
+        return out
     }
 
     // MARK: Regex helpers

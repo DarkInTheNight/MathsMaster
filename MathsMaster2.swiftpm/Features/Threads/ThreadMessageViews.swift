@@ -22,12 +22,26 @@ struct ThreadBubble: View {
                 ForEach(message.attachments, id: \.self) { name in
                     InkThumbnail(session: session, name: name)
                 }
-                if !message.text.isEmpty { Text(message.text).font(.body).textSelection(.enabled) }
+                if !message.text.isEmpty {
+                    if RichMathHTML.containsRichContent(message.text) {
+                        RichMathView(
+                            content: message.text,
+                            mode: .markdown,
+                            style: .chat,
+                            mediaFolder: mediaFolder,
+                            fontSize: 16,
+                            minHeight: 22
+                        )
+                        .frame(maxWidth: 460)
+                    } else {
+                        Text(message.text).font(.body).textSelection(.enabled)
+                    }
+                }
                 if message.intent == "explain" {
                     Label("Explain", systemImage: "lightbulb").font(.caption).foregroundStyle(Theme.accent)
                 }
             }
-            .padding(12)
+            .padding(.horizontal, 14).padding(.vertical, 10)
             .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
     }
@@ -35,18 +49,26 @@ struct ThreadBubble: View {
     private var assistantBubble: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "sparkles").foregroundStyle(Theme.accent).padding(.top, 4)
-                AutoHeightHTMLView(html: message.text, mediaFolder: mediaFolder)
+                Image(systemName: "sparkles").foregroundStyle(Theme.accent).padding(.top, 3)
+                RichMathView(
+                    content: message.text,
+                    mode: .markdown,
+                    style: .chat,
+                    mediaFolder: mediaFolder,
+                    fontSize: 16,
+                    minHeight: 24
+                )
             }
-            .padding(12)
+            .padding(.horizontal, 14).padding(.vertical, 12)
             .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .padding(.trailing, 40)
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.line.opacity(0.7), lineWidth: 1))
+            .padding(.trailing, 28)
             ForEach(message.lint, id: \.self) { problem in
                 Label("Format: \(problem)", systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(Theme.hard)
             }
             ForEach(message.proposals) { proposal in
                 ProposalView(proposal: proposal, session: session, mediaFolder: mediaFolder, onKeepTalking: onKeepTalking)
-                    .padding(.trailing, 20)
+                    .padding(.trailing, 16)
             }
         }
     }
@@ -59,16 +81,27 @@ struct QuoteChip: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "text.quote").foregroundStyle(Theme.accent)
-            Text(text).font(.footnote).lineLimit(3).foregroundStyle(Theme.ink2)
+            Image(systemName: "text.quote").foregroundStyle(Theme.accent).padding(.top, 2)
+            if RichMathHTML.containsRichContent(text) {
+                RichMathView(
+                    content: text,
+                    mode: .markdown,
+                    style: .compact,
+                    fontSize: 14,
+                    minHeight: 20
+                )
+                .frame(maxWidth: onClear == nil ? 420 : .infinity)
+            } else {
+                Text(text).font(.footnote).lineLimit(3).foregroundStyle(Theme.ink2)
+            }
             if let onClear {
                 Spacer(minLength: 0)
                 Button { onClear() } label: { Image(systemName: "xmark.circle.fill") }
                     .buttonStyle(.borderless).foregroundStyle(Theme.ink2).accessibilityLabel("Remove the quoted line")
             }
         }
-        .padding(8)
-        .background(Theme.surface2.opacity(0.8), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(Theme.surface2.opacity(0.85), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
 
@@ -106,12 +139,21 @@ struct ThreadLiveView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     if !reply.text.isEmpty {
                         HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: "sparkles").foregroundStyle(Theme.accent).padding(.top, 4)
-                            AutoHeightHTMLView(html: reply.text, mediaFolder: mediaFolder)
+                            Image(systemName: "sparkles").foregroundStyle(Theme.accent).padding(.top, 3)
+                            RichMathView(
+                                content: reply.text,
+                                mode: .markdown,
+                                style: .chat,
+                                mediaFolder: mediaFolder,
+                                fontSize: 16,
+                                isStreaming: true,
+                                minHeight: 24
+                            )
                         }
-                        .padding(12)
+                        .padding(.horizontal, 14).padding(.vertical, 12)
                         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .padding(.trailing, 40)
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.line.opacity(0.7), lineWidth: 1))
+                        .padding(.trailing, 28)
                     }
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)

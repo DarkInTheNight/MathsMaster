@@ -22,7 +22,13 @@ struct ProposalView: View {
                 Spacer()
                 badge(assessment)
             }
-            if let summary = proposal.summary, !summary.isEmpty { Text(summary).font(.callout) }
+            if let summary = proposal.summary, !summary.isEmpty {
+                if RichMathHTML.containsRichContent(summary) {
+                    RichMathView(content: summary, mode: .markdown, style: .compact, mediaFolder: mediaFolder, fontSize: 15, minHeight: 20)
+                } else {
+                    Text(summary).font(.callout)
+                }
+            }
             if assessment.cardChangedSinceProposal && decision == nil {
                 note("You edited this card after Claude looked at it, so the diff below is against your current text.", systemImage: "info.circle", colour: Theme.hard)
             }
@@ -77,11 +83,15 @@ struct ProposalView: View {
             Button { showPreview.toggle() } label: { Label(showPreview ? "Hide preview" : "Preview the result", systemImage: "eye") }
                 .font(.footnote).buttonStyle(.borderless)
             if showPreview {
-                VStack(alignment: .leading, spacing: 6) {
-                    if let front = proposal.front, front != session.card?.front { AutoHeightHTMLView(html: front, mediaFolder: mediaFolder, fontSize: 17) }
-                    if let back = proposal.back { AutoHeightHTMLView(html: back, mediaFolder: mediaFolder, fontSize: 17) }
+                VStack(alignment: .leading, spacing: 8) {
+                    if let front = proposal.front, front != session.card?.front {
+                        RichMathView(content: front, mode: .cardHTML, style: .chat, mediaFolder: mediaFolder, fontSize: 16, minHeight: 24)
+                    }
+                    if let back = proposal.back {
+                        RichMathView(content: back, mode: .cardHTML, style: .chat, mediaFolder: mediaFolder, fontSize: 16, minHeight: 24)
+                    }
                 }
-                .padding(10).background(Theme.surface2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .padding(12).background(Theme.surface2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
         }
     }
@@ -106,11 +116,16 @@ struct ProposalView: View {
 
     @ViewBuilder
     private var newCardBody: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let front = proposal.front { AutoHeightHTMLView(html: "<b>" + front + "</b>", mediaFolder: mediaFolder, fontSize: 17) }
-            if let back = proposal.back, !back.isEmpty { Divider(); AutoHeightHTMLView(html: back, mediaFolder: mediaFolder, fontSize: 17) }
+        VStack(alignment: .leading, spacing: 8) {
+            if let front = proposal.front {
+                RichMathView(content: "<b>" + front + "</b>", mode: .cardHTML, style: .chat, mediaFolder: mediaFolder, fontSize: 16, minHeight: 24)
+            }
+            if let back = proposal.back, !back.isEmpty {
+                Divider()
+                RichMathView(content: back, mode: .cardHTML, style: .chat, mediaFolder: mediaFolder, fontSize: 16, minHeight: 24)
+            }
         }
-        .padding(10).background(Theme.surface2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(12).background(Theme.surface2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     @ViewBuilder

@@ -132,13 +132,34 @@ struct CardEditorView: View {
 
     private var preview: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                CardWebView(html: card.front, mediaFolder: store.mediaFolder(for: card.courseID), fontSize: 22)
-                    .frame(height: 140)
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("FRONT").font(.caption2.weight(.bold)).tracking(0.8).foregroundStyle(Theme.ink2)
+                        .padding(.horizontal, 18).padding(.top, 12)
+                    RichMathView(
+                        content: card.front,
+                        mode: .cardHTML,
+                        style: .card,
+                        mediaFolder: store.mediaFolder(for: card.courseID),
+                        fontSize: 21,
+                        minHeight: 44
+                    )
+                }
                 Divider()
-                CardWebView(html: card.back, mediaFolder: store.mediaFolder(for: card.courseID))
-                    .frame(height: 520)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("BACK").font(.caption2.weight(.bold)).tracking(0.8).foregroundStyle(Theme.ink2)
+                        .padding(.horizontal, 18).padding(.top, 4)
+                    RichMathView(
+                        content: card.back,
+                        mode: .cardHTML,
+                        style: .card,
+                        mediaFolder: store.mediaFolder(for: card.courseID),
+                        fontSize: 18,
+                        minHeight: 60
+                    )
+                }
             }
+            .padding(.bottom, 24)
         }
         .background(Theme.background)
     }

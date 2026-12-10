@@ -58,13 +58,20 @@ struct AttemptMarkingPanel: View {
         case .done(let marking):
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    AutoHeightHTMLView(html: marking.displayHTML, mediaFolder: mediaFolder, fontSize: 17)
+                    RichMathView(
+                        content: marking.displayHTML,
+                        mode: .markdown,
+                        style: .chat,
+                        mediaFolder: mediaFolder,
+                        fontSize: 16,
+                        minHeight: 24
+                    )
                     if !marking.issues.isEmpty && (marking.html ?? "").isEmpty == false {
                         ForEach(Array(marking.issues.enumerated()), id: \.offset) { _, issue in
-                            VStack(alignment: .leading, spacing: 2) {
-                                if let q = issue.quote, !q.isEmpty { Text("“\(q)”").font(.footnote.italic()).foregroundStyle(Theme.ink2) }
-                                if let p = issue.problem, !p.isEmpty { Text(p).font(.footnote) }
-                                if let s = issue.suggestion, !s.isEmpty { Text("Fix: \(s)").font(.footnote).foregroundStyle(Theme.good) }
+                            VStack(alignment: .leading, spacing: 3) {
+                                if let q = issue.quote, !q.isEmpty { issueLine("“\(q)”", italic: true, color: Theme.ink2) }
+                                if let p = issue.problem, !p.isEmpty { issueLine(p, italic: false, color: Theme.ink) }
+                                if let s = issue.suggestion, !s.isEmpty { issueLine("**Fix:** \(s)", italic: false, color: Theme.good) }
                             }
                         }
                     }
@@ -75,6 +82,15 @@ struct AttemptMarkingPanel: View {
                 .buttonStyle(.bordered).controlSize(.small)
         case .idle:
             EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private func issueLine(_ text: String, italic: Bool, color: Color) -> some View {
+        if RichMathHTML.containsRichContent(text) {
+            RichMathView(content: text, mode: .markdown, style: .compact, mediaFolder: mediaFolder, fontSize: 14, minHeight: 18)
+        } else {
+            Text(text).font(italic ? .footnote.italic() : .footnote).foregroundStyle(color)
         }
     }
 
