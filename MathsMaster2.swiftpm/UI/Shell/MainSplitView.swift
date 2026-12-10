@@ -16,11 +16,14 @@ struct MainSplitView: View {
     @State private var pickedStartYear: Int?
     @State private var path: [AppRoute] = []
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
+    @State private var preferredCompactColumn: NavigationSplitViewColumn = .detail
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            SidebarView(selection: $selection, pickedStartYear: $pickedStartYear)
-                .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 340)
+        NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $preferredCompactColumn) {
+            SidebarView(selection: $selection, pickedStartYear: $pickedStartYear) {
+                preferredCompactColumn = .detail
+            }
+            .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 340)
         } detail: {
             NavigationStack(path: $path) {
                 detailRoot
