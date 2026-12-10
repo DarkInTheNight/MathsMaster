@@ -1,4 +1,4 @@
-"""Card and course threads (DESIGN.md §5.3): one resumable Claude Code session per thread.
+"""Card and course threads (DESIGN.md §5.3): one resumable session per thread.
 
 POST /v1/threads/{id} starts a *run* and streams its events over SSE. The run
 itself is a background task writing into an in-memory event buffer, so a
@@ -6,9 +6,10 @@ dropped connection (an iPad going to sleep) doesn't kill the reply: the app can
 re-attach with GET /v1/threads/{id}/runs/{runId}/events?after=N, or just read
 the finished message from GET /v1/threads/{id}.
 
-The library's threads/<cardID>.jsonl stays the app's record of the
-conversation; the server keeps its own small state file per thread (session id,
-messages) so it can resume the right Claude Code session.
+Threads use the lean chat prompt (no 15.5 KB card-generation guidelines) and
+parse proposed card edits inline (`<!-- mm:proposals [...] -->`) with fallback
+to `runs/<runId>/out/proposals.json`. When routed to `agy`, threads reuse a
+lazy idle-evicting warm `stream-json` process so follow-up turns skip startup.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from ..config import Settings
 from ..util import atomic_write_json, new_id, now_iso, read_json, valid_id
 from . import prompts
 from .jobs import RunFailed
-from .runner import ClaudeRunner, RunRequest
+from .runner import ClaudeRunner, RunRequest, RunnerRouter
 from .validate import additions_only, lint_html
 from .workspace import ClaudeRequestError, Workspaces, save_attachments
 
@@ -73,10 +74,10 @@ class Run:
 
 
 class ThreadManager:
-    def __init__(self, settings: Settings, workspaces: Workspaces, runner: ClaudeRunner):
+    def __init__(self, settings: Settings, workspaces: Workspaces, runner: ClaudeRunner | RunnerRouter):
         self.settings = settings
         self.workspaces = workspaces
-        self.runner = runner
+        self.router = runner if isinstance(runner, RunnerRouter) else RunnerRouter(settings, override=runner)
         self.dir = settings.data_dir / "threads"
         self.dir.mkdir(parents=True, exist_ok=True)
         self.runs: dict[str, Run] = {}
@@ -161,6 +162,7 @@ class ThreadManager:
                 "cardId": card_id,
                 "sessionId": str(uuid.uuid4()),
                 "sessionStarted": False,
+                "provider": None,
                 "contextHash": None,
                 "createdAt": now_iso(),
                 "updatedAt": now_iso(),
@@ -196,7 +198,15 @@ class ThreadManager:
                     shutil.copy2(staged / name, att_dir / name)
                 cards = ws.cards()
                 current = card or (cards.get(card_id) if card_id else None)
-                ctx_hash = ws.context_hash(prompts.adapter_text())
+                ctx_hash = prompts.chat_context_hash(ws)
+                lane = self.router.resolve("threads")
+
+                # If the thread previously ran on a different provider, start a fresh session with its history.
+                prev_provider = state.get("provider")
+                provider_switched = bool(prev_provider and prev_provider != lane.provider and state["sessionStarted"])
+                if provider_switched:
+                    state["sessionId"] = str(uuid.uuid4())
+                    state["sessionStarted"] = False
 
                 async def attempt(history: list[dict] | None) -> dict:
                     include = not state["sessionStarted"] or state.get("contextHash") != ctx_hash
@@ -205,16 +215,28 @@ class ThreadManager:
                         card=current, card_id=card_id, attachments=names, history=history,
                     )
                     req = RunRequest(
-                        prompt=prompt, cwd=ws.root, session_id=state["sessionId"],
-                        resume=state["sessionStarted"], model=self.settings.claude_model,
-                        tools=self.settings.claude_tools, effort=self.settings.claude_effort_threads,
-                        timeout_s=self.settings.thread_timeout_s, extra_args=self.settings.claude_extra_args,
+                        prompt=prompt,
+                        cwd=ws.root,
+                        session_id=state["sessionId"],
+                        resume=state["sessionStarted"],
+                        model=lane.model,
+                        tools=lane.tools,
+                        effort=lane.effort,
+                        timeout_s=self.settings.thread_timeout_s,
+                        extra_args=lane.extra_args,
+                        disable_auto_memory=True,
+                        warm=lane.warm,
                     )
                     result = None
-                    async for ev in self.runner.run(req):
-                        if ev.type == "session" and not state["sessionStarted"]:
-                            state["sessionStarted"] = True
-                            self._save(state)
+                    async for ev in lane.runner.run(req):
+                        if ev.type == "session":
+                            sid = ev.data.get("sessionId")
+                            if sid:
+                                state["sessionId"] = sid
+                            if not state["sessionStarted"]:
+                                state["sessionStarted"] = True
+                                state["provider"] = lane.provider
+                                self._save(state)
                         elif ev.type == "status":
                             await run.emit("status", ev.data)
                         elif ev.type == "delta":
@@ -222,30 +244,34 @@ class ThreadManager:
                             await run.emit("delta", ev.data)
                         elif ev.type == "result":
                             result = ev.data
+                            if result.get("sessionId"):
+                                state["sessionId"] = result["sessionId"]
                         elif ev.type == "error":
-                            raise RunFailed(ev.data.get("code", "claude_error"), ev.data.get("message", "Claude failed"))
+                            raise RunFailed(ev.data.get("code", "claude_error"), ev.data.get("message", "AI run failed"))
                     if result is None:
-                        raise RunFailed("claude_error", "Claude Code produced no result")
+                        raise RunFailed("claude_error", "AI runner produced no result")
                     if result.get("isError"):
-                        raise RunFailed(result.get("code") or "claude_error", result.get("text") or "Claude reported an error")
+                        raise RunFailed(result.get("code") or "claude_error", result.get("text") or "AI reported an error")
                     state["sessionStarted"] = True
+                    state["provider"] = lane.provider
                     state["contextHash"] = ctx_hash
                     return result
 
                 try:
-                    result = await attempt(None)
+                    result = await attempt(state["messages"][:-1] if provider_switched else None)
                 except RunFailed as exc:
                     if exc.code != "session_not_found":
                         raise
-                    # The Claude Code session is gone (e.g. moved servers): start a new one with the history.
+                    # The session is gone (e.g. moved servers): start a new one with the history.
                     await run.emit("status", {"text": "Starting a fresh session"})
                     state["sessionId"] = str(uuid.uuid4())
                     state["sessionStarted"] = False
                     reply_parts.clear()
                     result = await attempt(state["messages"][:-1])
 
-                text = result.get("text") or "".join(reply_parts)
-                proposals = self._proposals(out_dir, cards, card, card_id)
+                raw_text = result.get("text") or "".join(reply_parts)
+                text, inline_raw = prompts.extract_inline_proposals(raw_text)
+                proposals = self._proposals(out_dir, inline_raw, cards, card, card_id)
                 msg = {
                     "id": run.id + "-a", "role": "assistant", "text": text, "at": now_iso(), "runId": run.id,
                     "proposals": proposals, "lint": lint_html(text),
@@ -279,16 +305,19 @@ class ThreadManager:
         await run.emit("error", {"runId": run.id, "code": code, "message": message})
 
     @staticmethod
-    def _proposals(out_dir, cards: dict, card: dict | None, card_id: str | None) -> list[dict]:
-        path = out_dir / "proposals.json"
-        if not path.is_file():
-            return []
-        try:
-            raw = json.loads(path.read_text("utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            return [{"error": "proposals.json was not valid JSON"}]
-        if isinstance(raw, dict):
-            raw = raw.get("proposals", [raw])
+    def _proposals(out_dir, inline_raw: list[dict] | None, cards: dict, card: dict | None, card_id: str | None) -> list[dict]:
+        raw = inline_raw
+        if raw is None:
+            path = out_dir / "proposals.json"
+            if not path.is_file():
+                return []
+            try:
+                loaded = json.loads(path.read_text("utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                return [{"error": "proposals.json was not valid JSON"}]
+            raw = loaded.get("proposals", [loaded]) if isinstance(loaded, dict) else loaded
+        if isinstance(raw, list) and len(raw) == 1 and isinstance(raw[0], dict) and "error" in raw[0] and "cardId" not in raw[0]:
+            return raw
         out = []
         for i, p in enumerate(raw if isinstance(raw, list) else []):
             if not isinstance(p, dict):

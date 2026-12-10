@@ -13,11 +13,12 @@ This is the contract the iPad and iPhone apps code against. The machine-readable
 2. [Meta](#meta)
 3. [Backup mirror](#backup-mirror)
 4. [Anki import](#anki-import)
-5. [Claude jobs](#claude-jobs)
-6. [Claude threads](#claude-threads)
-7. [Errors](#errors)
-8. [Limits](#limits)
-9. [Not yet](#not-yet)
+5. [Example sheets](#example-sheets)
+6. [Claude jobs](#claude-jobs)
+7. [Claude threads](#claude-threads)
+8. [Errors](#errors)
+9. [Limits](#limits)
+10. [Not yet](#not-yet)
 
 ---
 
@@ -48,13 +49,14 @@ What the Settings → VPS screen shows.
   "mirror": {"files": 1840, "bytes": 612000000, "lastUpload": "2026-11-22T09:14:03.120Z"},
   "library": true,
   "guidelines": true,
-  "claude": {"runner": "cli", "available": true, "model": "claude-opus-5-5"},
+  "claude": {"runner": "agy", "available": true, "model": "gemini-4-neon-medium"},
   "jobs": {"queued": 1, "running": 1},
-  "pdf": {"renderer": true}
+  "pdf": {"renderer": true},
+  "sheets": {"aiDetect": true, "provider": "agy"}
 }
 ```
 
-`library` / `guidelines`: whether `library.json` and `AI/card-guidelines.md` are in the mirror yet. Claude features need both. `pdf.renderer`: poppler-utils is installed, so scanned PDFs can be read (below).
+`library` / `guidelines`: whether `library.json` and `AI/card-guidelines.md` are in the mirror yet. Card generation needs both. `pdf.renderer`: poppler-utils is installed, so scanned PDFs can be read (below). `sheets.aiDetect`: whether fast vision-based example-sheet question detection (`POST /v1/sheets/detect-questions`) is available and which provider serves it (`agy` or `claude`).
 
 ## Backup mirror
 
@@ -208,11 +210,45 @@ Deletes the result and media from the server once the app has stored them. Uncla
 
 The same conversion runs offline: `mathsmaster-server import-apkg deck.apkg -o out.json --media ./media`.
 
+## Example sheets
+
+### `POST /v1/sheets/detect-questions`
+
+Fast vision-based detection of numbered question bounding boxes on rendered example-sheet pages. Stages the page images in a temporary directory, runs the fast AI lane (`agy` `gemini-4-hydrogen-low` with `--json-schema`, or Claude Sonnet `low` fallback), and returns tight PDF-point crop rectangles.
+
+```json
+{
+  "filename": "V+M ES1.pdf",
+  "pages": [
+    {"pageIndex": 0, "widthPt": 595, "heightPt": 842, "mediaType": "image/jpeg", "data": "<base64>"}
+  ]
+}
+```
+
+Limits: at most 12 pages and 15 MB total decoded image bytes (`image/jpeg`, `image/png`, `image/webp`).
+
+Response:
+
+```json
+{
+  "provider": "agy",
+  "model": "gemini-4-hydrogen-low",
+  "durationMs": 1234,
+  "questions": [
+    {
+      "number": 1,
+      "label": "1.",
+      "regions": [{"page": 0, "x": 58.0, "y": 166.7, "width": 484.0, "height": 74.1}]
+    }
+  ]
+}
+```
+
 ## Claude jobs
 
-Batch work that can take minutes to hours: card generation, deck enhancement, and one-shot explain / check / transcribe. Jobs queue (one at a time by default, to respect subscription limits), survive restarts, and always report progress.
+Batch work (`generate_cards`, `enhance_cards`) and fast interactive helpers (`check_attempt`, `transcribe`, `explain`) run on separate queues so long PDF card-generation jobs never block attempt checking or handwriting transcription.
 
-Every job runs headless Claude Code (`claude-opus-5-5`, high effort) in a per-course workspace holding a fresh copy of the mirrored course folder. The prompt always carries the app adapter, the owner's `AI/card-guidelines.md` verbatim, the course's `ai-instructions.md` and an inventory of the course files; Claude opens what it needs. Output is checked (the guidelines' §8.2 delivery checks) and Claude is asked to fix failures before the job completes.
+Provider routing is configurable per lane (`MM_JOBS_RUNNER`, `MM_THREADS_RUNNER`, `MM_FAST_RUNNER`: `auto` | `agy` | `claude`). In `auto` mode the server uses Antigravity CLI (`agy`) whenever the binary and `~/.gemini/antigravity-cli/antigravity-oauth-token` are present, and falls back cleanly to Claude Code (`claude`) otherwise. Batch jobs run in a per-course workspace carrying the app adapter and `AI/card-guidelines.md` verbatim; fast-lane jobs and card threads use a lean prompt without the 15.5 KB batch guidelines. Output is validated on the server (`check_result` / `lint_html`) and fixed if needed.
 
 Prerequisites: `library.json`, the course folder and `AI/card-guidelines.md` must be in the mirror, otherwise the request fails with `409` (`library_not_mirrored`, `course_not_mirrored`, `guidelines_missing`).
 
@@ -424,12 +460,14 @@ Job/thread failure codes (in `job.error.code` or the `error` event): `claude_aut
 |---|---|---|
 | File / package upload | 1024 MB | `MM_MAX_UPLOAD_MB` |
 | Attachments | 8 per request, 25 MB each | — |
-| Concurrent jobs | 1 | `MM_JOB_CONCURRENCY` |
+| Concurrent batch jobs | 1 | `MM_JOB_CONCURRENCY` |
+| Concurrent fast jobs (`check_attempt`, `transcribe`, `explain`) | 2 | `MM_FAST_CONCURRENCY` |
 | Concurrent thread replies | 2 | `MM_THREAD_CONCURRENCY` |
 | Job timeout | 6 h | `MM_JOB_TIMEOUT_S` |
 | Thread reply timeout | 30 min | `MM_THREAD_TIMEOUT_S` |
+| Sheet question-detection timeout | 45 s | `MM_SHEETS_TIMEOUT_S` |
 | Fix rounds after failed checks | 2 | `MM_FIX_ROUNDS` |
-| Scanned PDFs: pages per Claude run | 8 | `MM_SCAN_CHUNK_PAGES` |
+| Scanned PDFs: pages per AI chunk | 13 | `MM_SCAN_CHUNK_PAGES` |
 | Scanned PDFs: page image long edge / JPEG quality | 1600 px / 80 | `MM_SCAN_LONG_EDGE`, `MM_SCAN_JPEG_QUALITY` |
 | PDF size sent whole (bigger ones are rendered to images) | 18 MB | `MM_PDF_DIRECT_MAX_MB` |
 | Scanned PDFs: timeout of one part / retries | 40 min / 2 | `MM_SCAN_CHUNK_TIMEOUT_S`, `MM_SCAN_CHUNK_RETRIES` |

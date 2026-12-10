@@ -18,6 +18,11 @@ def _str(name: str, default: str) -> str:
     return raw if raw else default
 
 
+def _runner_choice(name: str, default: str) -> str:
+    val = _str(name, default).lower()
+    return val if val in ("auto", "agy", "claude") else default
+
+
 @dataclass
 class Settings:
     data_dir: Path
@@ -28,21 +33,47 @@ class Settings:
     trash_days: int = 30
 
     # Claude Code
-    claude_runner: str = "cli"  # "cli" (real `claude -p`) or "fake" (canned replies, for demos)
+    claude_runner: str = "cli"  # "cli" (real CLI runners) or "fake" (canned replies, for demos)
     claude_bin: str = "claude"
     claude_model: str = "claude-opus-5-5"
-    claude_effort_jobs: str = "high"
-    claude_effort_threads: str = ""  # empty: Claude Code's default
+    claude_model_threads: str = "claude-sonnet-5-5"
+    claude_model_fast: str = "claude-sonnet-5-5"
+    claude_effort_jobs: str = "medium"
+    claude_effort_threads: str = "low"
+    claude_effort_fast: str = "low"
     claude_tools: str = "Read,Glob,Grep,Write,Edit"
+    claude_tools_threads: str = "Read"
     claude_extra_args: list[str] = field(default_factory=list)
+
+    # Antigravity CLI (`agy`)
+    agy_bin: str = "agy"
+    agy_token_file: Path | None = None
+    agy_model_jobs: str = "gemini-4-neon-medium"
+    agy_model_threads: str = "gemini-4-neon-low"
+    agy_model_fast: str = "gemini-4-hydrogen-low"
+    agy_effort_jobs: str = "medium"
+    agy_effort_threads: str = "low"
+    agy_effort_fast: str = "low"
+    agy_warm_idle_s: int = 300
+    agy_extra_args: list[str] = field(default_factory=list)
+
+    # Per-lane provider selection: "auto" | "agy" | "claude".
+    # Direct Settings(...) defaults to "claude" for deterministic tests; Settings.from_env()
+    # defaults to "auto" (uses `agy` whenever installed + signed in, else falls back to `claude`).
+    jobs_runner: str = "claude"
+    threads_runner: str = "claude"
+    fast_runner: str = "claude"
+
     job_timeout_s: int = 6 * 3600
     thread_timeout_s: int = 30 * 60
+    sheets_timeout_s: int = 45
     job_concurrency: int = 1
+    fast_concurrency: int = 2
     thread_concurrency: int = 2
     fix_rounds: int = 2
 
     # Scanned / handwritten PDFs: pages are rendered to images and read in chunks (claude/scan.py)
-    scan_chunk_pages: int = 8
+    scan_chunk_pages: int = 13
     scan_long_edge: int = 1600
     scan_jpeg_quality: int = 80
     pdf_direct_max_mb: int = 18  # a bigger PDF is never sent whole: Claude Code's PDF reader stops at ~20 MB
@@ -58,12 +89,17 @@ class Settings:
         return self.tokens_file or (self.data_dir / "tokens.json")
 
     @property
+    def agy_token_path(self) -> Path:
+        return self.agy_token_file or (Path.home() / ".gemini" / "antigravity-cli" / "antigravity-oauth-token")
+
+    @property
     def max_upload_bytes(self) -> int:
         return self.max_upload_mb * 1024 * 1024
 
     @classmethod
     def from_env(cls) -> "Settings":
         tokens = os.environ.get("MM_TOKENS_FILE", "").strip()
+        agy_tok = os.environ.get("MM_AGY_TOKEN_FILE", "").strip()
         return cls(
             data_dir=Path(_str("MM_DATA_DIR", "/var/lib/mathsmaster")),
             host=_str("MM_HOST", "127.0.0.1"),
@@ -74,16 +110,35 @@ class Settings:
             claude_runner=_str("MM_CLAUDE_RUNNER", "cli"),
             claude_bin=_str("MM_CLAUDE_BIN", "claude"),
             claude_model=_str("MM_CLAUDE_MODEL", "claude-opus-5-5"),
-            claude_effort_jobs=_str("MM_CLAUDE_EFFORT_JOBS", "high"),
-            claude_effort_threads=os.environ.get("MM_CLAUDE_EFFORT_THREADS", "").strip(),
+            claude_model_threads=_str("MM_CLAUDE_MODEL_THREADS", "claude-sonnet-5-5"),
+            claude_model_fast=_str("MM_CLAUDE_MODEL_FAST", "claude-sonnet-5-5"),
+            claude_effort_jobs=_str("MM_CLAUDE_EFFORT_JOBS", "medium"),
+            claude_effort_threads=_str("MM_CLAUDE_EFFORT_THREADS", "low"),
+            claude_effort_fast=_str("MM_CLAUDE_EFFORT_FAST", "low"),
             claude_tools=_str("MM_CLAUDE_TOOLS", "Read,Glob,Grep,Write,Edit"),
+            claude_tools_threads=_str("MM_CLAUDE_TOOLS_THREADS", "Read"),
             claude_extra_args=shlex.split(os.environ.get("MM_CLAUDE_EXTRA_ARGS", "")),
+            agy_bin=_str("MM_AGY_BIN", "agy"),
+            agy_token_file=Path(agy_tok) if agy_tok else None,
+            agy_model_jobs=_str("MM_AGY_MODEL_JOBS", "gemini-4-neon-medium"),
+            agy_model_threads=_str("MM_AGY_MODEL_THREADS", "gemini-4-neon-low"),
+            agy_model_fast=_str("MM_AGY_MODEL_FAST", "gemini-4-hydrogen-low"),
+            agy_effort_jobs=_str("MM_AGY_EFFORT_JOBS", "medium"),
+            agy_effort_threads=_str("MM_AGY_EFFORT_THREADS", "low"),
+            agy_effort_fast=_str("MM_AGY_EFFORT_FAST", "low"),
+            agy_warm_idle_s=max(1, _int("MM_AGY_WARM_IDLE_S", 300)),
+            agy_extra_args=shlex.split(os.environ.get("MM_AGY_EXTRA_ARGS", "")),
+            jobs_runner=_runner_choice("MM_JOBS_RUNNER", "auto"),
+            threads_runner=_runner_choice("MM_THREADS_RUNNER", "auto"),
+            fast_runner=_runner_choice("MM_FAST_RUNNER", "auto"),
             job_timeout_s=_int("MM_JOB_TIMEOUT_S", 6 * 3600),
             thread_timeout_s=_int("MM_THREAD_TIMEOUT_S", 30 * 60),
+            sheets_timeout_s=_int("MM_SHEETS_TIMEOUT_S", 45),
             job_concurrency=max(1, _int("MM_JOB_CONCURRENCY", 1)),
+            fast_concurrency=max(1, _int("MM_FAST_CONCURRENCY", 2)),
             thread_concurrency=max(1, _int("MM_THREAD_CONCURRENCY", 2)),
             fix_rounds=max(0, _int("MM_FIX_ROUNDS", 2)),
-            scan_chunk_pages=max(1, _int("MM_SCAN_CHUNK_PAGES", 8)),
+            scan_chunk_pages=max(1, _int("MM_SCAN_CHUNK_PAGES", 13)),
             scan_long_edge=max(400, _int("MM_SCAN_LONG_EDGE", 1600)),
             scan_jpeg_quality=min(95, max(30, _int("MM_SCAN_JPEG_QUALITY", 80))),
             pdf_direct_max_mb=max(1, _int("MM_PDF_DIRECT_MAX_MB", 18)),

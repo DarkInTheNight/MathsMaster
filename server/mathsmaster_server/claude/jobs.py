@@ -1,10 +1,11 @@
-"""Claude batch jobs (DESIGN.md §5.5, §7.7): queued, persisted, validated, retried.
+"""AI jobs (DESIGN.md §5.5, §7.7): queued, persisted, validated, retried.
 
-A job runs `claude -p` in the course workspace with the full context prompt,
-reads the JSON Claude wrote to runs/<id>/out/result.json, runs the delivery
-checks, and resumes the same session to fix failures (MM_FIX_ROUNDS times)
-before marking the job done. Jobs survive restarts: one that was running when
-the service stopped is re-queued.
+Two independent queues keep interactive helpers snappy:
+* Batch lane (`generate_cards`, `enhance_cards`): concurrency `MM_JOB_CONCURRENCY` (1),
+  evicts any idle warm `agy` chat process first so droplet RAM stays low.
+* Fast lane (`check_attempt`, `transcribe`, `explain`): concurrency `MM_FAST_CONCURRENCY` (2),
+  uses the fast runner/model (`agy` `gemini-4-hydrogen-low` or Claude Sonnet `low`) and is
+  never blocked behind a long PDF card-generation job.
 
 Status: queued -> running -> succeeded | failed | cancelled
 """
@@ -13,8 +14,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 import logging
+import re
 import shutil
 import uuid
 from pathlib import Path
@@ -23,8 +24,8 @@ from typing import Callable
 from ..config import Settings
 from ..util import BadPath, atomic_write_json, new_id, now_iso, read_json, resolve_under
 from . import prompts
-from .scan import (PdfToolsMissing, PdfTools, PdfUnreadable, human_size, merge_results, plan_chunks, probe_pdf)
-from .runner import ClaudeRunner, RunEvent, RunRequest
+from .runner import ClaudeRunner, Lane, RunEvent, RunRequest, RunnerRouter
+from .scan import PdfTools, PdfToolsMissing, PdfUnreadable, human_size, merge_results, plan_chunks, probe_pdf
 from .validate import additions_only, check_result, lint_html
 from .workspace import ClaudeRequestError, Workspace, Workspaces, save_attachments
 
@@ -43,18 +44,18 @@ class RunFailed(Exception):
 
 
 async def run_claude(runner: ClaudeRunner, req: RunRequest, on_event: Callable[[RunEvent], None]) -> dict:
-    """Drive one Claude run to its result event; raise RunFailed on error."""
+    """Drive one AI runner call to its result event; raise RunFailed on error."""
     result: dict | None = None
     async for ev in runner.run(req):
         on_event(ev)
         if ev.type == "result":
             result = ev.data
         elif ev.type == "error":
-            raise RunFailed(ev.data.get("code", "claude_error"), ev.data.get("message", "Claude failed"))
+            raise RunFailed(ev.data.get("code", "claude_error"), ev.data.get("message", "AI run failed"))
     if result is None:
-        raise RunFailed("claude_error", "Claude Code produced no result")
+        raise RunFailed("claude_error", "AI runner produced no result")
     if result.get("isError"):
-        raise RunFailed(result.get("code") or "claude_error", result.get("text") or "Claude reported an error")
+        raise RunFailed(result.get("code") or "claude_error", result.get("text") or "AI reported an error")
     return result
 
 
@@ -86,19 +87,36 @@ def decorate_result(kind: str, data: dict, ws: Workspace, job_id: str) -> dict:
 
 
 class JobManager:
-    def __init__(self, settings: Settings, workspaces: Workspaces, runner: ClaudeRunner, pdf_tools: PdfTools | None = None):
+    def __init__(
+        self,
+        settings: Settings,
+        workspaces: Workspaces,
+        runner: ClaudeRunner | RunnerRouter,
+        pdf_tools: PdfTools | None = None,
+    ):
         self.settings = settings
         self.pdf_tools = pdf_tools or PdfTools()
         self.workspaces = workspaces
-        self.runner = runner
+        self.router = runner if isinstance(runner, RunnerRouter) else RunnerRouter(settings, override=runner)
         self.dir = settings.data_dir / "jobs"
         self.dir.mkdir(parents=True, exist_ok=True)
         self.uploads = settings.data_dir / "uploads"
         self._queue: asyncio.Queue[str] = asyncio.Queue()
+        self._fast_queue: asyncio.Queue[str] = asyncio.Queue()
         self._jobs: dict[str, dict] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._workers: list[asyncio.Task] = []
         self._loop: asyncio.AbstractEventLoop | None = None
+
+    @staticmethod
+    def _is_fast(kind: str) -> bool:
+        return kind in prompts.FAST_JOB_KINDS
+
+    def _lane_for(self, kind: str) -> Lane:
+        return "fast" if self._is_fast(kind) else "jobs"
+
+    def _queue_for(self, kind: str) -> asyncio.Queue[str]:
+        return self._fast_queue if self._is_fast(kind) else self._queue
 
     # ------------------------------------------------------------- lifecycle
     async def start(self) -> None:
@@ -113,13 +131,15 @@ class JobManager:
                 job["attempts"] = job.get("attempts", 0)
                 self._progress(job, "Re-queued after a server restart" if job.get("startedAt") else "Queued")
                 self._save(job)
-                await self._queue.put(job["id"])
+                await self._queue_for(job["kind"]).put(job["id"])
         for d in self.dir.glob("*.units"):  # partial results of jobs that are gone or finished
             owner = self._jobs.get(d.name.removesuffix(".units"))
             if owner is None or owner["status"] == "succeeded":
                 shutil.rmtree(d, ignore_errors=True)
         for _ in range(self.settings.job_concurrency):
-            self._workers.append(asyncio.create_task(self._worker()))
+            self._workers.append(asyncio.create_task(self._worker(self._queue)))
+        for _ in range(self.settings.fast_concurrency):
+            self._workers.append(asyncio.create_task(self._worker(self._fast_queue)))
 
     async def stop(self) -> None:
         for t in self._workers:
@@ -129,6 +149,13 @@ class JobManager:
         await asyncio.gather(*self._workers, *self._tasks.values(), return_exceptions=True)
 
     # ------------------------------------------------------------- api
+    def _enqueue(self, job: dict) -> None:
+        q = self._queue_for(job["kind"])
+        if self._loop is not None:
+            self._loop.call_soon_threadsafe(q.put_nowait, job["id"])
+        else:
+            q.put_nowait(job["id"])
+
     def create(self, *, kind: str, course_id: str, params: dict, attachments: list[dict], device: str | None) -> dict:
         if kind not in prompts.JOB_KINDS:
             raise ClaudeRequestError(400, "bad_kind", f"kind must be one of {', '.join(prompts.JOB_KINDS)}")
@@ -163,11 +190,7 @@ class JobManager:
         self._progress(job, "Queued")
         self._jobs[job_id] = job
         self._save(job)
-        # create() may run in a worker thread (attachment decoding); asyncio.Queue isn't thread-safe.
-        if self._loop is not None:
-            self._loop.call_soon_threadsafe(self._queue.put_nowait, job_id)
-        else:
-            self._queue.put_nowait(job_id)
+        self._enqueue(job)
         return job
 
     def get(self, job_id: str) -> dict | None:
@@ -182,7 +205,14 @@ class JobManager:
         return jobs[:limit]
 
     def queue_position(self, job_id: str) -> int | None:
-        queued = sorted((j for j in self._jobs.values() if j["status"] == "queued"), key=lambda j: j["createdAt"])
+        target = self._jobs.get(job_id)
+        if not target or target["status"] != "queued":
+            return None
+        fast = self._is_fast(target["kind"])
+        queued = sorted(
+            (j for j in self._jobs.values() if j["status"] == "queued" and self._is_fast(j["kind"]) == fast),
+            key=lambda j: j["createdAt"],
+        )
         for i, j in enumerate(queued):
             if j["id"] == job_id:
                 return i + 1
@@ -217,10 +247,7 @@ class JobManager:
         job.update(status="queued", finishedAt=None, error=None)
         self._progress(job, f"Trying again: {done} of {len(scan['units'])} parts are already done" if done and scan else "Trying again")
         self._save(job)
-        if self._loop is not None:
-            self._loop.call_soon_threadsafe(self._queue.put_nowait, job_id)
-        else:
-            self._queue.put_nowait(job_id)
+        self._enqueue(job)
         return job
 
     def counts(self) -> dict:
@@ -254,9 +281,9 @@ class JobManager:
     def units_dir(self, job_id: str) -> Path:
         return self.dir / f"{job_id}.units"
 
-    async def _worker(self) -> None:
+    async def _worker(self, queue: asyncio.Queue[str]) -> None:
         while True:
-            job_id = await self._queue.get()
+            job_id = await queue.get()
             job = self._jobs.get(job_id)
             if not job or job["status"] != "queued":
                 continue
@@ -281,6 +308,9 @@ class JobManager:
         job["attempts"] = job.get("attempts", 0) + 1
         self._progress(job, "Preparing the course workspace")
         self._save(job)
+        # Evict any warm idle `agy` chat process before heavy batch jobs so droplet RAM stays low.
+        if not self._is_fast(job["kind"]):
+            await self.router.evict_warm()
         try:
             ws = await asyncio.to_thread(self.workspaces.prepare, job["courseId"])
         except ClaudeRequestError as exc:
@@ -324,11 +354,14 @@ class JobManager:
     async def _ask(
         self, job: dict, ws: Workspace, run_id: str, out_dir: Path, prompt: str, timeout_s: int, label: str = ""
     ) -> tuple[dict | None, list[str], dict]:
-        """One Claude conversation: ask, validate runs/<id>/out/result.json, resume the session to fix problems.
+        """One AI job run: ask, validate runs/<id>/out/result.json (or structured output), run fix rounds.
 
-        Returns (data, remaining problems, usage). Raises RunFailed if Claude itself fails.
+        Returns (data, remaining problems, usage). Raises RunFailed if the AI runner itself fails.
         """
         kind = job["kind"]
+        lane = self.router.resolve(self._lane_for(kind))
+        use_schema = lane.provider == "agy"
+        no_persist = lane.provider != "agy"
         session_id = str(uuid.uuid4())
         job["sessionId"] = session_id
         last_saved = [0.0]
@@ -346,34 +379,50 @@ class JobManager:
         errors: list[str] = []
         data = None
         usage_total = {"costUsd": 0.0, "durationMs": 0, "numTurns": 0}
+        schema = prompts.job_output_schema(kind) if use_schema else None
         for round_ in range(self.settings.fix_rounds + 1):
-            self._progress(job, prefix + ("Asking Claude" if round_ == 0 else f"Asking Claude to fix {len(errors)} problem(s)"))
+            self._progress(job, prefix + ("Asking AI" if round_ == 0 else f"Asking AI to fix {len(errors)} problem(s)"))
             self._save(job)
             req = RunRequest(
                 prompt=prompt,
                 cwd=ws.root,
                 session_id=session_id,
                 resume=resume,
-                model=self.settings.claude_model,
-                tools=self.settings.claude_tools,
-                effort=self.settings.claude_effort_jobs,
+                model=lane.model,
+                tools=lane.tools,
+                effort=lane.effort,
                 timeout_s=timeout_s,
-                extra_args=self.settings.claude_extra_args,
+                extra_args=lane.extra_args,
+                no_session_persistence=no_persist,
+                disable_auto_memory=True,
+                json_schema=schema,
+                warm=False,
             )
-            result = await run_claude(self.runner, req, on_event)
+            result = await run_claude(lane.runner, req, on_event)
+            if result.get("sessionId"):
+                session_id = result["sessionId"]
+                job["sessionId"] = session_id
             for k in usage_total:
                 v = result.get(k)
                 if isinstance(v, (int, float)):
                     usage_total[k] += v
-            resume = True
+            # When Claude Code runs with --no-session-persistence, fix rounds read result.json fresh
+            # instead of trying to --resume an unpersisted session.
+            resume = not no_persist
             out_file = out_dir / "result.json"
-            try:
-                data = json.loads(out_file.read_text("utf-8"))
+            structured = result.get("structuredOutput")
+            if isinstance(structured, dict):
+                out_file.write_text(json.dumps(structured, ensure_ascii=False), "utf-8")
+                data = structured
                 errors = check_result(kind, data, ws.cards() if kind == "enhance_cards" else None)
-            except FileNotFoundError:
-                data, errors = None, [f"runs/{run_id}/out/result.json was not written"]
-            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-                data, errors = None, [f"result.json is not valid JSON: {exc}"]
+            else:
+                try:
+                    data = json.loads(out_file.read_text("utf-8"))
+                    errors = check_result(kind, data, ws.cards() if kind == "enhance_cards" else None)
+                except FileNotFoundError:
+                    data, errors = None, [f"runs/{run_id}/out/result.json was not written"]
+                except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                    data, errors = None, [f"result.json is not valid JSON: {exc}"]
             if not errors:
                 break
             prompt = prompts.fix_prompt(kind, run_id, errors)
@@ -383,7 +432,7 @@ class JobManager:
     def _plan_scan(self, job: dict, ws: Workspace) -> dict | None:
         """Decide whether this generate_cards job needs page images (see claude/scan.py); build or reuse the plan.
 
-        Returns the plan stored in job["scan"], or None when every PDF in scope is one Claude can read itself.
+        Returns the plan stored in job["scan"], or None when every PDF in scope is one the model can read itself.
         """
         existing = job.get("scan")
         if existing and existing.get("units"):
@@ -424,7 +473,7 @@ class JobManager:
                         f"{rel} is {human_size(size)}, too big to send whole, and this server can't render its pages "
                         "because poppler-utils isn't installed. On the server run: sudo apt install poppler-utils",
                     )
-                continue  # can't tell: leave small PDFs to Claude as before
+                continue  # can't tell: leave small PDFs as before
             try:
                 probes.append(probe_pdf(tools, path, rel, direct_max_bytes=direct_max))
             except PdfToolsMissing as exc:
@@ -532,7 +581,7 @@ class JobManager:
                         u["problems"], u["usage"] = errors[:20], usage
                         break
                     u["error"] = {"code": "bad_output", "message": "; ".join(errors[:3])}
-                    self._progress(job, f"{label}: Claude didn't deliver usable cards" + (", trying again" if attempt <= s.scan_chunk_retries else ""))
+                    self._progress(job, f"{label}: AI didn't deliver usable cards" + (", trying again" if attempt <= s.scan_chunk_retries else ""))
                     data = None
                 if data is None:
                     u["status"] = "failed"
@@ -582,7 +631,7 @@ class JobManager:
         return next((d["pages"] for d in scan["documents"] if d["path"] == document), 0)
 
     async def _scan_unit(self, job, ws, run_id, out_dir, u, label, pages_rel, pages_abs):
-        """One unit: render its pages (if any), run Claude on them, delete the images."""
+        """One unit: render its pages (if any), run AI on them, delete the images."""
         if u["kind"] == "text":
             task = prompts.text_documents_task(job["params"], ws, run_id, u["documents"])
             prompt = prompts.job_prompt("generate_cards", job["params"], ws, run_id, [], task=task)
