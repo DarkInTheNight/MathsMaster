@@ -80,7 +80,7 @@ def _import(args) -> int:
 
 def _doctor(settings: Settings, live: bool) -> int:
     from .auth import TokenStore
-    from .claude.runner import CliRunner, RunRequest
+    from .claude.runner import RunRequest, RunnerRouter
 
     ok = True
 
@@ -103,36 +103,57 @@ def _doctor(settings: Settings, live: bool) -> int:
     lib = settings.mirror_dir / "library.json"
     print(f"  info library.json in mirror: {'yes' if lib.is_file() else 'not yet (the app uploads it)'}")
     gl = settings.mirror_dir / "AI" / "card-guidelines.md"
-    print(f"  info card guidelines in mirror: {'yes' if gl.is_file() else 'not yet (needed for Claude jobs)'}")
+    print(f"  info card guidelines in mirror: {'yes' if gl.is_file() else 'not yet (needed for card jobs)'}")
     from .claude.scan import PdfTools
 
     tools = PdfTools()
     line(tools.available(), "PDF page renderer (poppler-utils: pdfinfo, pdftotext, pdftoppm)"
          + ("" if tools.available() else ": MISSING, scanned or large PDFs can't be read. Run: sudo apt install poppler-utils"))
     if settings.claude_runner == "fake":
-        print("  info MM_CLAUDE_RUNNER=fake: Claude is simulated")
+        print("  info MM_CLAUDE_RUNNER=fake: AI is simulated")
         return 0 if ok else 1
-    runner = CliRunner(settings.claude_bin)
-    found = shutil.which(settings.claude_bin)
-    line(bool(found), f"Claude Code binary: {found or settings.claude_bin + ' not found on PATH'}")
-    if live and found:
+
+    router = RunnerRouter(settings)
+    agy_bin = shutil.which(settings.agy_bin) or (settings.agy_bin if Path(settings.agy_bin).is_file() else None)
+    agy_tok = router.agy.token_present()
+    print(f"  info Antigravity CLI (agy): binary={'yes (' + agy_bin + ')' if agy_bin else 'no'}, signed-in={'yes' if agy_tok else 'no (run `agy login --no-browser`)'}")
+    claude_found = shutil.which(settings.claude_bin) or (settings.claude_bin if Path(settings.claude_bin).is_file() else None)
+    print(f"  info Claude Code binary: {claude_found or settings.claude_bin + ' not found on PATH'}")
+    jobs_lane = router.resolve("jobs")
+    threads_lane = router.resolve("threads")
+    fast_lane = router.resolve("fast")
+    print(f"  info active lanes: jobs={jobs_lane.provider}({jobs_lane.model}), threads={threads_lane.provider}({threads_lane.model}), fast={fast_lane.provider}({fast_lane.model})")
+    active_avail = router.available_for("jobs")
+    line(active_avail, f"active jobs runner ({jobs_lane.provider}) is available")
+    if live and active_avail:
         async def ping():
             with tempfile.TemporaryDirectory() as tmp:
-                req = RunRequest(prompt="Reply with exactly: OK", cwd=Path(tmp), session_id=str(uuid.uuid4()),
-                                 resume=False, model=settings.claude_model, tools="Read", timeout_s=180,
-                                 extra_args=settings.claude_extra_args)
-                async for ev in runner.run(req):
+                req = RunRequest(
+                    prompt="Reply with exactly: OK",
+                    cwd=Path(tmp),
+                    session_id=str(uuid.uuid4()),
+                    resume=False,
+                    model=jobs_lane.model,
+                    tools="Read",
+                    effort="low",
+                    timeout_s=180,
+                    extra_args=jobs_lane.extra_args,
+                    no_session_persistence=True,
+                    disable_auto_memory=True,
+                )
+                async for ev in jobs_lane.runner.run(req):
                     if ev.type in ("result", "error"):
                         return ev
         ev = asyncio.run(ping())
+        label = "Antigravity CLI" if jobs_lane.provider == "agy" else "Claude Code"
         if ev is None:
-            line(False, "Claude Code gave no result")
+            line(False, f"{label} gave no result")
         elif ev.type == "error" or ev.data.get("isError"):
-            line(False, f"Claude Code call failed ({ev.data.get('code')}): {ev.data.get('text') or ev.data.get('message')}")
+            line(False, f"{label} call failed ({ev.data.get('code')}): {ev.data.get('text') or ev.data.get('message')}")
         else:
-            line(True, f"Claude Code answered with {settings.claude_model}: {ev.data.get('text', '')[:40]!r}")
+            line(True, f"{label} answered with {jobs_lane.model}: {ev.data.get('text', '')[:40]!r}")
     elif not live:
-        print("  info run `doctor --live` to make one tiny real Claude call (checks the login)")
+        print("  info run `doctor --live` to make one tiny real AI call (checks the login)")
     return 0 if ok else 1
 
 

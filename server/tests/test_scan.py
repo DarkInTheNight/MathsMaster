@@ -135,29 +135,29 @@ def test_scanned_pdf_is_read_in_chunks_never_whole(settings, token, fake_runner)
         job = finished(c, auth, r.json()["id"])
     assert job["status"] == "succeeded", job["error"]
     scan = job["scan"]
-    assert (scan["pagesTotal"], scan["pagesDone"], scan["partsTotal"], scan["partsDone"]) == (66, 66, 9, 9)
+    assert (scan["pagesTotal"], scan["pagesDone"], scan["partsTotal"], scan["partsDone"]) == (66, 66, 6, 6)
     assert scan["documents"][0]["reason"] == "no_text_layer" and "no text layer" in scan["note"]
     assert any("no text layer" in p["text"] for p in job["progress"]) or "no text layer" in scan["note"]
-    # one Claude run per chunk, in page order, each seeing its own pages (plus the page before as context)
-    assert [s["range"] for s in seen] == plan_chunks(66, 8)
+    # one AI run per chunk, in page order, each seeing its own pages (plus the page before as context)
+    assert [s["range"] for s in seen] == plan_chunks(66, 13)
     for s in seen:
         first, last = s["range"]
         wanted = [f"page-{p:04d}.jpg" for p in range(max(1, first - 1), last + 1)]
         assert s["files"] == wanted
         assert "Don't open the PDF" in s["prompt"] and GUIDELINES.strip() in s["prompt"] and "unclear in notes: read as" in s["prompt"]
         assert s["model"] == "claude-opus-5-5"
-    assert "Cards already made" not in seen[0]["prompt"] and "Definition from page 8" in seen[1]["prompt"]
+    assert "Cards already made" not in seen[0]["prompt"] and "Definition from page 11" in seen[1]["prompt"]
     # merged, in order, with ids/origin
     fronts = [c["front"] for c in job["result"]["cards"]]
-    assert len(fronts) == 18 and fronts[0] == "Definition from page 1" and fronts[-1] == "Definition from page 66"
+    assert len(fronts) == 12 and fronts[0] == "Definition from page 1" and fronts[-1] == "Definition from page 66"
     assert all(len(c["id"]) == 36 and c["origin"]["job"] == job["id"] for c in job["result"]["cards"])
-    assert job["result"]["report"]["summary"].startswith("Pages 1–8: read 1-8")
+    assert job["result"]["report"]["summary"].startswith("Pages 1–11: read 1-11")
     assert job["checks"]["passed"] is True
     # progress reported, temp files cleaned
-    assert any("8 of 66 pages done" in p["text"] for p in job["progress"]) or scan["pagesDone"] == 66
+    assert any("11 of 66 pages done" in p["text"] for p in job["progress"]) or scan["pagesDone"] == 66
     assert not list((settings.data_dir / "workspaces").rglob("page-*.jpg"))
     assert not (settings.data_dir / "jobs" / f"{job['id']}.units").exists()
-    assert tools.rendered[0] == (1, 8) and tools.rendered[1] == (8, 16)  # second part starts at its context page
+    assert tools.rendered[0] == (1, 11) and tools.rendered[1] == (11, 22)  # second part starts at its context page
 
 
 def test_failed_chunk_is_retried_then_job_resumes(settings, token, fake_runner):
@@ -277,9 +277,9 @@ def test_mixed_scope_runs_text_documents_then_scanned_chunks(settings, token, fa
     with make_client(settings, fake_runner, Mixed()) as c:
         job = finished(c, auth, c.post("/v1/jobs", json={"kind": "generate_cards", "courseId": COURSE_ID}, headers=auth).json()["id"])
     assert job["status"] == "succeeded", job["error"]
-    assert [u["kind"] for u in job["scan"]["units"]] == ["text", "pages", "pages"]
+    assert [u["kind"] for u in job["scan"]["units"]] == ["text", "pages"]
     assert "course/Example sheets/Sheet 1.pdf" in prompts[0] and "Probability.pdf" not in prompts[0].split("# Task:")[1]
-    assert "pages 1–6 of `Lecture notes/Probability.pdf`" in prompts[1]
+    assert "pages 1–12 of `Lecture notes/Probability.pdf`" in prompts[1]
 
 
 def test_big_pdf_without_renderer_fails_clearly(settings, token, fake_runner):

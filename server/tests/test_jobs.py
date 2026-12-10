@@ -57,7 +57,8 @@ def test_generate_cards_job(client, auth, settings, fake_runner):
     assert "zero omission" in req.prompt and "additions-only" in req.prompt
     assert "Lectures 1-8 are handwritten." in req.prompt  # course ai-instructions.md
     assert "course/Lecture notes/notes.pdf" in req.prompt and "lectures 1-4" in req.prompt
-    assert req.model == "claude-opus-5-5" and req.effort == "high" and req.resume is False
+    assert req.model == "claude-opus-5-5" and req.effort == "medium" and req.resume is False
+    assert req.no_session_persistence is True and req.disable_auto_memory is True
     # The workspace is a copy: no ink binaries, and Claude never runs in the mirror.
     ws = Path(req.cwd)
     assert (ws / "course" / "cards.json").is_file() and (ws / "AI" / "card-guidelines.md").read_text() == GUIDELINES
@@ -86,8 +87,9 @@ def test_fix_loop_resumes_session(client, auth, settings, fake_runner):
     job = finished(client, auth, client.post("/v1/jobs", json={"kind": "generate_cards", "courseId": COURSE_ID}, headers=auth).json()["id"])
     assert job["status"] == "succeeded" and job["checks"]["passed"]
     assert len(calls) == 2
-    assert calls[1].resume is True and calls[1].session_id == calls[0].session_id
+    assert calls[0].no_session_persistence is True and calls[1].resume is False
     assert "uses $" in calls[1].prompt and "**" in calls[1].prompt and GUIDELINES.strip() not in calls[1].prompt
+    assert "result.json" in calls[1].prompt
 
 
 def test_unfixable_output_is_delivered_with_problems(client, auth, settings, fake_runner):

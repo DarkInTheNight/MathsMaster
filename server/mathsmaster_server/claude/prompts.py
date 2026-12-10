@@ -1,21 +1,39 @@
 """Prompt building for jobs and thread turns.
 
-Every first turn of a session carries the app adapter, the owner's card
-guidelines verbatim, the course's extra instructions and an inventory of the
-course files ("whole course plus guidelines, every time", DESIGN.md §5.1).
-Resumed thread turns already have that context, so they repeat it only if the
-guidelines or instructions changed since.
+* Batch card-generation/enhancement jobs carry the app adapter, the owner's
+  `AI/card-guidelines.md` verbatim, course `ai-instructions.md` and the course
+  file inventory.
+* Per-card chat threads and fast-lane one-shot helpers (`check_attempt`,
+  `transcribe`, `explain`) use a lean prompt (~1 KB) without dumping the 15.5 KB
+  batch card-generation guidelines, and return proposed edits inline so they
+  avoid extra file-write tool round-trips.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from importlib import resources
 
 from .workspace import Workspace
 
 JOB_KINDS = ("generate_cards", "enhance_cards", "explain", "check_attempt", "transcribe")
+FAST_JOB_KINDS = ("explain", "check_attempt", "transcribe")
+BATCH_JOB_KINDS = ("generate_cards", "enhance_cards")
 INTENTS = ("chat", "explain", "check_attempt")
+
+_INLINE_PROPOSALS = re.compile(r"<!--\s*mm:proposals\s*(\[[\s\S]*?\]|\{[\s\S]*?\})\s*-->", re.M)
+
+_CHAT_RULES = (
+    "# MathsMaster tutor\n\n"
+    "You are helping one Cambridge Part IB maths student inside **MathsMaster**, their iPad study app.\n\n"
+    "Formatting rules:\n"
+    "- Reply in the card HTML subset (`<b> <i> <br> <ul> <li>` plus inline `<svg>` with `stroke=\"currentColor\"` / `fill=\"currentColor\"`) and MathJax `\\( … \\)` / `\\[ … \\]`.\n"
+    "- Never use `$` or `$$`, never use Markdown (`**`, `#`, ```), and write `&lt;` / `&gt;` for less-than / greater-than.\n"
+    "- Every card must stand alone: never use theorem/lemma/equation numbers or refer to other cards.\n"
+    "- Edits to existing cards must be **additions only** (keep every original character in order, only insert) unless the student explicitly asks for a rewrite.\n"
+    "- Keep replies focused and direct. Do not call file tools unless the student explicitly asks about a readable text file or attaches an image you need to read (never open scanned/photo PDFs over 18 MB)."
+)
 
 
 def adapter_text() -> str:
@@ -42,6 +60,24 @@ def context_block(ws: Workspace) -> str:
     )
 
 
+def chat_context_block(ws: Workspace) -> str:
+    """Lean context for interactive chat and fast-lane jobs (no 15.5 KB batch guidelines)."""
+    parts = [_CHAT_RULES]
+    if ws.instructions.strip():
+        parts.append("# Course instructions (course/ai-instructions.md)\n\n" + ws.instructions.strip())
+    files = ws.inventory(limit=40)
+    inventory = "\n".join(f"- {line}" for line in files) or "- (no files yet)"
+    parts.append(
+        f"# Course: {ws.course.name}\n\n"
+        f"Read-only course files under `course/` (existing deck: `course/cards.json`):\n{inventory}"
+    )
+    return "\n\n".join(parts)
+
+
+def chat_context_hash(ws: Workspace) -> str:
+    return ws.context_hash(_CHAT_RULES, include_guidelines=False)
+
+
 def _card_block(card: dict | None, card_id: str | None) -> str:
     if not card:
         return f"(card {card_id} not found in course/cards.json)" if card_id else ""
@@ -52,9 +88,105 @@ def _card_block(card: dict | None, card_id: str | None) -> str:
 def _attachments_block(run_id: str, names: list[str]) -> str:
     if not names:
         return ""
-    return "Attached with this request (open them with Read):\n" + "\n".join(
+    return "Attached with this request (open them with Read / read_file):\n" + "\n".join(
         f"- runs/{run_id}/attachments/{n}" for n in names
     )
+
+
+def job_output_schema(kind: str) -> dict | None:
+    """JSON schema for structured output on `agy --json-schema`."""
+    report_schema = {
+        "type": "object",
+        "properties": {
+            "summary": {"type": "string"},
+            "possibleErrors": {"type": "array", "items": {"type": "object"}},
+            "unclear": {"type": "array", "items": {"type": "object"}},
+            "notDone": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": ["summary", "possibleErrors", "unclear", "notDone"],
+    }
+    if kind == "generate_cards":
+        return {
+            "type": "object",
+            "properties": {
+                "cards": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "front": {"type": "string"},
+                            "back": {"type": "string"},
+                            "label": {"type": "string", "enum": ["Definition", "Theorem", "Practice", "Synthesis", "Other"]},
+                            "lecture": {"type": ["integer", "null"]},
+                            "source": {"type": ["object", "null"]},
+                            "tags": {"type": "array", "items": {"type": "string"}},
+                            "status": {"type": "string"},
+                        },
+                        "required": ["front", "back", "label"],
+                    },
+                },
+                "report": report_schema,
+            },
+            "required": ["cards", "report"],
+        }
+    if kind == "enhance_cards":
+        return {
+            "type": "object",
+            "properties": {
+                "changes": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "cardId": {"type": "string"},
+                            "front": {"type": "string"},
+                            "back": {"type": "string"},
+                            "summary": {"type": "string"},
+                        },
+                        "required": ["cardId", "summary"],
+                    },
+                },
+                "report": report_schema,
+            },
+            "required": ["changes", "report"],
+        }
+    if kind == "explain":
+        return {
+            "type": "object",
+            "properties": {"html": {"type": "string"}},
+            "required": ["html"],
+        }
+    if kind == "transcribe":
+        return {
+            "type": "object",
+            "properties": {
+                "html": {"type": "string"},
+                "unclear": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["html", "unclear"],
+        }
+    if kind == "check_attempt":
+        return {
+            "type": "object",
+            "properties": {
+                "verdict": {"type": "string", "enum": ["correct", "minor_issues", "incomplete", "incorrect"]},
+                "summary": {"type": "string"},
+                "html": {"type": "string"},
+                "issues": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "quote": {"type": "string"},
+                            "problem": {"type": "string"},
+                            "suggestion": {"type": "string"},
+                        },
+                    },
+                },
+            },
+            "required": ["verdict", "summary", "html", "issues"],
+        }
+    return None
 
 
 def job_task(kind: str, params: dict, ws: Workspace, run_id: str, attachments: list[str]) -> str:
@@ -73,10 +205,10 @@ def job_task(kind: str, params: dict, ws: Workspace, run_id: str, attachments: l
         return (
             f"# Task: generate cards for {ws.course.name}, {scope}\n\n"
             "Follow the guidelines' workflow end to end: read all the relevant material first, chunk it, "
-            "plan, write the cards, then check them. Don't duplicate cards already in `course/cards.json`; "
-            "if an existing card covers something, leave it."
+            "plan and write the cards cleanly. Don't duplicate cards already in `course/cards.json`; "
+            "if an existing card covers something, leave it. Do not grep or re-read `result.json` after writing it."
             f"{extra_block}\n\n{att}\n\n"
-            f"# Output\n\nWrite `{out}`:\n"
+            f"# Output\n\nWrite `{out}` (or return the JSON directly when schema-constrained):\n"
             '{"cards": [{"front": "...", "back": "...", "label": "Theorem", "lecture": 14, '
             '"source": {"document": "Lecture notes/LA notes.pdf", "page": 61}, "tags": ["..."], "status": "new"}], '
             '"report": {"summary": "...", "possibleErrors": [], "unclear": [], "notDone": []}}'
@@ -89,7 +221,7 @@ def job_task(kind: str, params: dict, ws: Workspace, run_id: str, attachments: l
         return (
             f"# Task: enhance existing cards in {ws.course.name}: {which}\n\n"
             "Apply the guidelines' rules for existing cards. Edits are additions only: keep every character "
-            "of the original, only insert. Only list cards you actually change."
+            "of the original, only insert. Only list cards you actually change. Do not grep `result.json` after writing."
             f"{extra_block}\n\n{att}\n\n"
             f"# Output\n\nWrite `{out}`:\n"
             '{"changes": [{"cardId": "<id from cards.json>", "front": "<full new front, or omit if unchanged>", '
@@ -102,14 +234,14 @@ def job_task(kind: str, params: dict, ws: Workspace, run_id: str, attachments: l
         q = (params.get("question") or "").strip()
         return (
             f"# Task: explain a card from {ws.course.name}\n\n{_card_block(card, card_id)}\n\n"
-            + (f"The student asks: {q}\n\n" if q else "Explain the card's content so it makes sense: the idea, why each step holds, and how it connects to the rest of the course. Use the lecture notes.\n\n")
+            + (f"The student asks: {q}\n\n" if q else "Explain the card's content so it makes sense: the idea, why each step holds, and how it connects to the rest of the course.\n\n")
             + f"{att}\n\n# Output\n\nWrite `{out}`: " + '{"html": "<the explanation, card HTML subset + MathJax>"}'
         )
     if kind == "check_attempt":
         return (
             f"# Task: check the student's handwritten attempt at this card from {ws.course.name}\n\n"
             f"{_card_block(card, card_id)}\n\n{att}\n\n"
-            "Read the attempt (the attached image) carefully, compare it with the card and the course, and say "
+            "Read the attempt (the attached image) carefully, compare it with the card, and say "
             "what is right, what is missing and where the logic slips. Be precise and kind; don't grade for them."
             f"{extra_block}\n\n# Output\n\nWrite `{out}`: "
             '{"verdict": "correct|minor_issues|incomplete|incorrect", "summary": "one line", '
@@ -125,19 +257,20 @@ def job_task(kind: str, params: dict, ws: Workspace, run_id: str, attachments: l
         }.get(mode, "card-ready HTML subset + MathJax")
         return (
             f"# Task: transcribe handwriting from {ws.course.name}\n\n{att}\n\n"
-            f"Transcribe the attached handwriting into {what}. Use the course's notation (check the notes when a "
-            "symbol is ambiguous). Mark genuinely unreadable parts as [unclear: read as …].\n\n"
+            f"Transcribe the attached handwriting into {what}. Use the course's notation. "
+            "Mark genuinely unreadable parts as [unclear: read as …].\n\n"
             f"# Output\n\nWrite `{out}`: " + '{"html": "...", "unclear": ["..."]}'
         )
     raise ValueError(kind)
 
 
 def job_prompt(kind: str, params: dict, ws: Workspace, run_id: str, attachments: list[str], task: str | None = None) -> str:
+    ctx = chat_context_block(ws) if kind in FAST_JOB_KINDS else context_block(ws)
     return "\n\n".join(
         [
             marker(kind, f"runs/{run_id}/out"),
             "# MathsMaster request",
-            context_block(ws),
+            ctx,
             task if task is not None else job_task(kind, params, ws, run_id, attachments),
         ]
     )
@@ -163,7 +296,7 @@ def pages_task(
     chunks: int,
     earlier_fronts: list[str],
 ) -> str:
-    """One chunk of a scanned/handwritten PDF: Claude reads the rendered page images, not the PDF."""
+    """One chunk of a scanned/handwritten PDF: the model reads the rendered page images, not the PDF."""
     out = f"runs/{run_id}/out/result.json"
     extra = (params.get("instructions") or "").strip()
     extra_block = f"\n\nThe student adds: {extra}" if extra else ""
@@ -186,15 +319,15 @@ def pages_task(
     return (
         f"# Task: generate cards for {ws.course.name} from pages {first}–{last} of `{document}` (part {chunk} of {chunks}; the document has {total_pages} pages)\n\n"
         f"`course/{document}` is a scanned, handwritten notebook: every page is a photo with no text layer, and the file is far too large "
-        "for your PDF reader. **Don't open the PDF.** The server rendered the pages of this part to images for you "
+        "for a PDF reader. **Don't open the PDF.** The server rendered the pages of this part to images for you "
         f"(long edge about 1600 px): {names}. The number in each file name is the page number in the PDF.\n\n"
-        f"Open every page image from {first} to {last} with Read, in order, and read it carefully: it is handwriting, so apply the "
+        f"Open every page image from {first} to {last} with Read / read_file, in order, and read it carefully: it is handwriting, so apply the "
         "guidelines' rules for handwritten notes in full (transcribe faithfully, keep the author's notation, and where a word or symbol "
         "can't be read with confidence write `[unclear in notes: read as …]` and list it in the report's `unclear`). Zero omission "
-        "still applies to every page of this part: skipping a page means writing it under `notDone`. Then follow the guidelines' "
-        f"workflow for these pages (plan, write the cards, check them).{ctx}{earlier}{lectures}{extra_block}\n\n"
+        "still applies to every page of this part: skipping a page means writing it under `notDone`. Write clean cards directly; "
+        f"do NOT grep or re-read `result.json` afterwards (the server checks it automatically).{ctx}{earlier}{lectures}{extra_block}\n\n"
         f"Each card's `source` is `{{\"document\": \"{document}\", \"page\": <the PDF page number, as in the file name>}}`.\n\n"
-        f"# Output\n\nWrite `{out}`:\n"
+        f"# Output\n\nWrite `{out}` (or return the JSON directly when schema-constrained):\n"
         '{"cards": [{"front": "...", "back": "...", "label": "Theorem", "lecture": 14, '
         f'"source": {{"document": "{document}", "page": {first}}}, "tags": ["..."], "status": "new"}}], '
         '"report": {"summary": "...", "possibleErrors": [], "unclear": [], "notDone": []}}'
@@ -207,8 +340,29 @@ def fix_prompt(kind: str, run_id: str, errors: list[str]) -> str:
     return (
         f"{marker(kind, f'runs/{run_id}/out')}\n\n"
         f"The server's checks found problems in `runs/{run_id}/out/result.json`:\n\n{listed}{more}\n\n"
-        "Fix every one (keeping the rest of your work) and write the complete file again."
+        f"Read `runs/{run_id}/out/result.json`, fix every listed problem (keeping the rest of your work), "
+        "and write the complete file again (or return the corrected JSON directly when schema-constrained)."
     )
+
+
+def extract_inline_proposals(text: str) -> tuple[str, list[dict] | None]:
+    """Strip any trailing `<!-- mm:proposals [...] -->` block from reply text and parse it.
+
+    Returns (cleaned_text, parsed_proposals_or_None). If the block is present but invalid JSON,
+    returns (cleaned_text, [{"error": "inline proposals block was not valid JSON"}]).
+    """
+    matches = list(_INLINE_PROPOSALS.finditer(text))
+    if not matches:
+        return text, None
+    raw_json = matches[-1].group(1)
+    cleaned = _INLINE_PROPOSALS.sub("", text).strip()
+    try:
+        parsed = json.loads(raw_json)
+    except json.JSONDecodeError:
+        return cleaned, [{"error": "inline proposals block was not valid JSON"}]
+    if isinstance(parsed, dict):
+        parsed = parsed.get("proposals", [parsed])
+    return cleaned, parsed if isinstance(parsed, list) else []
 
 
 def thread_prompt(
@@ -225,7 +379,7 @@ def thread_prompt(
 ) -> str:
     parts = [marker("thread", f"runs/{run_id}/out")]
     if include_context:
-        parts += ["# MathsMaster conversation", context_block(ws)]
+        parts += ["# MathsMaster conversation", chat_context_block(ws)]
         if card_id:
             parts.append(
                 "# This conversation\n\nIt is the thread for one card. You can propose edits to it (or new "
@@ -240,11 +394,11 @@ def thread_prompt(
     if card_id or card:
         parts.append("# The card as it is now\n\n" + _card_block(card, card_id))
     if intent == "explain":
-        parts.append("The student pressed **Explain**: explain this card so it makes sense, using the course notes.")
+        parts.append("The student pressed **Explain**: explain this card clearly so the intuition and every step make sense.")
     elif intent == "check_attempt":
         parts.append(
             "The student pressed **Check my attempt**: read their handwritten attempt (attached) against the card "
-            "and the course. Say what's right, what's missing and where the logic slips, before they grade."
+            "and say what's right, what's missing and where the logic slips, before they grade."
         )
     att = _attachments_block(run_id, attachments)
     if att:
@@ -252,11 +406,12 @@ def thread_prompt(
     if message.strip():
         parts.append("# The student says\n\n" + message.strip())
     parts.append(
-        "# How to answer\n\nReply in the card HTML subset with MathJax (no Markdown, no $). "
-        f"If you propose a change to a card or a new card, also write `runs/{run_id}/out/proposals.json`: "
-        '[{"cardId": "<id, or null for a new card>", "front": "<full new front, or omit>", '
-        '"back": "<full new back, or omit>", "label": "...", "summary": "what changes and why"}]. '
+        "# How to answer\n\nReply directly in card HTML subset with MathJax (no Markdown, no $). "
+        "Do not write any files. If you propose a change to a card or a new card, append a single block at the "
+        "very end of your reply:\n"
+        '<!-- mm:proposals [{"cardId": "<id, or null for a new card>", "front": "<full new front, or omit>", '
+        '"back": "<full new back, or omit>", "label": "...", "summary": "what changes and why"}] -->\n'
         "Edits to existing cards must be additions only unless the student asked for a rewrite. "
-        "Don't write the file if you're not proposing anything."
+        "Omit the block if you're not proposing anything."
     )
     return "\n\n".join(parts)

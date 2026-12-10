@@ -33,18 +33,19 @@ def test_thread_streams_and_resumes(client, auth, settings, fake_runner):
     assert done["message"]["text"] == "Because \\(x = 1\\)." and done["message"]["proposals"] == []
 
     first = fake_runner.requests[0]
-    assert first.resume is False and GUIDELINES.strip() in first.prompt and "ORIGINAL BACK" in first.prompt
-    assert first.effort == ""  # threads use Claude Code's default effort unless configured
+    assert first.resume is False and "ORIGINAL BACK" in first.prompt
+    assert GUIDELINES.strip() not in first.prompt  # lean chat prompt drops 15.5 KB batch card guidelines
+    assert first.model == "claude-sonnet-5-5" and first.effort == "low"
 
     post(client, auth, message="and then?")
     second = fake_runner.requests[1]
     assert second.resume is True and second.session_id == first.session_id
-    assert GUIDELINES.strip() not in second.prompt and "and then?" in second.prompt
+    assert "MathsMaster tutor" not in second.prompt and "and then?" in second.prompt
 
-    # Guidelines changed in the mirror -> context is sent again on the next turn.
-    (settings.mirror_dir / "AI" / "card-guidelines.md").write_text(GUIDELINES + "\nNew rule.\n")
+    # Course ai-instructions.md changed in the mirror -> lean chat context is sent again on the next turn.
+    (settings.mirror_dir / "Courses" / "Linear Algebra" / "ai-instructions.md").write_text("Lectures 1-8 are handwritten.\nNew course rule.\n")
     post(client, auth, message="again")
-    assert "New rule." in fake_runner.requests[2].prompt
+    assert "New course rule." in fake_runner.requests[2].prompt
 
     thread = client.get("/v1/threads/card-1", headers=auth).json()
     assert [m["role"] for m in thread["messages"]] == ["user", "assistant"] * 3
@@ -128,7 +129,7 @@ def test_lost_session_restarts_with_history(client, auth, settings, fake_runner)
     events = post(client, auth, message="second question")
     assert events[-1][0] == "done"
     retry = fake_runner.requests[-1]
-    assert retry.resume is False and "first question" in retry.prompt and GUIDELINES.strip() in retry.prompt
+    assert retry.resume is False and "first question" in retry.prompt and "MathsMaster tutor" in retry.prompt
     assert retry.session_id != fake_runner.requests[0].session_id
 
 

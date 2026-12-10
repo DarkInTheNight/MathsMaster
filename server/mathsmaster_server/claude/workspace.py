@@ -63,9 +63,10 @@ class Workspace:
     def course_dir(self) -> Path:
         return self.root / "course"
 
-    def context_hash(self, adapter: str) -> str:
+    def context_hash(self, adapter: str, *, include_guidelines: bool = True) -> str:
         h = hashlib.sha256()
-        for part in (adapter, self.guidelines, self.instructions):
+        parts = (adapter, self.guidelines, self.instructions) if include_guidelines else (adapter, self.instructions)
+        for part in parts:
             h.update(part.encode())
             h.update(b"\0")
         return h.hexdigest()[:16]

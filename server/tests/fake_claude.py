@@ -49,7 +49,8 @@ def main():
     if out:
         os.makedirs(out, exist_ok=True)
         if kind == "generate_cards":
-            front = "Definition of a $bad$ card" if mode == "bad" and "--resume" not in argv else "Definition of a group"
+            is_fix = ("--resume" in argv) or ("The server's checks found problems" in prompt)
+            front = "Definition of a $bad$ card" if mode == "bad" and not is_fix else "Definition of a group"
             data = {"cards": [{"front": front, "back": "A set \\(G\\) with an associative operation.", "label": "Definition",
                                "lecture": 1, "source": None, "tags": [], "status": "new"}],
                     "report": {"summary": "1 card", "possibleErrors": [], "unclear": [], "notDone": []}}
@@ -58,6 +59,12 @@ def main():
         elif kind == "thread" and "propose" in prompt:
             with open(os.path.join(out, "proposals.json"), "w") as fh:
                 json.dump([{"cardId": "card-1", "back": "ORIGINAL BACK<br>Added line.", "summary": "adds a line"}], fh)
+    if "--json-schema" in argv and "detect numbered questions" in prompt:
+        structured = {"questions": [{"number": 1, "label": "1.", "regions": [{"page": 0, "box": [200, 100, 300, 900]}]}]}
+        reply = json.dumps(structured)
+        emit({"type": "result", "subtype": "success", "is_error": False, "result": reply, "structured_output": structured,
+              "session_id": sid, "total_cost_usd": 0.005, "duration_ms": 15, "num_turns": 1, "usage": {"input_tokens": 10, "output_tokens": 20}})
+        return
     reply = "Here is the reply \\(x\\)."
     for part in ("Here is ", "the reply ", "\\(x\\)."):
         emit({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0,

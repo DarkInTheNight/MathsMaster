@@ -17,13 +17,14 @@ from . import __version__
 from .anki import AnkiImportError
 from .auth import Device, TokenStore
 from .claude.jobs import JobManager
-from .claude.runner import CliRunner, ClaudeRunner, FakeRunner
+from .claude.runner import ClaudeRunner, FakeRunner, RunnerRouter
 from .claude.scan import PdfTools
 from .claude.threads import ThreadManager
 from .claude.workspace import GUIDELINES_REL, ClaudeRequestError, Workspaces
 from .config import Settings
 from .imports import ImportManager
 from .mirror import Mirror, MirrorError
+from .sheets import SheetDetectError, SheetDetector
 from .util import BadPath, valid_id
 
 log = logging.getLogger("mathsmaster")
@@ -78,24 +79,46 @@ class ThreadMessageIn(BaseModel):
     attachments: list[Attachment] = []
 
 
+class SheetPageImageIn(BaseModel):
+    pageIndex: int = Field(..., ge=0, description="0-based PDF page index")
+    widthPt: float = Field(..., gt=0, description="PDF page width in points")
+    heightPt: float = Field(..., gt=0, description="PDF page height in points")
+    mediaType: str = Field("image/jpeg", description="image/jpeg, image/png, or image/webp")
+    data: str = Field(..., description="Base64-encoded rendered page image")
+
+
+class SheetDetectIn(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=255, description="Example sheet file name")
+    pages: list[SheetPageImageIn] = Field(..., min_length=1, max_length=12, description="Rendered sheet pages (max 12, ≤ 15 MB total)")
+
+
 # ----------------------------------------------------------------------------- app
 
-def make_runner(settings: Settings) -> ClaudeRunner:
+def make_router(settings: Settings, runner: ClaudeRunner | RunnerRouter | None = None) -> RunnerRouter:
+    if isinstance(runner, RunnerRouter):
+        return runner
+    if runner is not None:
+        return RunnerRouter(settings, override=runner)
     if settings.claude_runner == "fake":
-        return FakeRunner()
-    return CliRunner(settings.claude_bin)
+        return RunnerRouter(settings, override=FakeRunner())
+    return RunnerRouter(settings)
 
 
-def create_app(settings: Settings, runner: ClaudeRunner | None = None, pdf_tools: PdfTools | None = None) -> FastAPI:
+def create_app(
+    settings: Settings,
+    runner: ClaudeRunner | RunnerRouter | None = None,
+    pdf_tools: PdfTools | None = None,
+) -> FastAPI:
     settings.data_dir.mkdir(parents=True, exist_ok=True)
-    runner = runner or make_runner(settings)
+    router = make_router(settings, runner)
     tokens = TokenStore(settings.tokens_path)
     mirror = Mirror(settings.mirror_dir, settings.data_dir / "mirror-index.json",
                     settings.data_dir / "trash", settings.trash_days)
     workspaces = Workspaces(settings.mirror_dir, settings.data_dir / "workspaces")
     imports = ImportManager(settings.data_dir, settings.mirror_dir, settings.max_upload_bytes, settings.trash_days)
-    jobs = JobManager(settings, workspaces, runner, pdf_tools)
-    threads = ThreadManager(settings, workspaces, runner)
+    jobs = JobManager(settings, workspaces, router, pdf_tools)
+    threads = ThreadManager(settings, workspaces, router)
+    sheets = SheetDetector(settings, router)
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -116,11 +139,12 @@ def create_app(settings: Settings, runner: ClaudeRunner | None = None, pdf_tools
             await jobs.stop()
             await threads.stop()
             await imports.stop()
+            await router.evict_warm()
 
     app = FastAPI(
         title="MathsMaster VPS API",
         version=__version__,
-        description="Backup mirror, Anki import and Claude jobs/threads for the MathsMaster app. "
+        description="Backup mirror, Anki import and AI jobs/threads/sheets for the MathsMaster app. "
         "All /v1 endpoints except /v1/health need `Authorization: Bearer <device token>`. See server/API.md.",
         lifespan=lifespan,
     )
@@ -128,9 +152,11 @@ def create_app(settings: Settings, runner: ClaudeRunner | None = None, pdf_tools
     app.state.mirror = mirror
     app.state.jobs = jobs
     app.state.threads = threads
+    app.state.sheets = sheets
     app.state.imports = imports
     app.state.tokens = tokens
-    app.state.runner = runner
+    app.state.router = router
+    app.state.runner = router.resolve("jobs").runner
 
     @app.exception_handler(ApiError)
     async def _api_error(_req, exc: ApiError):
@@ -142,6 +168,10 @@ def create_app(settings: Settings, runner: ClaudeRunner | None = None, pdf_tools
 
     @app.exception_handler(ClaudeRequestError)
     async def _claude_error(_req, exc: ClaudeRequestError):
+        return _err(exc.status, exc.code, exc.message)
+
+    @app.exception_handler(SheetDetectError)
+    async def _sheet_error(_req, exc: SheetDetectError):
         return _err(exc.status, exc.code, exc.message)
 
     @app.exception_handler(AnkiImportError)
@@ -170,21 +200,19 @@ def create_app(settings: Settings, runner: ClaudeRunner | None = None, pdf_tools
     async def health():
         return {"ok": True}
 
-    @app.get("/v1/status", tags=["meta"], summary="Server, mirror, Claude and queue status")
+    @app.get("/v1/status", tags=["meta"], summary="Server, mirror, AI runners, sheets and queue status")
     async def status(dev: Device = Depends(device)):
+        summary = router.status_summary()
         return {
             "version": __version__,
             "device": {"id": dev.id, "name": dev.name},
             "mirror": mirror.stats(),
             "library": (settings.mirror_dir / "library.json").is_file(),
             "guidelines": (settings.mirror_dir / GUIDELINES_REL).is_file(),
-            "claude": {
-                "runner": runner.name,
-                "available": getattr(runner, "available", lambda: True)(),
-                "model": settings.claude_model,
-            },
+            "claude": summary["claude"],
             "jobs": jobs.counts(),
             "pdf": {"renderer": jobs.pdf_tools.available()},
+            "sheets": summary["sheets"],
         }
 
     # ------------------------------------------------------------------ mirror
@@ -256,13 +284,19 @@ def create_app(settings: Settings, runner: ClaudeRunner | None = None, pdf_tools
             raise ApiError(404, "not_found", "no such finished import")
         return {"deleted": import_id}
 
+    # ------------------------------------------------------------------ sheets
+    @app.post("/v1/sheets/detect-questions", tags=["sheets"],
+              summary="Detect numbered question bounding boxes on rendered example-sheet pages")
+    async def detect_sheet_questions(body: SheetDetectIn, dev: Device = Depends(device)):
+        return await sheets.detect(body.filename, [p.model_dump() for p in body.pages])
+
     # ------------------------------------------------------------------ jobs
     def job_view(job: dict) -> dict:
         view = dict(job)
         view["queuePosition"] = jobs.queue_position(job["id"])
         return view
 
-    @app.post("/v1/jobs", tags=["claude"], status_code=202, summary="Queue a Claude job")
+    @app.post("/v1/jobs", tags=["claude"], status_code=202, summary="Queue an AI job")
     async def create_job(body: JobIn, dev: Device = Depends(device)):
         job = await asyncio.to_thread(
             jobs.create, kind=body.kind, course_id=body.courseId, params=body.params,
@@ -334,7 +368,7 @@ def create_app(settings: Settings, runner: ClaudeRunner | None = None, pdf_tools
             raise ApiError(404, "not_found", "no such run (finished runs are kept for an hour)")
         return sse(run, after)
 
-    @app.delete("/v1/threads/{thread_id}", tags=["claude"], summary="Forget the thread's Claude session (next message starts fresh)")
+    @app.delete("/v1/threads/{thread_id}", tags=["claude"], summary="Forget the thread's AI session (next message starts fresh)")
     async def delete_thread(thread_id: str, dev: Device = Depends(device)):
         if not valid_id(thread_id) or not threads.forget(thread_id):
             raise ApiError(404, "not_found", "no such thread")

@@ -2,7 +2,7 @@
  "openapi": "3.1.0",
  "info": {
   "title": "MathsMaster VPS API",
-  "description": "Backup mirror, Anki import and Claude jobs/threads for the MathsMaster app. All /v1 endpoints except /v1/health need `Authorization: Bearer <device token>`. See server/API.md.",
+  "description": "Backup mirror, Anki import and AI jobs/threads/sheets for the MathsMaster app. All /v1 endpoints except /v1/health need `Authorization: Bearer <device token>`. See server/API.md.",
   "version": "0.1.0"
  },
  "paths": {
@@ -30,7 +30,7 @@
     "tags": [
      "meta"
     ],
-    "summary": "Server, mirror, Claude and queue status",
+    "summary": "Server, mirror, AI runners, sheets and queue status",
     "operationId": "status_v1_status_get",
     "parameters": [
      {
@@ -629,12 +629,69 @@
     }
    }
   },
+  "/v1/sheets/detect-questions": {
+   "post": {
+    "tags": [
+     "sheets"
+    ],
+    "summary": "Detect numbered question bounding boxes on rendered example-sheet pages",
+    "operationId": "detect_sheet_questions_v1_sheets_detect_questions_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SheetDetectIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/v1/jobs": {
    "post": {
     "tags": [
      "claude"
     ],
-    "summary": "Queue a Claude job",
+    "summary": "Queue an AI job",
     "operationId": "create_job_v1_jobs_post",
     "parameters": [
      {
@@ -1067,7 +1124,7 @@
     "tags": [
      "claude"
     ],
-    "summary": "Forget the thread's Claude session (next message starts fresh)",
+    "summary": "Forget the thread's AI session (next message starts fresh)",
     "operationId": "delete_thread_v1_threads__thread_id__delete",
     "parameters": [
      {
@@ -1339,6 +1396,74 @@
      "courseId"
     ],
     "title": "JobIn"
+   },
+   "SheetDetectIn": {
+    "properties": {
+     "filename": {
+      "type": "string",
+      "maxLength": 255,
+      "minLength": 1,
+      "title": "Filename",
+      "description": "Example sheet file name"
+     },
+     "pages": {
+      "items": {
+       "$ref": "#/components/schemas/SheetPageImageIn"
+      },
+      "type": "array",
+      "maxItems": 12,
+      "minItems": 1,
+      "title": "Pages",
+      "description": "Rendered sheet pages (max 12, ≤ 15 MB total)"
+     }
+    },
+    "type": "object",
+    "required": [
+     "filename",
+     "pages"
+    ],
+    "title": "SheetDetectIn"
+   },
+   "SheetPageImageIn": {
+    "properties": {
+     "pageIndex": {
+      "type": "integer",
+      "minimum": 0.0,
+      "title": "Pageindex",
+      "description": "0-based PDF page index"
+     },
+     "widthPt": {
+      "type": "number",
+      "exclusiveMinimum": 0.0,
+      "title": "Widthpt",
+      "description": "PDF page width in points"
+     },
+     "heightPt": {
+      "type": "number",
+      "exclusiveMinimum": 0.0,
+      "title": "Heightpt",
+      "description": "PDF page height in points"
+     },
+     "mediaType": {
+      "type": "string",
+      "title": "Mediatype",
+      "description": "image/jpeg, image/png, or image/webp",
+      "default": "image/jpeg"
+     },
+     "data": {
+      "type": "string",
+      "title": "Data",
+      "description": "Base64-encoded rendered page image"
+     }
+    },
+    "type": "object",
+    "required": [
+     "pageIndex",
+     "widthPt",
+     "heightPt",
+     "data"
+    ],
+    "title": "SheetPageImageIn"
    },
    "ThreadMessageIn": {
     "properties": {
