@@ -28,6 +28,24 @@ extension View {
                                       enabled: Bool = true, label: String = "Delete", @ViewBuilder extra: () -> Extra) -> some View {
         modifier(LongPressDelete(make: request, trigger: trigger, enabled: enabled, label: label, extra: extra()))
     }
+
+    /// Presents a single hoisted delete-confirmation alert for a container (such as a `List`) whose rows use plain
+    /// `.contextMenu` actions instead of `.longPressDelete`. Keeping `.alert` off individual `ForEach` rows avoids
+    /// SwiftUI/UIKit `List` cell-recycling glitches.
+    func deleteConfirmation(_ pending: Binding<DeleteRequest?>) -> some View {
+        alert(
+            pending.wrappedValue?.title ?? "",
+            isPresented: Binding(get: { pending.wrappedValue != nil }, set: { if !$0 { pending.wrappedValue = nil } }),
+            presenting: pending.wrappedValue
+        ) { request in
+            Button(request.confirmLabel, role: .destructive) {
+                Task { await request.perform() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { request in
+            Text(request.message)
+        }
+    }
 }
 
 private struct LongPressDelete<Extra: View>: ViewModifier {

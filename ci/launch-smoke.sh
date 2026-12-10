@@ -44,23 +44,99 @@ APP=$(find "${SMOKE_DD:-$RUNNER_TEMP/dd-smoke}/Build/Products" -maxdepth 2 -name
 echo "App: $APP"
 xcrun simctl install "$UDID" "$APP"
 
-# A small fixture library (one course in the current term), like a real first-week library.
+# A realistic multi-year, multi-term fixture library matching the owner's shape:
+# Part IB 2026–27 (5 Michaelmas + 6 Lent) and Part IA 2025–26 (4 Michaelmas + 4 Lent + 2 Easter).
 LIB="$RUNNER_TEMP/smoke-library"
-rm -rf "$LIB"; mkdir -p "$LIB/Courses/Test Course/Lecture notes" "$LIB/Courses/Test Course/Example sheets" \
-  "$LIB/Courses/Test Course/Notebooks" "$LIB/Reviews" "$LIB/Logs" "$LIB/Inbox/jobs" "$LIB/AI" "$LIB/Exports"
-Y=$(date +%Y)
-cat > "$LIB/library.json" <<JSON
-{ "courses": [ { "archived": false, "colour": "indigo", "folder": "Courses/Test Course",
-    "id": "11111111-1111-1111-1111-111111111111", "lectures": 16, "name": "Test Course", "order": 0,
-    "term": "michaelmas", "yearID": "22222222-2222-2222-2222-222222222222" } ],
-  "createdAt": "${Y}-01-01T00:00:00Z", "libraryID": "33333333-3333-3333-3333-333333333333",
-  "name": "MathsMaster", "schemaVersion": 1,
-  "years": [ { "id": "22222222-2222-2222-2222-222222222222", "name": "Part IB",
-    "terms": [ { "name": "michaelmas", "start": "$((Y-1))-10-01", "end": "$((Y+1))-12-31" },
-               { "name": "lent", "start": "$((Y+2))-01-19", "end": "$((Y+2))-03-19" },
-               { "name": "easter", "start": "$((Y+2))-04-27", "end": "$((Y+2))-06-18" } ] } ] }
-JSON
-echo '{ "id": "11111111-1111-1111-1111-111111111111", "name": "Test Course", "schemaVersion": 1 }' > "$LIB/Courses/Test Course/course.json"
+rm -rf "$LIB"
+mkdir -p "$LIB/Reviews" "$LIB/Logs" "$LIB/Inbox/jobs" "$LIB/AI" "$LIB/Exports"
+python3 - "$LIB" <<'PY'
+import json, os, sys
+
+lib = sys.argv[1]
+ia_year = "22222222-2222-2222-2222-222222222025"
+ib_year = "22222222-2222-2222-2222-222222222026"
+
+specs = [
+    # Part IB 2026–27 Michaelmas (5) — Linear Algebra is first so single-course smoke screens use it
+    (ib_year, "partIB", "michaelmas", 0, "teal",   24, "Linear Algebra"),
+    (ib_year, "partIB", "michaelmas", 1, "amber",  24, "Analysis II"),
+    (ib_year, "partIB", "michaelmas", 2, "coral",  24, "Methods"),
+    (ib_year, "partIB", "michaelmas", 3, "violet", 16, "Quantum Mechanics"),
+    (ib_year, "partIB", "michaelmas", 4, "sky",    12, "Markov Chains"),
+    # Part IB 2026–27 Lent (6)
+    (ib_year, "partIB", "lent",       1, "green",  16, "Topological Spaces"),
+    (ib_year, "partIB", "lent",       2, "rose",   16, "Complex Analysis"),
+    (ib_year, "partIB", "lent",       3, "slate",  16, "Electromagnetism"),
+    (ib_year, "partIB", "lent",       4, "orange", 16, "Fluid Dynamics"),
+    (ib_year, "partIB", "lent",       5, "olive",  16, "Numerical Analysis"),
+    (ib_year, "partIB", "lent",       6, "plum",   16, "Statistics"),
+    # Part IA 2025–26 Michaelmas (4)
+    (ia_year, "partIA", "michaelmas", 5, "indigo", 24, "Vectors and Matrices"),
+    (ia_year, "partIA", "michaelmas", 6, "teal",   24, "Groups"),
+    (ia_year, "partIA", "michaelmas", 7, "amber",  24, "Numbers and Sets"),
+    (ia_year, "partIA", "michaelmas", 8, "coral",  24, "Differential Equations"),
+    # Part IA 2025–26 Lent (4)
+    (ia_year, "partIA", "lent",       0, "indigo", 24, "Probability"),
+    (ia_year, "partIA", "lent",       7, "violet", 24, "Analysis I"),
+    (ia_year, "partIA", "lent",       8, "sky",    24, "Vector Calculus"),
+    (ia_year, "partIA", "lent",       9, "green",  24, "Dynamics and Relativity"),
+    # Part IA 2025–26 Easter (2)
+    (ia_year, "partIA", "easter",     0, "rose",   12, "Variational Principles"),
+    (ia_year, "partIA", "easter",     1, "slate",  12, "Optimisation"),
+]
+
+courses = []
+for i, (year_id, part, term, order, colour, lectures, name) in enumerate(specs, start=1):
+    cid = f"11111111-1111-1111-1111-{i:012d}"
+    folder = f"Courses/{name}"
+    for shelf in ("Lecture notes", "Example sheets", "Notebooks"):
+        os.makedirs(os.path.join(lib, folder, shelf), exist_ok=True)
+    with open(os.path.join(lib, folder, "course.json"), "w") as f:
+        json.dump({"id": cid, "name": name, "schemaVersion": 1}, f)
+    courses.append({
+        "archived": False,
+        "colour": colour,
+        "folder": folder,
+        "id": cid,
+        "lectures": lectures,
+        "name": name,
+        "order": order,
+        "part": part,
+        "term": term,
+        "yearID": year_id,
+    })
+
+manifest = {
+    "catalogueVersion": 4,
+    "courses": courses,
+    "createdAt": "2026-01-01T00:00:00Z",
+    "libraryID": "33333333-3333-3333-3333-333333333333",
+    "name": "MathsMaster",
+    "schemaVersion": 1,
+    "years": [
+        {
+            "id": ia_year,
+            "name": "2025–26",
+            "terms": [
+                {"name": "michaelmas", "start": "2025-10-07", "end": "2025-12-05"},
+                {"name": "lent",       "start": "2026-01-20", "end": "2026-03-20"},
+                {"name": "easter",     "start": "2026-04-28", "end": "2026-06-19"},
+            ],
+        },
+        {
+            "id": ib_year,
+            "name": "Part IB 2026–27",
+            "terms": [
+                {"name": "michaelmas", "start": "2026-10-06", "end": "2026-12-04"},
+                {"name": "lent",       "start": "2027-01-19", "end": "2027-03-19"},
+                {"name": "easter",     "start": "2027-04-27", "end": "2027-06-18"},
+            ],
+        },
+    ],
+}
+with open(os.path.join(lib, "library.json"), "w") as f:
+    json.dump(manifest, f, indent=2)
+PY
 
 CRASHDIR="$HOME/Library/Logs/DiagnosticReports"
 FAIL=0
@@ -85,21 +161,26 @@ run() { # name, extra env
 run first-launch ""
 run with-library "$LIB"
 # Extra screens for the PR screenshots (MM_SMOKE_SCREEN is a CI-only hook, inert on a device).
-for screen in course notebook sheetchoose sheet sheetprint review cards inbox thread anki; do run "screen-$screen" "$LIB" "$screen"; done
+for screen in sidebar-ib sidebar-ia course notebook sheetchoose sheet sheetprint review cards inbox thread anki; do run "screen-$screen" "$LIB" "$screen"; done
 # Typing test: the course page's New notebook sheet opens with the in-app keyboard, which types
 # "Smoke typed" key by key (same code path as a tap) and presses Done ~20 s after the keys, after the
 # screenshot. The notebook must then exist in the library. (The system keyboard can't be tested here:
 # the simulator's hardware keyboard hides it, and the Playgrounds bug only exists on the iPad.)
 run "screen-typing" "$LIB" "typing"
-TYPED="$LIB/Courses/Test Course/Notebooks/Smoke typed.mmnote/document.json"
+TYPED="$LIB/Courses/Linear Algebra/Notebooks/Smoke typed.mmnote/document.json"
 for _ in $(seq 1 30); do [ -f "$TYPED" ] && break; sleep 1; done
 if [ -f "$TYPED" ]; then echo "Typing test: created '$TYPED'"
-else echo "::error::Typing test: no notebook 'Smoke typed' was created with the in-app keyboard"; ls -la "$LIB/Courses/Test Course/Notebooks"; FAIL=1; fi
+else echo "::error::Typing test: no notebook 'Smoke typed' was created with the in-app keyboard"; ls -la "$LIB/Courses/Linear Algebra/Notebooks"; FAIL=1; fi
 mkdir -p "$OUT/screenshots"
 cp "$OUT/first-launch.png" "$OUT/screenshots/1-welcome.png" 2>/dev/null
 cp "$OUT/with-library.png" "$OUT/screenshots/2-today.png" 2>/dev/null
-i=3; for screen in course notebook sheetchoose sheet sheetprint review cards inbox thread anki typing; do cp "$OUT/screen-$screen.png" "$OUT/screenshots/$i-$screen.png" 2>/dev/null; i=$((i+1)); done
+i=3; for screen in sidebar-ib sidebar-ia course notebook sheetchoose sheet sheetprint review cards inbox thread anki typing; do cp "$OUT/screen-$screen.png" "$OUT/screenshots/$i-$screen.png" 2>/dev/null; i=$((i+1)); done
 xcrun simctl spawn "$UDID" log show --last 3m --style compact --predicate 'process == "MathsMaster2"' > "$OUT/app-log.txt" 2>/dev/null
+if grep -q "List failed to visit cell content" "$OUT/app-log.txt"; then
+  echo "::error::SwiftUI List logged empty-cell fault ('List failed to visit cell content')"
+  grep -n "List failed to visit cell content" "$OUT/app-log.txt" | head -20
+  FAIL=1
+fi
 tail -80 "$OUT/app-log.txt"
 xcrun simctl shutdown "$UDID"; xcrun simctl delete "$UDID"
 exit $FAIL

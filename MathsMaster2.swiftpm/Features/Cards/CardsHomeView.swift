@@ -87,10 +87,13 @@ struct CardBrowserView: View {
     let courseID: UUID?
     @Environment(CardStore.self) private var store
     @Environment(LibraryStore.self) private var library
+    @Environment(DeleteActions.self) private var actions
     @State private var search = ""
     @State private var editing: Card?
     @State private var thread: ThreadRequest?
     @State private var filter: Filter = .all
+    /// Hoisted out of `ForEach` rows so no `List` cell hosts its own `.alert` modifier.
+    @State private var pendingDelete: DeleteRequest?
     enum Filter: String, CaseIterable { case all = "All", flagged = "Flagged", suspended = "Suspended", new = "New" }
 
     private var shown: [Card] {
@@ -119,7 +122,8 @@ struct CardBrowserView: View {
                 .pickerStyle(.segmented)
             ForEach(shown) { card in
                 CardBrowserRow(card: card, courseName: library.manifest.course(card.courseID)?.name ?? "",
-                               onEdit: { editing = card }, onThread: { thread = ThreadRequest(cardID: card.id) })
+                               onEdit: { editing = card }, onThread: { thread = ThreadRequest(cardID: card.id) },
+                               onDelete: { afterMenu in askDelete(actions.request(for: card), afterMenu: afterMenu) })
             }
         }
         .navigationTitle(courseID.flatMap { library.manifest.course($0)?.name } ?? "All cards")
@@ -131,6 +135,18 @@ struct CardBrowserView: View {
         }
         .sheet(item: $editing) { card in CardEditorView(card: card) { _ in } }
         .fullScreenCover(item: $thread) { CardThreadView(request: $0) }
+        .deleteConfirmation($pendingDelete)
+    }
+
+    private func askDelete(_ request: DeleteRequest, afterMenu: Bool) {
+        if afterMenu {
+            Task {
+                try? await Task.sleep(for: .milliseconds(250))
+                pendingDelete = request
+            }
+        } else {
+            pendingDelete = request
+        }
     }
 }
 
@@ -140,9 +156,8 @@ private struct CardBrowserRow: View {
     let courseName: String
     let onEdit: () -> Void
     let onThread: () -> Void
+    let onDelete: (_ afterMenu: Bool) -> Void
     @Environment(CardStore.self) private var store
-    @Environment(DeleteActions.self) private var actions
-    @State private var confirmingDelete = false
 
     var body: some View {
         Button(action: onEdit) {
@@ -159,15 +174,16 @@ private struct CardBrowserRow: View {
             }
         }
         .buttonStyle(.plain)
-        .longPressDelete(actions.request(for: card), trigger: $confirmingDelete) {
+        .contextMenu {
             Button(action: onThread) { Label("Talk to Claude about this card", systemImage: "bubble.left.and.bubble.right") }
             Button { toggle { $0.flagged.toggle() } } label: { Label(card.flagged ? "Remove flag" : "Flag", systemImage: "flag") }
             Button { toggle { $0.suspended.toggle() } } label: { Label(card.suspended ? "Unsuspend" : "Suspend", systemImage: "pause") }
+            Button(role: .destructive) { onDelete(true) } label: { Label("Delete", systemImage: "trash") }
         }
         .swipeActions {
             Button { onThread() } label: { Label("Claude", systemImage: "sparkles") }.tint(Theme.accent)
             // Not role: .destructive: the card stays until the confirmation is accepted.
-            Button { confirmingDelete = true } label: { Label("Delete", systemImage: "trash") }.tint(.red)
+            Button { onDelete(false) } label: { Label("Delete", systemImage: "trash") }.tint(.red)
             Button { toggle { $0.suspended.toggle() } } label: { Label("Suspend", systemImage: "pause") }
             Button { toggle { $0.flagged.toggle() } } label: { Label("Flag", systemImage: "flag") }.tint(Theme.hard)
         }
