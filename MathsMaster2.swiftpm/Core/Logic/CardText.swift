@@ -256,12 +256,16 @@ enum CardText {
     /// Best-effort LaTeX-to-Unicode converter for compact 1-2 line previews (never for full card/chat rendering).
     static func latexToUnicode(_ text: String) -> String {
         var s = text
-        // Strip math delimiters (including double-escaped forms)
-        for d in ["\\\\(", "\\\\)", "\\\\[", "\\\\]", "\\(", "\\)", "\\[", "\\]", "$$"] {
+        // Strip inline math delimiters cleanly (no extra spaces inside parens like (\(n=2\)) -> (n=2))
+        for d in ["\\\\(", "\\\\)", "\\(", "\\)"] {
+            s = s.replacingOccurrences(of: d, with: "")
+        }
+        // Display delimiters get a space so adjacent words never glue together
+        for d in ["\\\\[", "\\\\]", "\\[", "\\]", "$$"] {
             s = s.replacingOccurrences(of: d, with: " ")
         }
         // Strip safe paired single-$ delimiters without touching escaped \$
-        s = replaceRegex(s, pattern: #"(?<!\\)\$([^$\n]+?)(?<!\\)\$"#) { " \($0[1]) " }
+        s = replaceRegex(s, pattern: #"(?<!\\)\$([^$\n]+?)(?<!\\)\$"#) { $0[1] }
 
         // Strip \begin{env} / \end{env}
         s = s.replacingOccurrences(of: #"\\(begin|end)\{[^}]*\}"#, with: " ", options: .regularExpression)
