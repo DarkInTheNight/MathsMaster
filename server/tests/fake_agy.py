@@ -24,8 +24,24 @@ def main():
     mode = os.environ.get("FAKE_AGY_MODE", "ok")
     log = os.environ.get("FAKE_AGY_LOG")
     model = argv[argv.index("--model") + 1] if "--model" in argv else "gemini-4-neon-low"
+    effort = argv[argv.index("--effort") + 1] if "--effort" in argv else ""
     conv_id = argv[argv.index("--conversation") + 1] if "--conversation" in argv else str(uuid.uuid4())
     has_schema = "--json-schema" in argv
+
+    for suffix in ("none", "low", "medium", "high", "xhigh", "max"):
+        if effort and model.lower().endswith(f"-{suffix}") and effort.lower() != suffix:
+            emit({
+                "event": "result",
+                "result": {
+                    "conversation_id": conv_id,
+                    "status": "ERROR",
+                    "response": "",
+                    "error": f'invalid model selection (--model "{model}" --effort "{effort}"): --model {model} conflicts with --effort={effort}',
+                    "duration_seconds": 0.01,
+                    "num_turns": 0,
+                },
+            })
+            return
 
     emit({
         "event": "init",

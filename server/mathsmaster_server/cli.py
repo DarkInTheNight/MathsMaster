@@ -135,15 +135,19 @@ def _doctor(settings: Settings, live: bool) -> int:
                     resume=False,
                     model=jobs_lane.model,
                     tools="Read",
-                    effort="low",
+                    effort=jobs_lane.effort if jobs_lane.provider == "agy" else "low",
                     timeout_s=180,
                     extra_args=jobs_lane.extra_args,
                     no_session_persistence=True,
                     disable_auto_memory=True,
                 )
-                async for ev in jobs_lane.runner.run(req):
-                    if ev.type in ("result", "error"):
-                        return ev
+                agen = jobs_lane.runner.run(req)
+                try:
+                    async for ev in agen:
+                        if ev.type in ("result", "error"):
+                            return ev
+                finally:
+                    await agen.aclose()
         ev = asyncio.run(ping())
         label = "Antigravity CLI" if jobs_lane.provider == "agy" else "Claude Code"
         if ev is None:
