@@ -178,16 +178,30 @@ struct VPSClient: Sendable {
         _ = try await raw("DELETE", "/v1/imports/" + Self.encodedSegment(id))
     }
 
+    // MARK: Example sheets
+
+    /// `POST /v1/sheets/detect-questions`: fast vision-based question bounding-box detection (15 s timeout).
+    func detectSheetQuestions(filename: String, pages: [VPSSheetPageImage], timeout: TimeInterval = 15) async throws -> VPSSheetDetectResponse {
+        let payload = VPSSheetDetectRequest(filename: filename, pages: pages)
+        return try await json(
+            VPSSheetDetectResponse.self, "POST", "/v1/sheets/detect-questions",
+            body: .data(try JSONCoding.encode(payload, pretty: false)),
+            headers: ["Content-Type": "application/json"],
+            timeout: timeout
+        )
+    }
+
     // MARK: Plumbing
 
     private func request(_ method: String, _ pathAndQuery: String, authorised: Bool = true,
-                         body: Data? = nil, headers: [String: String] = [:]) throws -> URLRequest {
+                         body: Data? = nil, headers: [String: String] = [:], timeout: TimeInterval? = nil) throws -> URLRequest {
         var base = configuration.baseURL.absoluteString
         while base.hasSuffix("/") { base.removeLast() }
         guard let url = URL(string: base + pathAndQuery) else { throw VPSError.invalidURL(base + pathAndQuery) }
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.httpBody = body
+        if let timeout { request.timeoutInterval = timeout }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if authorised {
             guard let token = configuration.token, !token.isEmpty else { throw VPSError.unauthorized("No token set.") }
@@ -198,9 +212,9 @@ struct VPSClient: Sendable {
     }
 
     private func raw(_ method: String, _ pathAndQuery: String, authorised: Bool = true,
-                     body: VPSRequestBody = .none, headers: [String: String] = [:],
+                     body: VPSRequestBody = .none, headers: [String: String] = [:], timeout: TimeInterval? = nil,
                      onUploadProgress: (@Sendable (Int64, Int64) -> Void)? = nil) async throws -> VPSResponse {
-        let urlRequest = try request(method, pathAndQuery, authorised: authorised, headers: headers)
+        let urlRequest = try request(method, pathAndQuery, authorised: authorised, headers: headers, timeout: timeout)
         let response: VPSResponse
         do {
             if case .file(let file) = body, let onUploadProgress {
@@ -216,10 +230,10 @@ struct VPSClient: Sendable {
     }
 
     private func json<T: Decodable>(_ type: T.Type, _ method: String, _ pathAndQuery: String, authorised: Bool = true,
-                                    body: VPSRequestBody = .none, headers: [String: String] = [:],
+                                    body: VPSRequestBody = .none, headers: [String: String] = [:], timeout: TimeInterval? = nil,
                                     onUploadProgress: (@Sendable (Int64, Int64) -> Void)? = nil) async throws -> T {
         let response = try await raw(method, pathAndQuery, authorised: authorised, body: body, headers: headers,
-                                     onUploadProgress: onUploadProgress)
+                                     timeout: timeout, onUploadProgress: onUploadProgress)
         do {
             return try JSONCoding.decode(type, from: response.body)
         } catch {

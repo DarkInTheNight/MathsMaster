@@ -191,20 +191,31 @@ struct SheetQuestion: Codable, Hashable, Identifiable, Sendable {
     var status: QuestionStatus = .notStarted
     /// Where the question is on the question PDF (a cache of `SheetLayout.regions`), so it can be shown as a cropped image.
     var regions: [QuestionRegion] = []
+    /// Optional display label when the sheet marks a question specially (e.g. "11*", "12†").
+    var label: String?
 
-    init(number: Int, status: QuestionStatus = .notStarted, regions: [QuestionRegion] = []) {
+    var displayTitle: String {
+        if let label, !label.isEmpty {
+            return label.lowercased().hasPrefix("q") ? label : "Q\(label)"
+        }
+        return "Q\(number)"
+    }
+
+    init(number: Int, status: QuestionStatus = .notStarted, regions: [QuestionRegion] = [], label: String? = nil) {
         self.number = number
         self.status = status
         self.regions = regions
+        self.label = label
     }
 
-    enum CodingKeys: String, CodingKey { case number, status, regions }
+    enum CodingKeys: String, CodingKey { case number, status, regions, label }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         number = try c.decode(Int.self, forKey: .number)
         status = try c.decodeIfPresent(QuestionStatus.self, forKey: .status) ?? .notStarted
         regions = try c.decodeIfPresent([QuestionRegion].self, forKey: .regions) ?? []
+        label = try c.decodeIfPresent(String.self, forKey: .label)
     }
 }
 

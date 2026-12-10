@@ -37,6 +37,10 @@ final class MockVPSServer: @unchecked Sendable {
     var importRunningPolls = 0
     /// Imports end `failed` with this error.
     var importFailure: VPSRemoteFailure?
+    /// Whether `POST /v1/sheets/detect-questions` is available on the mock server (false returns 404).
+    var sheetDetectAvailable = true
+    /// Custom response for `POST /v1/sheets/detect-questions` (nil returns a sample 2-question response).
+    var sheetDetectResponse: VPSSheetDetectResponse?
 
     init(token: String = "mm_test_token") { self.token = token }
 
@@ -101,6 +105,8 @@ final class MockVPSServer: @unchecked Sendable {
             return Reply(status: 200, headers: ["Content-Type": "application/octet-stream"], body: data)
         case ("DELETE", _) where parts.count == 3 && parts[1] == "imports":
             return imports.removeValue(forKey: parts[2]) == nil ? error(404, "not_found", "No such import.") : Reply(status: 204)
+        case ("POST", ["v1", "sheets", "detect-questions"]):
+            return detectSheetQuestions(body)
         default: return error(404, "not_found", "No such endpoint.")
         }
     }
@@ -114,8 +120,29 @@ final class MockVPSServer: @unchecked Sendable {
          "mirror": {"files": \(files.count), "bytes": \(bytes), "lastUpload": "2026-11-22T09:14:03.120Z"},
          "library": \(files["library.json"] != nil), "guidelines": \(files["AI/card-guidelines.md"] != nil),
          "claude": {"runner": "cli", "available": \(claudeAvailable), "model": "claude-opus-5-5"},
-         "jobs": {"queued": 0, "running": 0}, "pdf": {"renderer": \(pdfRenderer)}}
+         "jobs": {"queued": 0, "running": 0}, "pdf": {"renderer": \(pdfRenderer)},
+         "sheets": {"aiDetect": \(sheetDetectAvailable), "provider": "mock"}}
         """)
+    }
+
+    private func detectSheetQuestions(_ body: Data?) -> Reply {
+        guard sheetDetectAvailable else {
+            return error(404, "not_found", "Sheet detection is not enabled on this server.")
+        }
+        guard let body, let req = try? JSONCoding.decode(VPSSheetDetectRequest.self, from: body), !req.pages.isEmpty else {
+            return error(422, "invalid_request", "pages must be non-empty")
+        }
+        let response = sheetDetectResponse ?? VPSSheetDetectResponse(
+            provider: "mock",
+            model: "mock-vision",
+            durationMs: 120,
+            questions: [
+                VPSSheetDetectedQuestion(number: 1, label: "1.", regions: [VPSSheetDetectedRegion(page: 0, x: 58, y: 160, width: 480, height: 80)]),
+                VPSSheetDetectedQuestion(number: 2, label: "2*", regions: [VPSSheetDetectedRegion(page: 0, x: 58, y: 250, width: 480, height: 110)]),
+            ]
+        )
+        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        return Reply(status: 200, body: data)
     }
 
     private func entry(_ path: String) -> String {

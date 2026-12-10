@@ -278,4 +278,30 @@ private func urlSessionClient(_ server: MockVPSServer?, token: String? = "mm_tes
         #expect(SSEParser.threadEvent(name: "delta", data: event?.data ?? "") == .delta("a"))
         #expect(parser.feed("") == nil)
     }
+
+    @Test func sheetQuestionDetectionDecodesAndHandles404Gracefully() async throws {
+        let server = MockVPSServer()
+        let client = makeClient(server)
+        let pageImg = VPSSheetPageImage(pageIndex: 0, widthPt: 595, heightPt: 842, jpegData: Data([0xFF, 0xD8, 0xFF]))
+        let response = try await client.detectSheetQuestions(filename: "V+M ES1.pdf", pages: [pageImg])
+        #expect(server.requests.last == "POST /v1/sheets/detect-questions")
+        #expect(response.questions.count == 2)
+
+        let pageBand = SheetPageBand(width: 595, height: 842, left: 58, right: 537, top: 60, bottom: 760)
+        let layout = response.toSheetLayout(pageBands: [pageBand])
+        #expect(layout.source == .ai)
+        #expect(layout.questionNumbers == [1, 2])
+        #expect(layout.band(of: 1)?.label == nil)   // trivial "1." normalised away
+        #expect(layout.band(of: 2)?.label == "2*")  // starred label preserved
+
+        // Older server without the endpoint returns 404 so the app can fall back to local detection.
+        server.sheetDetectAvailable = false
+        do {
+            _ = try await client.detectSheetQuestions(filename: "V+M ES1.pdf", pages: [pageImg])
+            Issue.record("expected 404")
+        } catch let error as VPSError {
+            if case .server(let status, _, _) = error { #expect(status == 404) }
+            else { Issue.record("expected .server(404), got \(error)") }
+        }
+    }
 }

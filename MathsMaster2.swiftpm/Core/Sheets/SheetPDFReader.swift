@@ -18,8 +18,13 @@ enum SheetPDFReader {
             var lines: [SheetTextLine] = []
             if let whole = page.selection(for: media) {
                 for line in whole.selectionsByLine() {
-                    guard let text = line.string, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                    guard let raw = line.string else { continue }
+                    let text = raw.replacingOccurrences(of: "\r\n", with: " ")
+                        .replacingOccurrences(of: "\n", with: " ")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !text.isEmpty else { continue }
                     let b = line.bounds(for: page)
+                    guard b.width > 0 || b.height > 0 else { continue }
                     // PDF space has its origin bottom-left; the sheet layout's is top-left.
                     lines.append(SheetTextLine(text, x: Double(b.minX - media.minX), y: Double(media.maxY - b.maxY),
                                                width: Double(b.width), height: Double(b.height)))

@@ -75,6 +75,9 @@ struct VPSStatus: Codable, Hashable, Sendable {
     /// `renderer`: the server can read scanned PDFs (poppler-utils installed).
     struct PDF: Codable, Hashable, Sendable { var renderer: Bool? }
     var pdf: PDF?
+    /// Vision-based example sheet question detection capability.
+    struct Sheets: Codable, Hashable, Sendable { var aiDetect: Bool?; var provider: String? }
+    var sheets: Sheets?
 
     /// Claude features need a signed-in Claude Code plus the mirrored library and guidelines.
     var claudeReady: Bool { (claude?.available ?? false) && (library ?? false) && (guidelines ?? false) }
@@ -332,4 +335,76 @@ struct VPSImportStatus: Codable, Hashable, Sendable {
     var decks: [Deck]?
     var warnings: [JSONValue]?
     var error: VPSRemoteFailure?
+}
+
+// MARK: Example sheet question detection
+
+/// One rendered page of an example sheet sent to `POST /v1/sheets/detect-questions`.
+struct VPSSheetPageImage: Codable, Hashable, Sendable {
+    var pageIndex: Int
+    var widthPt: Double
+    var heightPt: Double
+    var mediaType: String
+    var data: String
+
+    init(pageIndex: Int, widthPt: Double, heightPt: Double, jpegData: Data) {
+        self.pageIndex = pageIndex
+        self.widthPt = widthPt
+        self.heightPt = heightPt
+        self.mediaType = "image/jpeg"
+        self.data = jpegData.base64EncodedString()
+    }
+}
+
+/// Request body for `POST /v1/sheets/detect-questions`.
+struct VPSSheetDetectRequest: Codable, Hashable, Sendable {
+    var filename: String
+    var pages: [VPSSheetPageImage]
+}
+
+struct VPSSheetDetectedRegion: Codable, Hashable, Sendable {
+    var page: Int
+    var x: Double
+    var y: Double
+    var width: Double
+    var height: Double
+}
+
+struct VPSSheetDetectedQuestion: Codable, Hashable, Sendable {
+    var number: Int
+    var label: String?
+    var regions: [VPSSheetDetectedRegion]
+}
+
+/// Response body from `POST /v1/sheets/detect-questions`.
+struct VPSSheetDetectResponse: Codable, Hashable, Sendable {
+    var provider: String?
+    var model: String?
+    var durationMs: Int?
+    var questions: [VPSSheetDetectedQuestion]
+
+    /// Converts the server's detected bounding boxes into a `SheetLayout` clamped to each page's dimensions.
+    func toSheetLayout(pageBands: [SheetPageBand]) -> SheetLayout {
+        let bands: [QuestionBand] = questions.compactMap { q in
+            let valid: [QuestionRegion] = q.regions.compactMap { r in
+                guard pageBands.indices.contains(r.page) else { return nil }
+                let page = pageBands[r.page]
+                let x = max(0, min(page.width - 4, r.x))
+                let y = max(0, min(page.height - 4, r.y))
+                let width = max(4, min(page.width - x, r.width))
+                let height = max(4, min(page.height - y, r.height))
+                return QuestionRegion(page: r.page, rect: Rect(x: x, y: y, width: width, height: height))
+            }.sorted { ($0.page, $0.rect.y) < ($1.page, $1.rect.y) }
+            guard !valid.isEmpty else { return nil }
+            let cleanLabel: String? = {
+                guard let raw = q.label?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+                // Omit trivial labels like "1", "1.", "Q1" so the UI uses standard "Q1" unless specially marked (e.g. "11*").
+                let stripped = raw.trimmingCharacters(in: CharacterSet(charactersIn: ".)"))
+                if stripped == "\(q.number)" || stripped.lowercased() == "q\(q.number)" { return nil }
+                return stripped
+            }()
+            return QuestionBand(number: q.number, label: cleanLabel, regions: valid)
+        }.sorted { $0.number < $1.number }
+        return SheetLayout(pages: pageBands, bands: bands, edited: false, source: .ai)
+    }
 }
