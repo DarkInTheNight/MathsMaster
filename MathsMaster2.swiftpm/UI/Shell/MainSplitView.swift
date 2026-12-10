@@ -81,6 +81,13 @@ struct MainSplitView: View {
         case "review":
             try? await Task.sleep(for: .milliseconds(400))
             path = [.review(.all)]
+        case "math-card":
+            if let prob = library.manifest.courses.first(where: { $0.name == "Probability" }) ?? course {
+                let sample = SmokeMathSamples.probabilityCard(courseID: prob.id)
+                await cardStore.save(sample)
+                try? await Task.sleep(for: .milliseconds(400))
+                path = [.review(.course(prob.id))]
+            }
         case "notebook":
             if let course {
                 selection = .course(course.id)

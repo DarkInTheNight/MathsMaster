@@ -48,6 +48,9 @@ struct ReviewSessionView: View {
             queue = store.queue(scope: scope)
             started = true
             shownAt = Date()
+            if ProcessInfo.processInfo.environment["MM_SMOKE_SCREEN"] == "math-card" {
+                revealed = true
+            }
         }
         .sheet(item: $editing) { card in
             CardEditorView(card: card) { _ in }
@@ -125,10 +128,20 @@ struct ReviewSessionView: View {
     }
 
     private func frontPane(_ card: Card, media: URL?) -> some View {
-        ZStack(alignment: .topTrailing) {
-            CardWebView(html: card.front, mediaFolder: media, fontSize: 24)
-            Text(card.label.displayName).font(.caption.weight(.semibold)).padding(.horizontal, 10).padding(.vertical, 4)
-                .background(Theme.accentSoft, in: Capsule()).foregroundStyle(Theme.accent).padding(10)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(card.label.displayName)
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(Theme.accentSoft, in: Capsule())
+                    .foregroundStyle(Theme.accent)
+                Spacer()
+                if !revealed {
+                    Text("Tap to reveal").font(.caption).foregroundStyle(Theme.ink2)
+                }
+            }
+            .padding(.horizontal, 18).padding(.top, 10)
+            CardWebView(html: card.front, mediaFolder: media, fontSize: 21, bottomPadding: 16)
         }
         .contentShape(Rectangle())
         .onTapGesture { if !revealed { reveal() } }
@@ -149,7 +162,7 @@ struct ReviewSessionView: View {
                     }.padding(.horizontal, 12).padding(.vertical, 6)
                 }
             }
-            CardWebView(html: card.back, mediaFolder: media, scrollToSection: section)
+            CardWebView(html: card.back, mediaFolder: media, scrollToSection: section, fontSize: 19, bottomPadding: 136)
         }
         .frame(maxWidth: .infinity)
     }

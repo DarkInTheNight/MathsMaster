@@ -152,14 +152,20 @@ private struct SelectableCard: View {
     let html: String
     var mediaFolder: URL?
     var onSelect: (String) -> Void
-    @State private var height: CGFloat = 80
 
     var body: some View {
         ScrollView {
-            RichHTMLView(html: html, mediaFolder: mediaFolder, fontSize: 20, selectable: true,
-                         onHeight: { h in if abs(h - height) > 1 { height = h } }, onSelect: onSelect)
-                .frame(height: height)
-                .padding(.horizontal, 16).padding(.vertical, 8)
+            RichMathView(
+                content: html,
+                mode: .cardHTML,
+                style: .card,
+                mediaFolder: mediaFolder,
+                fontSize: 18,
+                selectable: true,
+                minHeight: 80,
+                onSelect: onSelect
+            )
+            .padding(.bottom, 16)
         }
     }
 }

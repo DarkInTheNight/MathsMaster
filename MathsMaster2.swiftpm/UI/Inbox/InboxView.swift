@@ -236,12 +236,12 @@ private struct ReportView: View {
         if !report.isEmpty {
             DisclosureGroup(isExpanded: $expanded) {
                 VStack(alignment: .leading, spacing: 12) {
-                    if !report.summary.isEmpty { Text(report.summary).font(.callout) }
+                    if !report.summary.isEmpty { reportText(report.summary) }
                     if !report.possibleErrors.isEmpty {
                         section("Possible errors in your notes", icon: "exclamationmark.bubble") {
                             ForEach(Array(report.possibleErrors.enumerated()), id: \.offset) { _, e in
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(e.text).font(.callout)
+                                    reportText(e.text)
                                     if let document = e.document { link(document, e.page) }
                                 }
                             }
@@ -251,7 +251,7 @@ private struct ReportView: View {
                         section("Handwriting I couldn't read for sure", icon: "questionmark.circle") {
                             ForEach(Array(report.unclear.enumerated()), id: \.offset) { _, u in
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(u.reading).font(.callout)
+                                    reportText(u.reading)
                                     if let document = u.document { link(document, u.page) }
                                 }
                             }
@@ -259,7 +259,7 @@ private struct ReportView: View {
                     }
                     if !report.notDone.isEmpty {
                         section("Not done", icon: "minus.circle") {
-                            ForEach(Array(report.notDone.enumerated()), id: \.offset) { _, line in Text(line).font(.callout) }
+                            ForEach(Array(report.notDone.enumerated()), id: \.offset) { _, line in reportText(line) }
                         }
                     }
                 }
@@ -284,6 +284,15 @@ private struct ReportView: View {
         }
     }
 
+    @ViewBuilder
+    private func reportText(_ text: String) -> some View {
+        if RichMathHTML.containsRichContent(text) {
+            RichMathView(content: text, mode: .markdown, style: .compact, fontSize: 15, minHeight: 20)
+        } else {
+            Text(text).font(.callout)
+        }
+    }
+
     private func link(_ document: String, _ page: Int?) -> some View {
         Button { onOpen(document, page) } label: {
             Label(InboxSource(document: document, page: page).label, systemImage: "arrow.up.right.square").font(.caption)
@@ -305,9 +314,23 @@ private struct CardDetail: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    CardWebView(html: entry.card.front, mediaFolder: mediaFolder, fontSize: 22).frame(height: 140)
+                    RichMathView(
+                        content: entry.card.front,
+                        mode: .cardHTML,
+                        style: .card,
+                        mediaFolder: mediaFolder,
+                        fontSize: 21,
+                        minHeight: 54
+                    )
                     Divider()
-                    CardWebView(html: entry.card.back, mediaFolder: mediaFolder).frame(height: 460)
+                    RichMathView(
+                        content: entry.card.back,
+                        mode: .cardHTML,
+                        style: .card,
+                        mediaFolder: mediaFolder,
+                        fontSize: 18,
+                        minHeight: 80
+                    )
                     notes.padding(16)
                 }
             }
@@ -359,16 +382,9 @@ private struct CardDetail: View {
     }
 }
 
-/// Front text for list rows: tags removed, MathJax delimiters left as they are.
+/// Front text for list rows: clean plain-text Unicode math preview (never raw LaTeX backslashes).
 enum CardPlainText {
     static func snippet(_ html: String) -> String {
-        var out = ""
-        var inTag = false
-        for ch in html {
-            if ch == "<" { inTag = true; out.append(" "); continue }
-            if ch == ">" && inTag { inTag = false; continue }
-            if !inTag { out.append(ch) }
-        }
-        return out.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        CardText.plainPreview(html, limit: 160)
     }
 }
