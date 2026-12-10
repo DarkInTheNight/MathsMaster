@@ -9,8 +9,14 @@ enum QuestionImageRenderer {
     static let pixelWidth: CGFloat = 1500
     /// White space kept above and below the writing, in points.
     static let padding: CGFloat = 4
+    /// White space kept on the left and right edges when trimming excess horizontal margin, in points.
+    static let horizontalPadding: CGFloat = 6
     /// Gap between the pieces of a question that runs over a page break, in points.
     static let pieceGap: CGFloat = 8
+    /// Long-edge pixel dimension for JPEGs sent to the VPS vision question detector.
+    nonisolated static let detectionLongEdge: CGFloat = 1200
+    /// Maximum pages sent in one AI detection call.
+    nonisolated static let maxDetectionPages = 12
 
     /// The question as one image (in points: the size it has on the sheet), or nil if the regions are empty or blank.
     static func render(regions: [QuestionRegion], from document: PDFDocument) -> UIImage? {
@@ -39,6 +45,36 @@ enum QuestionImageRenderer {
         }
     }
 
+    /// Renders up to `maxDetectionPages` pages of `document` to ~1200 px JPEGs for VPS vision detection.
+    nonisolated static func renderPagesForDetection(pdfData: Data) -> [VPSSheetPageImage] {
+        guard let document = PDFDocument(data: pdfData) else { return [] }
+        let count = min(document.pageCount, maxDetectionPages)
+        var out: [VPSSheetPageImage] = []
+        out.reserveCapacity(count)
+        for index in 0..<count {
+            guard let page = document.page(at: index), let cgPage = page.pageRef else { continue }
+            let media = page.bounds(for: .mediaBox)
+            guard media.width > 0, media.height > 0 else { continue }
+            let longSide = max(media.width, media.height)
+            let scale = min(2.5, detectionLongEdge / longSide)
+            let pixelSize = CGSize(width: max(1, (media.width * scale).rounded()),
+                                   height: max(1, (media.height * scale).rounded()))
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            format.opaque = true
+            let image = UIGraphicsImageRenderer(size: pixelSize, format: format).image { context in
+                let cg = context.cgContext
+                UIColor.white.setFill()
+                cg.fill(CGRect(origin: .zero, size: pixelSize))
+                cg.scaleBy(x: pixelSize.width / media.width, y: pixelSize.height / media.height)
+                PageRenderer.drawPDFPage(cgPage, in: cg, size: media.size)
+            }
+            guard let jpeg = image.jpegData(compressionQuality: 0.75) else { continue }
+            out.append(VPSSheetPageImage(pageIndex: index, widthPt: Double(media.width), heightPt: Double(media.height), jpegData: jpeg))
+        }
+        return out
+    }
+
     private static func renderPiece(_ rect: Rect, page: PDFPage, cgPage: CGPDFPage) -> UIImage? {
         let media = page.bounds(for: .mediaBox)
         let crop = CGRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height)
@@ -58,8 +94,8 @@ enum QuestionImageRenderer {
         return trimmed(image)
     }
 
-    /// Cuts blank space off the top and bottom (page margins, the empty rest of a page), keeping a little air.
-    /// Returns nil if the whole piece is blank.
+    /// Cuts blank space off top, bottom, and excess left/right margins (keeping a little air),
+    /// and strips any tiny next-question ascender sliver touching the bottom edge. Returns nil if blank.
     static func trimmed(_ image: UIImage) -> UIImage? {
         guard let cg = image.cgImage else { return image }
         let w = cg.width
@@ -97,11 +133,37 @@ enum QuestionImageRenderer {
                 if runStart - p >= gapMin { last = p }
             }
         }
-        let pad = Int(padding * image.scale)
-        let top = max(0, first - pad)
-        let bottom = min(h, last + 1 + pad)
-        if top == 0, bottom == h { return image }
-        guard let cropped = cg.cropping(to: CGRect(x: 0, y: top, width: w, height: bottom - top)) else { return image }
+
+        // Trim empty left/right margins within [first...last] while preserving horizontalPadding of air.
+        var leftInk = w - 1
+        var rightInk = 0
+        for row in first...last {
+            let base = row * w
+            for x in 0..<leftInk where pixels[base + x] < 235 {
+                leftInk = x
+                break
+            }
+            if rightInk < w - 1 {
+                for x in stride(from: w - 1, through: rightInk, by: -1) where pixels[base + x] < 235 {
+                    rightInk = x
+                    break
+                }
+            }
+        }
+        if leftInk > rightInk {
+            leftInk = 0
+            rightInk = w - 1
+        }
+
+        let vPad = Int(padding * image.scale)
+        let hPad = Int(horizontalPadding * image.scale)
+        let top = max(0, first - vPad)
+        let bottom = min(h, last + 1 + vPad)
+        let left = max(0, leftInk - hPad)
+        let right = min(w, rightInk + 1 + hPad)
+        if top == 0, bottom == h, left == 0, right == w { return image }
+        guard right > left, bottom > top,
+              let cropped = cg.cropping(to: CGRect(x: left, y: top, width: right - left, height: bottom - top)) else { return image }
         return UIImage(cgImage: cropped, scale: image.scale, orientation: .up)
     }
 }

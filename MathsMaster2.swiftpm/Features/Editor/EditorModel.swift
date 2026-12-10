@@ -37,6 +37,8 @@ final class EditorModel {
     /// Bumped when the question rectangles change, so views refresh their images.
     private(set) var layoutRevision = 0
     private(set) var isSwitching = false
+    /// True while asking the VPS AI (or local fallback) to detect questions.
+    private(set) var isDetectingQuestions = false
 
     // The question panel (slim header). Remembered per install.
     enum PanelPosition: String { case top, side }
@@ -74,6 +76,8 @@ final class EditorModel {
     @ObservationIgnored private var autoAppendTask: Task<Void, Never>?
     @ObservationIgnored private var runs = SheetRuns()
     @ObservationIgnored private var questionImages: [Int: UIImage] = [:]
+    @ObservationIgnored private var questionsPDFData: Data?
+    @ObservationIgnored private var aiDetectTask: Task<Void, Never>?
     @ObservationIgnored private var pendingQuestion: Int?
     /// The question whose pages are on the canvas (per-question format). Differs from `viewedQuestion` for the
     /// moment between tapping another question and the canvas switching to it.
@@ -164,6 +168,7 @@ final class EditorModel {
         phase = .ready
         library.noteOpened(document, pageIndex: startPage)
         if manifestDirty { await saveManifest() }
+        if isExampleSheet { scheduleBackgroundAIDetectionIfEligible() }
     }
 
     /// Every page of the document, whichever run it belongs to.
@@ -430,16 +435,19 @@ final class EditorModel {
 
     var needsFormatChoice: Bool { isExampleSheet && sheetFormat == nil && phase == .ready }
 
-    /// Opens the question PDF and, the first time (sheets saved before detection existed, or a PDF whose text
-    /// couldn't be read at import), works out where the questions are.
+    /// Opens the question PDF and, the first time (or when an unedited layout had 0 detected questions),
+    /// runs the fast local detector immediately (<50 ms). A background VPS AI upgrade may refine it afterwards.
     private func loadQuestions(store: FileStore) async {
         do {
             let data = try await store.readData(at: document.fileURL)
             guard let pdf = PDFDocument(data: data) else { return }
             questionsPDF = pdf
+            questionsPDFData = data
             referencePDF = pdf
             referenceTitle = "Questions"
-            if manifest.sheet?.layout == nil {
+            let existing = manifest.sheet?.layout
+            let needsLocalDetect = existing == nil || (existing?.edited != true && existing?.source != .manual && (existing?.resolvedBands.isEmpty ?? true))
+            if needsLocalDetect {
                 manifest.applyDetectedLayout(SheetQuestionDetector.detect(pages: SheetPDFReader.pageTexts(of: pdf)))
                 manifestDirty = true
             }
@@ -451,6 +459,46 @@ final class EditorModel {
             manifest.sheet = sheet
         } catch {
             AppLog.shared.error("Couldn't read the questions of \(document.title): \(error.localizedDescription)")
+        }
+    }
+
+    /// Tier 2 background upgrade: if the VPS is configured and the owner hasn't edited this sheet manually
+    /// (and hasn't already run AI detection on it), refine the question bands via `/v1/sheets/detect-questions`.
+    /// Falls back silently to the local layout if offline, 404, or timed out.
+    private func scheduleBackgroundAIDetectionIfEligible() {
+        guard VPSConnection.shared.isConfigured,
+              let pdfData = questionsPDFData,
+              let layout = manifest.sheet?.layout,
+              !layout.edited,
+              layout.source != .manual,
+              layout.source != .ai,
+              let client = try? VPSConnection.shared.makeClient() else { return }
+
+        let filename = document.fileURL.lastPathComponent
+        let pageBands = layout.pages
+        aiDetectTask?.cancel()
+        aiDetectTask = Task { [weak self] in
+            guard let self else { return }
+            self.isDetectingQuestions = true
+            defer { self.isDetectingQuestions = false }
+
+            let rendered = await Task.detached(priority: .userInitiated) {
+                QuestionImageRenderer.renderPagesForDetection(pdfData: pdfData)
+            }.value
+            guard !Task.isCancelled, !rendered.isEmpty else { return }
+
+            do {
+                let response = try await client.detectSheetQuestions(filename: filename, pages: rendered, timeout: 15)
+                guard !Task.isCancelled else { return }
+                let aiLayout = response.toSheetLayout(pageBands: pageBands)
+                guard !aiLayout.resolvedBands.isEmpty else { return }
+                // Never overwrite manual edits made while the network request was in flight.
+                if let current = self.manifest.sheet?.layout, current.edited || current.source == .manual { return }
+                await self.applySheetEdit { $0.applyDetectedLayout(aiLayout) }
+                AppLog.shared.info("\(self.document.title): AI detected \(aiLayout.resolvedBands.count) questions")
+            } catch {
+                AppLog.shared.info("\(self.document.title): AI sheet detection unavailable (\(error.localizedDescription)); keeping local layout")
+            }
         }
     }
 
@@ -708,7 +756,69 @@ final class EditorModel {
         await applySheetEdit { _ = $0.removeQuestionStart(number: number) }
     }
 
-    /// Detects the questions again from the PDF's text. Statuses and answers of questions with the same number stay.
+    /// True if the owner has written any strokes on answer pages for `question`.
+    func hasInk(forQuestion number: Int) -> Bool {
+        let drawings = currentDrawings()
+        var candidatePages = runs.pages(forQuestion: number)
+        if sheetFormat == .perQuestion, canvasQuestion == number {
+            candidatePages += manifest.pages
+        }
+        return candidatePages.contains { !(drawings[$0.id]?.strokes.isEmpty ?? true) }
+    }
+
+    /// Commits explicit question bands from `QuestionEditorSheet` in one batch.
+    func commitBands(_ bands: [QuestionBand],
+                     source: DetectionSource,
+                     renumberMap: [Int: Int] = [:],
+                     deletedMergeTargets: [Int: Int] = [:],
+                     deletedNumbers: Set<Int> = []) async {
+        aiDetectTask?.cancel()
+        await applySheetEdit {
+            $0.applyBands(bands, source: source, renumberMap: renumberMap,
+                          deletedMergeTargets: deletedMergeTargets, deletedNumbers: deletedNumbers)
+        }
+    }
+
+    /// Runs AI auto-detection on the VPS when configured, falling back gracefully to the improved local detector.
+    /// Returns draft bands for `QuestionEditorSheet` so the owner can review or undo before tapping Done.
+    func autoDetectDraftBands() async -> (bands: [QuestionBand], source: DetectionSource, message: String) {
+        guard let questionsPDF else { return ([], .local, "The sheet PDF isn't available.") }
+        aiDetectTask?.cancel()
+        isDetectingQuestions = true
+        defer { isDetectingQuestions = false }
+
+        let localLayout = SheetQuestionDetector.detect(pages: SheetPDFReader.pageTexts(of: questionsPDF))
+        let pageBands = localLayout.pages.isEmpty ? (layout?.pages ?? []) : localLayout.pages
+
+        if VPSConnection.shared.isConfigured,
+           let pdfData = questionsPDFData,
+           let client = try? VPSConnection.shared.makeClient() {
+            let filename = document.fileURL.lastPathComponent
+            let rendered = await Task.detached(priority: .userInitiated) {
+                QuestionImageRenderer.renderPagesForDetection(pdfData: pdfData)
+            }.value
+            if !rendered.isEmpty {
+                do {
+                    let response = try await client.detectSheetQuestions(filename: filename, pages: rendered, timeout: 15)
+                    let aiLayout = response.toSheetLayout(pageBands: pageBands)
+                    let aiBands = aiLayout.resolvedBands
+                    if !aiBands.isEmpty {
+                        return (aiBands, .ai, "Found \(aiBands.count) question\(aiBands.count == 1 ? "" : "s") with AI.")
+                    }
+                } catch {
+                    AppLog.shared.info("\(document.title): AI auto-detect fell back to local (\(error.localizedDescription))")
+                }
+            }
+        }
+
+        let localBands = localLayout.resolvedBands
+        if localBands.isEmpty {
+            return ([], .local, "No questions found automatically — drag on the page to select them.")
+        }
+        return (localBands, .local, "Found \(localBands.count) question\(localBands.count == 1 ? "" : "s").")
+    }
+
+    /// Detects the questions again from the PDF's text (or AI). Statuses and answers of questions with the same number stay.
     func findQuestionsAgain() async {
         guard let questionsPDF else { return }
         let layout = SheetQuestionDetector.detect(pages: SheetPDFReader.pageTexts(of: questionsPDF))

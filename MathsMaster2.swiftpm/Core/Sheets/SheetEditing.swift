@@ -4,16 +4,19 @@ import Foundation
 // to the document's manifest; keeping them here means they are unit-tested.
 
 extension ExampleSheetInfo {
-    /// Makes `questions` agree with `layout`: every detected question has an entry (statuses of existing
-    /// ones are kept) and each entry's crop rectangles are refreshed. Entries without a start stay,
+    /// Makes `questions` agree with `layout`: every detected or drawn band has an entry (statuses of existing
+    /// ones are kept) and each entry's crop rectangles & display label are refreshed. Entries without a band stay,
     /// without rectangles; nothing the owner marked is thrown away.
     mutating func syncQuestions() {
         guard let layout else { return }
-        for number in layout.questionNumbers where !questions.contains(where: { $0.number == number }) {
-            questions.append(SheetQuestion(number: number))
+        let resolved = layout.resolvedBands
+        for band in resolved where !questions.contains(where: { $0.number == band.number }) {
+            questions.append(SheetQuestion(number: band.number, label: band.label))
         }
         for i in questions.indices {
-            questions[i].regions = layout.regions(for: questions[i].number)
+            let num = questions[i].number
+            questions[i].regions = layout.regions(for: num)
+            questions[i].label = layout.band(of: num)?.label
         }
         questions.sort { $0.number < $1.number }
     }
@@ -33,13 +36,114 @@ extension ExampleSheetInfo {
 }
 
 extension DocumentManifest {
-    /// Stores a freshly detected layout (first open, or "Find questions again"): the questions get their
-    /// rectangles, statuses of questions with the same number are kept.
+    /// Stores a freshly detected layout (first open, AI upgrade, or "Auto-detect"): the questions get their
+    /// rectangles, statuses of questions with the same number are kept, and an untouched single placeholder
+    /// question created when a previous scan found nothing is cleanly replaced instead of orphaned.
     mutating func applyDetectedLayout(_ layout: SheetLayout) {
         var info = sheet ?? ExampleSheetInfo()
+        let detectedNumbers = layout.questionNumbers
+        if !detectedNumbers.isEmpty,
+           info.questions.count == 1,
+           let only = info.questions.first,
+           only.regions.isEmpty,
+           only.status == .notStarted,
+           !detectedNumbers.contains(only.number) {
+            let firstDetected = detectedNumbers[0]
+            for i in pages.indices where pages[i].question == only.number { pages[i].question = firstDetected }
+            for i in info.printPages.indices where info.printPages[i].question == only.number { info.printPages[i].question = firstDetected }
+            if info.lastQuestion == only.number { info.lastQuestion = firstDetected }
+            info.questions.removeAll()
+        }
         info.layout = layout
         info.syncQuestions()
+        if let last = info.lastQuestion, !info.questions.contains(where: { $0.number == last }) {
+            info.lastQuestion = info.questionOrder.first
+        }
         sheet = info
+    }
+
+    /// Commits a complete list of explicit question bands (from finger-drag editing or AI auto-detection).
+    /// Applies question renumbering (`renumberMap`: old → new) simultaneously so swaps never collide, and
+    /// moves pages of deleted questions to their chosen targets (`deletedMergeTargets`).
+    mutating func applyBands(_ bands: [QuestionBand],
+                             source: DetectionSource,
+                             renumberMap: [Int: Int] = [:],
+                             deletedMergeTargets: [Int: Int] = [:],
+                             deletedNumbers: Set<Int> = []) {
+        var info = sheet ?? ExampleSheetInfo()
+
+        // 1. Move any pages belonging to deleted questions that chose a merge target.
+        if !deletedMergeTargets.isEmpty {
+            for i in pages.indices {
+                if let q = pages[i].question, let target = deletedMergeTargets[q] {
+                    pages[i].question = target
+                }
+            }
+            for i in info.printPages.indices {
+                if let q = info.printPages[i].question, let target = deletedMergeTargets[q] {
+                    info.printPages[i].question = target
+                }
+            }
+            if let last = info.lastQuestion, let target = deletedMergeTargets[last] {
+                info.lastQuestion = target
+            }
+        }
+
+        // 2. Simultaneously remap question numbers so reorders/swaps keep answers & statuses attached.
+        if !renumberMap.isEmpty {
+            let remap: (Int) -> Int = { renumberMap[$0] ?? $0 }
+            for i in pages.indices { pages[i].question = pages[i].question.map(remap) }
+            for i in info.printPages.indices { info.printPages[i].question = info.printPages[i].question.map(remap) }
+            for i in info.questions.indices { info.questions[i].number = remap(info.questions[i].number) }
+            info.lastQuestion = info.lastQuestion.map(remap)
+        }
+
+        // 3. Drop deleted questions (after their pages were merged or cleared) and any untouched single placeholder.
+        let bandNumbers = Set(bands.map(\.number))
+        if !deletedNumbers.isEmpty {
+            let deletedAfterMap = Set(deletedNumbers.filter { renumberMap[$0] == nil })
+            info.questions.removeAll { deletedAfterMap.contains($0.number) && !bandNumbers.contains($0.number) }
+        }
+        if !bandNumbers.isEmpty,
+           info.questions.count == 1,
+           let only = info.questions.first,
+           only.regions.isEmpty,
+           only.status == .notStarted,
+           !bandNumbers.contains(only.number) {
+            let firstNum = bands.map(\.number).min() ?? 1
+            for i in pages.indices where pages[i].question == only.number { pages[i].question = firstNum }
+            if info.lastQuestion == only.number { info.lastQuestion = firstNum }
+            info.questions.removeAll()
+        }
+
+        // Deduplicate questions if a renumber/merge collided (preferring the non-.notStarted status).
+        var mergedQuestions: [Int: SheetQuestion] = [:]
+        for q in info.questions {
+            if let existing = mergedQuestions[q.number] {
+                if existing.status == .notStarted && q.status != .notStarted {
+                    mergedQuestions[q.number] = q
+                }
+            } else {
+                mergedQuestions[q.number] = q
+            }
+        }
+        info.questions = mergedQuestions.values.sorted { $0.number < $1.number }
+
+        var layout = info.layout ?? SheetLayout(pages: [], bands: [], edited: source == .manual, source: source)
+        layout.setBands(bands, source: source)
+        info.layout = layout
+        info.syncQuestions()
+        if info.questions.isEmpty {
+            info.ensureQuestions(count: 1)
+        }
+        if let last = info.lastQuestion, !info.questions.contains(where: { $0.number == last }) {
+            info.lastQuestion = info.questionOrder.first
+        }
+        sheet = info
+
+        var runs = SheetRuns(manifest: self)
+        runs.normalise(order: info.questionOrder)
+        runs.write(into: &self)
     }
 
     /// Adds a question starting at (`page`, `y`) on the question PDF. It gets the number after the question
@@ -50,7 +154,13 @@ extension DocumentManifest {
         guard var info = sheet, var layout = info.layout, layout.pages.indices.contains(page) else { return nil }
         if layout.starts.contains(where: { $0.page == page && abs($0.y - y) < SheetLayout.minimumSeparation }) { return nil }
         let number = layout.suggestedNumber(page: page, y: y)
-        let taken = layout.starts.contains { $0.number == number } || info.questions.contains { $0.number == number }
+        // If auto-detect found nothing, loadQuestions created a single empty placeholder for Q1.
+        // Adopt that placeholder instead of bumping an empty ghost question to Q2/Q3.
+        let adoptsEmptyPlaceholder = layout.starts.isEmpty
+            && info.questions.count == 1
+            && info.questions[0].number == number
+            && info.questions[0].regions.isEmpty
+        let taken = !adoptsEmptyPlaceholder && (layout.starts.contains { $0.number == number } || info.questions.contains { $0.number == number })
         if taken { renumberQuestions { $0 >= number ? $0 + 1 : $0 } }
         // renumberQuestions changed `sheet`; read it again.
         info = sheet ?? info
@@ -109,6 +219,119 @@ extension DocumentManifest {
             info.layout = layout
         }
         sheet = info
+    }
+}
+
+// MARK: Pure band editing helpers (used by finger-drag QuestionEditorSheet & unit tests)
+
+enum BandEdge: Hashable, Sendable {
+    case top, bottom
+}
+
+enum SheetBandEditing {
+    /// Adds a dragged region: either appends it as a continuation slice on `extendingBandID`, or creates a new
+    /// question band in reading order (numbering after the last band, or shifting later bands if inserted earlier).
+    static func addRegion(_ region: QuestionRegion,
+                          to bands: [QuestionBand],
+                          extending bandID: UUID? = nil) -> (bands: [QuestionBand], affectedID: UUID) {
+        var result = bands
+        if let bandID, let idx = result.firstIndex(where: { $0.id == bandID }) {
+            result[idx].regions.append(region)
+            result[idx].regions.sort { ($0.page, $0.rect.y) < ($1.page, $1.rect.y) }
+            return (result, bandID)
+        }
+
+        let newPos = (region.page, region.rect.y)
+        let insertIndex = result.firstIndex { band in
+            guard let first = band.regions.first else { return false }
+            return newPos < (first.page, first.rect.y)
+        } ?? result.count
+
+        let newNumber: Int
+        if insertIndex == result.count {
+            newNumber = (result.map(\.number).max() ?? 0) + 1
+        } else if insertIndex == 0 {
+            newNumber = max(1, result[0].number)
+            for i in result.indices { result[i].number += 1 }
+        } else {
+            newNumber = result[insertIndex - 1].number + 1
+            if result[insertIndex].number <= newNumber {
+                let bump = newNumber - result[insertIndex].number + 1
+                for i in insertIndex..<result.count { result[i].number += bump }
+            }
+        }
+        let created = QuestionBand(number: newNumber, regions: [region])
+        result.insert(created, at: insertIndex)
+        return (result, created.id)
+    }
+
+    /// Resizes the top or bottom edge of one region inside a band, clamped to `0...pageHeight` and minimum height.
+    static func resizeRegion(bandID: UUID,
+                             regionIndex: Int,
+                             edge: BandEdge,
+                             toY proposedY: Double,
+                             pageHeight: Double,
+                             in bands: [QuestionBand]) -> [QuestionBand] {
+        var result = bands
+        guard let bIdx = result.firstIndex(where: { $0.id == bandID }),
+              result[bIdx].regions.indices.contains(regionIndex) else { return result }
+        var rect = result[bIdx].regions[regionIndex].rect
+        let minH = SheetLayout.minimumSeparation
+        let clampedY = max(0, min(pageHeight, proposedY))
+        switch edge {
+        case .top:
+            let bottom = rect.y + rect.height
+            let newTop = min(clampedY, bottom - minH)
+            rect.y = max(0, newTop)
+            rect.height = max(minH, bottom - rect.y)
+        case .bottom:
+            let newBottom = max(clampedY, rect.y + minH)
+            rect.height = min(pageHeight - rect.y, max(minH, newBottom - rect.y))
+        }
+        result[bIdx].regions[regionIndex].rect = rect
+        return result
+    }
+
+    /// Moves the band at `index` up (`delta = -1`) or down (`delta = 1`), swapping question numbers with its neighbour.
+    static func moveBand(at index: Int, by delta: Int, in bands: [QuestionBand]) -> [QuestionBand] {
+        let target = index + delta
+        guard bands.indices.contains(index), bands.indices.contains(target), index != target else { return bands }
+        var result = bands
+        let numA = result[index].number
+        let numB = result[target].number
+        result[index].number = numB
+        result[target].number = numA
+        result.swapAt(index, target)
+        return result
+    }
+
+    /// Removes one band (or one continuation slice if `regionIndex` is given and the band has multiple slices).
+    static func deleteBand(id: UUID, regionIndex: Int? = nil, from bands: [QuestionBand]) -> [QuestionBand] {
+        var result = bands
+        guard let idx = result.firstIndex(where: { $0.id == id }) else { return result }
+        if let rIdx = regionIndex, result[idx].regions.count > 1, result[idx].regions.indices.contains(rIdx) {
+            result[idx].regions.remove(at: rIdx)
+            return result
+        }
+        result.remove(at: idx)
+        return result
+    }
+
+    /// Computes the simultaneous `renumberMap` and `deletedNumbers` for committing `finalBands` back to the manifest.
+    static func commitPlan(originalNumbers: [UUID: Int], finalBands: [QuestionBand]) -> (renumberMap: [Int: Int], deletedNumbers: Set<Int>) {
+        var renumberMap: [Int: Int] = [:]
+        var survivingIDs: Set<UUID> = []
+        for band in finalBands {
+            survivingIDs.insert(band.id)
+            if let orig = originalNumbers[band.id], orig != band.number {
+                renumberMap[orig] = band.number
+            }
+        }
+        var deleted: Set<Int> = []
+        for (id, origNum) in originalNumbers where !survivingIDs.contains(id) {
+            deleted.insert(origNum)
+        }
+        return (renumberMap, deleted)
     }
 }
 

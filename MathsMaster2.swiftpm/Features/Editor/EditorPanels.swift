@@ -140,7 +140,7 @@ struct QuestionStrip: View {
             HStack(spacing: 4) {
                 if question.status == .stuck { Image(systemName: "flag.fill").font(.caption2) }
                 if question.status == .done { Image(systemName: "checkmark").font(.caption2.weight(.bold)) }
-                Text("Q\(question.number)").font(.subheadline.weight(.semibold)).monospacedDigit()
+                Text(question.displayTitle).font(.subheadline.weight(.semibold)).monospacedDigit()
             }
             .padding(.horizontal, 11)
             .frame(height: 30)
@@ -206,7 +206,7 @@ struct QuestionStrip: View {
             Button("Whole sheet", systemImage: "doc.text") {
                 model.showReference.toggle()
             }
-            Button("Fix where questions start…", systemImage: "scissors", action: onEdit)
+            Button("Select or edit questions…", systemImage: "scissors", action: onEdit)
         } label: {
             Image(systemName: "ellipsis.circle")
                 .font(.title3)

@@ -12,9 +12,18 @@ struct AnswerFormatChooser: View {
                     Text("How will you answer this sheet?")
                         .font(.largeTitle.bold())
                         .multilineTextAlignment(.center)
-                    Text(foundLine)
+                    if model.isDetectingQuestions {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("Detecting questions with AI…")
+                        }
                         .font(.title3)
                         .foregroundStyle(Theme.ink2)
+                    } else {
+                        Text(foundLine)
+                            .font(.title3)
+                            .foregroundStyle(Theme.ink2)
+                    }
                 }
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .top, spacing: 20) { cards }
@@ -33,9 +42,9 @@ struct AnswerFormatChooser: View {
     }
 
     private var foundLine: String {
-        let found = model.layout?.starts.count ?? 0
+        let found = model.layout?.questionNumbers.count ?? 0
         if found > 0 { return "\(model.document.title): found \(found) question\(found == 1 ? "" : "s") on the sheet." }
-        return "\(model.document.title): no questions were found automatically; you can mark them in a moment."
+        return "\(model.document.title): no questions were found automatically; you can drag to mark them in a moment."
     }
 
     @ViewBuilder

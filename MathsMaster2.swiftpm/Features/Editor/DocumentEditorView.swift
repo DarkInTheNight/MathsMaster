@@ -236,7 +236,7 @@ private struct EditorScreen: View {
                 Button("Copy my per-question answers into these pages…", systemImage: "doc.on.doc") { confirmCopyAnswers = true }
             }
             Divider()
-            Button("Fix where questions start…", systemImage: "scissors") { showingQuestionEditor = true }
+            Button("Select or edit questions…", systemImage: "scissors") { showingQuestionEditor = true }
         } label: {
             Label("Sheet", systemImage: "list.number")
         }
