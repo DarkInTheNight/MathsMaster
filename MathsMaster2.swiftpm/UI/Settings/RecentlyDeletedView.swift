@@ -12,43 +12,48 @@ struct RecentlyDeletedView: View {
     @State private var loaded = false
     @State private var message: String?
     @State private var confirmEmpty = false
+    /// Hoisted out of `ForEach` rows so no `List` cell hosts its own `.alert` modifier.
+    @State private var pendingDelete: DeleteRequest?
 
     private var deletedCards: [Card] { cardStore.recentlyDeletedCards }
 
     var body: some View {
-        List {
-            if let message {
-                Section { Label(message, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.again) }
-            }
-            if !records.isEmpty {
-                Section {
-                    ForEach(records) { record in itemRow(record) }
-                } header: {
-                    Text("Courses, documents and Inbox batches")
-                } footer: {
-                    Text("Kept in the “.trash” folder of your library until you delete them for good.")
+        Group {
+            List {
+                if let message {
+                    Section { Label(message, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.again) }
                 }
-            }
-            ForEach(cardGroups, id: \.course) { group in
-                Section {
-                    ForEach(group.cards) { card in cardRow(card) }
-                } header: {
-                    HStack {
-                        Text("Cards · \(group.name)")
-                        Spacer()
-                        Button("Restore all") { Task { await cardStore.restore(group.cards) } }
-                            .textCase(nil)
+                if !records.isEmpty {
+                    Section {
+                        ForEach(records) { record in itemRow(record) }
+                    } header: {
+                        Text("Courses, documents and Inbox batches")
+                    } footer: {
+                        Text("Kept in the “.trash” folder of your library until you delete them for good.")
                     }
-                } footer: {
-                    Text("Deleted cards are kept for 60 days. Their review history is kept too.")
+                }
+                ForEach(cardGroups, id: \.course) { group in
+                    Section {
+                        ForEach(group.cards) { card in cardRow(card) }
+                    } header: {
+                        HStack {
+                            Text("Cards · \(group.name)")
+                            Spacer()
+                            Button("Restore all") { Task { await cardStore.restore(group.cards) } }
+                                .textCase(nil)
+                        }
+                    } footer: {
+                        Text("Deleted cards are kept for 60 days. Their review history is kept too.")
+                    }
                 }
             }
-        }
-        .overlay {
-            if loaded && records.isEmpty && deletedCards.isEmpty {
-                ContentUnavailableView("Nothing deleted", systemImage: "trash",
-                                       description: Text("Long-press anything and choose Delete. It lands here first, so you can get it back."))
+            .overlay {
+                if loaded && records.isEmpty && deletedCards.isEmpty {
+                    ContentUnavailableView("Nothing deleted", systemImage: "trash",
+                                           description: Text("Long-press anything and choose Delete. It lands here first, so you can get it back."))
+                }
             }
+            .deleteConfirmation($pendingDelete)
         }
         .navigationTitle("Recently Deleted")
         .toolbar {
@@ -80,8 +85,13 @@ struct RecentlyDeletedView: View {
             Spacer()
             Button("Restore") { Task { await restore(record) } }.buttonStyle(.bordered)
         }
-        .longPressDelete(permanentRequest(title: record.title, action: { await purge(record) }), label: "Delete Permanently") {
+        .contextMenu {
             Button { Task { await restore(record) } } label: { Label("Restore", systemImage: "arrow.uturn.backward") }
+            Button(role: .destructive) {
+                askDelete(permanentRequest(title: record.title, action: { await purge(record) }))
+            } label: {
+                Label("Delete Permanently", systemImage: "trash")
+            }
         }
         .swipeActions {
             Button { Task { await restore(record) } } label: { Label("Restore", systemImage: "arrow.uturn.backward") }.tint(Theme.accent)
@@ -99,8 +109,20 @@ struct RecentlyDeletedView: View {
             Spacer()
             Button("Restore") { Task { await cardStore.restore(card) } }.buttonStyle(.bordered)
         }
-        .longPressDelete(permanentRequest(title: CardText.plainPreview(card.front), action: { await cardStore.purge([card]) }), label: "Delete Permanently") {
+        .contextMenu {
             Button { Task { await cardStore.restore(card) } } label: { Label("Restore", systemImage: "arrow.uturn.backward") }
+            Button(role: .destructive) {
+                askDelete(permanentRequest(title: CardText.plainPreview(card.front), action: { await cardStore.purge([card]) }))
+            } label: {
+                Label("Delete Permanently", systemImage: "trash")
+            }
+        }
+    }
+
+    private func askDelete(_ request: DeleteRequest) {
+        Task {
+            try? await Task.sleep(for: .milliseconds(250))
+            pendingDelete = request
         }
     }
 

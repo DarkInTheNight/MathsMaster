@@ -13,12 +13,13 @@ struct MainSplitView: View {
     @Environment(CardStore.self) private var cardStore
     @Environment(InboxStore.self) private var inbox
     @State private var selection: SidebarItem? = .today
+    @State private var pickedStartYear: Int?
     @State private var path: [AppRoute] = []
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            SidebarView(selection: $selection)
+            SidebarView(selection: $selection, pickedStartYear: $pickedStartYear)
                 .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 340)
         } detail: {
             NavigationStack(path: $path) {
@@ -50,12 +51,26 @@ struct MainSplitView: View {
         .modifier(ThreadSmokeHook())
     }
 
-    /// CI screenshots only: `MM_SMOKE_SCREEN` (today | course | typing | notebook | sheet | sheetprint | sheetchoose | review | cards | inbox | thread | anki | settings)
+    /// CI screenshots only: `MM_SMOKE_SCREEN` (today | sidebar-ib | sidebar-ia | course | typing | notebook | sheet | sheetprint | sheetchoose | review | cards | inbox | thread | anki | settings)
     /// jumps to a screen after launch. The variable is never set on a real device, so this is inert.
     private func applySmokeScreen() async {
         guard let screen = ProcessInfo.processInfo.environment["MM_SMOKE_SCREEN"], !screen.isEmpty else { return }
         let course = library.manifest.courses.first
         switch screen {
+        case "sidebar-ib":
+            pickedStartYear = 2026
+            if let last = SidebarLayout.year(in: library.manifest, startYear: 2026).sections.last?.courses.last {
+                selection = .course(last.id)
+            }
+            try? await Task.sleep(for: .milliseconds(400))
+            columnVisibility = .all
+        case "sidebar-ia":
+            pickedStartYear = 2025
+            if let last = SidebarLayout.year(in: library.manifest, startYear: 2025).sections.last?.courses.last {
+                selection = .course(last.id)
+            }
+            try? await Task.sleep(for: .milliseconds(400))
+            columnVisibility = .all
         case "course", "typing": if let course { selection = .course(course.id) }
         case "cards", "anki": selection = .cards
         case "inbox": selection = .inbox

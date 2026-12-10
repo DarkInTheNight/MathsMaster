@@ -9,8 +9,8 @@ struct PagesSheet: View {
     @Environment(\.displayScale) private var displayScale
     @State private var drawings: [UUID: PKDrawing] = [:]
     @State private var thumbnails: [UUID: UIImage] = [:]
-    /// The page whose swipe-Delete was tapped (opens the same confirmation as the long-press menu).
-    @State private var swipeDeletePage: UUID?
+    /// Hoisted out of `ForEach` rows so no `List` cell hosts its own `.alert` modifier.
+    @State private var pendingDelete: DeleteRequest?
 
     var body: some View {
         NavigationStack {
@@ -46,6 +46,7 @@ struct PagesSheet: View {
                     }
                 }
             }
+            .deleteConfirmation($pendingDelete)
             .onAppear { refreshDrawings() }
         }
     }
@@ -74,15 +75,24 @@ struct PagesSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .longPressDelete(deleteRequest(index: index, page: page),
-                         trigger: Binding(get: { swipeDeletePage == page.id }, set: { if !$0 { swipeDeletePage = nil } }),
-                         enabled: model.pageCount > 1) {
+        .contextMenu {
             pageMenu(index: index, page: page)
+            if model.pageCount > 1 {
+                Button(role: .destructive) {
+                    let request = deleteRequest(index: index, page: page)
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(250))
+                        pendingDelete = request
+                    }
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
+            }
         }
         .swipeActions {
             if model.pageCount > 1 {
                 // Not role: .destructive: the page stays until the confirmation is accepted.
-                Button { swipeDeletePage = page.id } label: { Label("Delete", systemImage: "trash") }.tint(.red)
+                Button { pendingDelete = deleteRequest(index: index, page: page) } label: { Label("Delete", systemImage: "trash") }.tint(.red)
             }
         }
     }
