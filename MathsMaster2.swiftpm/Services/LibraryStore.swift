@@ -95,6 +95,7 @@ final class LibraryStore {
 
     func forgetFolder() {
         location.forget()
+        VPSConnection.shared.detachLibrary()
         rootURL = nil
         fileStore = nil
         documentsByCourse = [:]
@@ -116,6 +117,7 @@ final class LibraryStore {
                 await saveManifest()
             }
             if opened.created { AppLog.shared.info("Created a new library") }
+            await VPSConnection.shared.syncWithLibrary(store)
             await registerDevice()
             loadRecents()
             phase = .ready

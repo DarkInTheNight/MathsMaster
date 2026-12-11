@@ -6,6 +6,9 @@ enum BackupRules {
     /// Top-level folders that are generated or per-install noise.
     static let excludedTopLevel: Set<String> = ["Logs", "Exports"]
 
+    /// Specific library-relative files that must never be uploaded to the VPS mirror (e.g. local secrets).
+    static let excludedRelativePaths: Set<String> = [LibraryLayout.serverConfigFile]
+
     private static let canonicalLibraryFiles: [String] = [
         LibraryLayout.manifestFile,
         LibraryLayout.settingsFile,
@@ -15,6 +18,7 @@ enum BackupRules {
         LibraryLayout.deckFile,
         LibraryLayout.documentManifestFile,
         "card-guidelines.md",
+        LibraryLayout.serverConfigFileName,
         LibraryLayout.aiInstructionsFile,
     ]
 
@@ -41,6 +45,8 @@ enum BackupRules {
     static func shouldUpload(_ path: String) -> Bool {
         let parts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
         guard let name = parts.last else { return false }
+        let normalized = parts.joined(separator: "/")
+        if excludedRelativePaths.contains(normalized) { return false }
         if let top = parts.first, parts.count > 1, excludedTopLevel.contains(top) { return false }
         // Hidden names cover .DS_Store, .trash/, .open-<install> heartbeats and iCloud placeholders.
         if parts.contains(where: { $0.hasPrefix(".") }) { return false }

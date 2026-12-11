@@ -17,6 +17,10 @@ enum FreeStudyFilter: Hashable, Sendable {
     case all
     case starred
     case struggling
+    /// Cambridge Tripos bookwork (`Definition` + `Theorem`).
+    case bookwork
+    /// Riders / Practice (`Practice` + `Synthesis` or rider-tagged cards).
+    case riders
     case tag(String)
     case custom([UUID])
 
@@ -25,6 +29,8 @@ enum FreeStudyFilter: Hashable, Sendable {
         case .all: return "All cards"
         case .starred: return "Starred"
         case .struggling: return "Struggling"
+        case .bookwork: return "Bookwork"
+        case .riders: return "Riders / Practice"
         case .tag(let tag): return "#\(tag)"
         case .custom: return "Custom set"
         }
@@ -162,7 +168,7 @@ enum FreeStudyBuilder {
                 return byID[id]
             }
 
-        case .all, .starred, .struggling, .tag:
+        case .all, .starred, .struggling, .bookwork, .riders, .tag:
             let scoped = cards.filter { card in
                 guard ReviewQueue.isStudyable(card) else { return false }
                 if case .course(let id) = scope { return card.courseID == id }
@@ -184,6 +190,14 @@ enum FreeStudyBuilder {
                         if sa.lapses != sb.lapses { return sa.lapses > sb.lapses }
                         return (sa.difficulty ?? 0) > (sb.difficulty ?? 0)
                     }
+            case .bookwork:
+                result = scoped
+                    .filter(\.isBookwork)
+                    .sorted { ($0.lecture ?? Int.max, $0.createdAt) < ($1.lecture ?? Int.max, $1.createdAt) }
+            case .riders:
+                result = scoped
+                    .filter(\.isRiderOrPractice)
+                    .sorted { ($0.lecture ?? Int.max, $0.createdAt) < ($1.lecture ?? Int.max, $1.createdAt) }
             case .tag(let tag):
                 let needle = tag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 result = scoped.filter { card in

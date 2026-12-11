@@ -220,7 +220,13 @@ enum CardText {
         return offsets
     }
 
-    // MARK: Sections
+    // MARK: Sections & Progressive Proof Reveal
+
+    /// One logical stage of a card's back for step-by-step proof reveal (e.g. Statement → Key Idea → Proof).
+    struct ProofStage: Hashable, Sendable {
+        var title: String?
+        var html: String
+    }
 
     /// The guidelines' bold section headers, e.g. `<b>1. Motivation:</b>` → "Motivation".
     /// The card web view numbers the same `<b>` elements, so chip `n` scrolls to header `n`.
@@ -232,6 +238,254 @@ enum CardText {
             }
             return plainPreview(title, limit: 60)
         }
+    }
+
+    /// Parses a card's back HTML into logical progressive reveal stages so a student can peek at
+    /// one idea/step at a time without spoiling the entire proof.
+    /// Priority: (1) top-level bold/heading section headers (`<b>1. Statement</b>`, `<b>2. Key Idea:</b>`, …),
+    /// (2) top-level `<ul>`/`<ol>` list items, (3) top-level `<hr>`, `<br><br>`, `</p><p>`, or blank-line paragraphs.
+    static func proofStages(in html: String) -> [ProofStage] {
+        let trimmed = html.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        let protected = protectedRanges(in: trimmed)
+
+        if let byHeaders = splitBySectionHeaders(trimmed, protected: protected), byHeaders.count >= 2 {
+            return byHeaders
+        }
+        if let byList = splitByTopLevelList(trimmed, protected: protected), byList.count >= 2 {
+            return byList
+        }
+        if let byBlocks = splitByParagraphBlocks(trimmed, protected: protected), byBlocks.count >= 2 {
+            return byBlocks
+        }
+        return [ProofStage(title: extractLeadingBoldTitle(from: trimmed), html: trimmed)]
+    }
+
+    /// Joins the first `revealedCount` stages into clean HTML for `CardWebView`.
+    static func progressiveHTML(stages: [ProofStage], revealedCount: Int) -> String {
+        guard revealedCount > 0, !stages.isEmpty else { return "" }
+        let slice = stages.prefix(min(revealedCount, stages.count))
+        return slice.map { "<div class=\"mm-stage\">\($0.html)</div>" }.joined(separator: "\n")
+    }
+
+    private static func protectedRanges(in text: String) -> [NSRange] {
+        let ns = text as NSString
+        let full = NSRange(location: 0, length: ns.length)
+        var ranges: [NSRange] = []
+        let patterns = [
+            #"(?is)<svg\b[^>]*>[\s\S]*?</svg\s*>"#,
+            #"(?is)<table\b[^>]*>[\s\S]*?</table\s*>"#,
+            #"(?is)<pre\b[^>]*>[\s\S]*?</pre\s*>"#,
+            #"(?s)\\\[[\s\S]*?\\\]"#,
+            #"(?s)\\begin\{([a-zA-Z*]+)\}[\s\S]*?\\end\{\1\}"#,
+        ]
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+            for match in regex.matches(in: text, range: full) {
+                ranges.append(match.range)
+            }
+        }
+        return ranges
+    }
+
+    private static func isInside(_ location: Int, ranges: [NSRange]) -> Bool {
+        ranges.contains { location >= $0.location && location < $0.location + $0.length }
+    }
+
+    private static func splitBySectionHeaders(_ html: String, protected: [NSRange]) -> [ProofStage]? {
+        let ns = html as NSString
+        let full = NSRange(location: 0, length: ns.length)
+
+        // Also avoid splitting on bold labels nested inside <ul>/<ol>.
+        var excluded = protected
+        if let listRegex = try? NSRegularExpression(pattern: #"(?is)<(ul|ol)\b[^>]*>[\s\S]*?</\1\s*>"#) {
+            for m in listRegex.matches(in: html, range: full) where !isInside(m.range.location, ranges: protected) {
+                excluded.append(m.range)
+            }
+        }
+
+        // Matches <b>...</b>, <strong>...</strong>, or <h1>..<h4> headers.
+        // Bold headers qualify if they end with ":" OR start with a stage number ("1. ", "2) ", "Step 1")
+        // OR match a known proof section heading ("Statement", "Key Idea", "Proof", "Intuition", ...).
+        let pattern = #"(?is)<(b|strong|h[1-4])\b[^>]*>([^<]{1,80}?)</\1\s*>"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+
+        let knownHeadings: Set<String> = [
+            "statement", "definition", "key idea", "idea", "intuition", "motivation", "proof",
+            "sketch", "proof sketch", "outline", "example", "examples", "remark", "remarks",
+            "warning", "pitfall", "note", "notes", "check", "verification", "application",
+            "corollary", "setup", "construction", "base case", "inductive step", "conclusion"
+        ]
+
+        var hits: [(location: Int, title: String)] = []
+        for match in regex.matches(in: html, range: full) {
+            let loc = match.range.location
+            guard !isInside(loc, ranges: excluded) else { continue }
+            let tag = ns.substring(with: match.range(at: 1)).lowercased()
+            let inner = ns.substring(with: match.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !inner.isEmpty else { continue }
+
+            let isHeadingTag = tag.hasPrefix("h")
+            let hasColon = inner.hasSuffix(":")
+            let hasLeadingNumber = inner.range(of: #"^(?:step\s+)?\d+[.):\s]"#, options: [.regularExpression, .caseInsensitive]) != nil
+            let cleanTitle = cleanStageTitle(inner)
+            let isKnown = knownHeadings.contains(cleanTitle.lowercased())
+
+            guard isHeadingTag || hasColon || hasLeadingNumber || isKnown else { continue }
+
+            // Require the header to sit at the start of the string or after a structural break (not mid-sentence).
+            if loc > 0 {
+                let prefixStart = max(0, loc - 48)
+                let prefix = ns.substring(with: NSRange(location: prefixStart, length: loc - prefixStart))
+                let atBoundary = prefix.range(of: #"(?is)(?:<br\s*/?>|<hr\s*/?>|</(?:p|div|ul|ol|li|svg|table|blockquote|h[1-6])>|\n)\s*$"#, options: .regularExpression) != nil
+                    || prefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                guard atBoundary else { continue }
+            }
+
+            hits.append((loc, cleanTitle))
+        }
+
+        guard hits.count >= 2 else { return nil }
+
+        var stages: [ProofStage] = []
+        if hits[0].location > 0 {
+            let intro = stripBoundaryBreaks(ns.substring(to: hits[0].location))
+            if hasVisibleContent(intro) {
+                stages.append(ProofStage(title: extractLeadingBoldTitle(from: intro), html: intro))
+            }
+        }
+        for i in 0..<hits.count {
+            let start = hits[i].location
+            let end = (i + 1 < hits.count) ? hits[i + 1].location : ns.length
+            let chunk = stripBoundaryBreaks(ns.substring(with: NSRange(location: start, length: end - start)))
+            if hasVisibleContent(chunk) {
+                stages.append(ProofStage(title: hits[i].title, html: chunk))
+            }
+        }
+        return stages.count >= 2 ? stages : nil
+    }
+
+    private static func splitByTopLevelList(_ html: String, protected: [NSRange]) -> [ProofStage]? {
+        let ns = html as NSString
+        let full = NSRange(location: 0, length: ns.length)
+        guard let listRegex = try? NSRegularExpression(pattern: #"(?is)<(ul|ol)\b[^>]*>([\s\S]*?)</\1\s*>"#),
+              let itemRegex = try? NSRegularExpression(pattern: #"(?is)<li\b[^>]*>([\s\S]*?)</li\s*>"#) else {
+            return nil
+        }
+
+        for listMatch in listRegex.matches(in: html, range: full) {
+            guard !isInside(listMatch.range.location, ranges: protected) else { continue }
+            let tag = ns.substring(with: listMatch.range(at: 1)).lowercased()
+            let innerRange = listMatch.range(at: 2)
+            let inner = ns.substring(with: innerRange)
+            let itemMatches = itemRegex.matches(in: inner, range: NSRange(location: 0, length: (inner as NSString).length))
+            guard itemMatches.count >= 2 else { continue }
+
+            var stages: [ProofStage] = []
+            if listMatch.range.location > 0 {
+                let intro = stripBoundaryBreaks(ns.substring(to: listMatch.range.location))
+                if hasVisibleContent(intro) {
+                    stages.append(ProofStage(title: extractLeadingBoldTitle(from: intro), html: intro))
+                }
+            }
+            let innerNS = inner as NSString
+            for (idx, item) in itemMatches.enumerated() {
+                let itemBody = innerNS.substring(with: item.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard hasVisibleContent(itemBody) else { continue }
+                let wrapped: String
+                if tag == "ol" {
+                    wrapped = "<ol start=\"\(idx + 1)\"><li>\(itemBody)</li></ol>"
+                } else {
+                    wrapped = "<ul><li>\(itemBody)</li></ul>"
+                }
+                let title = extractLeadingBoldTitle(from: itemBody) ?? "Step \(idx + 1)"
+                stages.append(ProofStage(title: title, html: wrapped))
+            }
+            let afterLoc = listMatch.range.location + listMatch.range.length
+            if afterLoc < ns.length {
+                let tail = stripBoundaryBreaks(ns.substring(from: afterLoc))
+                if hasVisibleContent(tail) {
+                    stages.append(ProofStage(title: extractLeadingBoldTitle(from: tail), html: tail))
+                }
+            }
+            if stages.count >= 2 { return stages }
+        }
+        return nil
+    }
+
+    private static func splitByParagraphBlocks(_ html: String, protected: [NSRange]) -> [ProofStage]? {
+        let ns = html as NSString
+        let full = NSRange(location: 0, length: ns.length)
+
+        var excluded = protected
+        if let listRegex = try? NSRegularExpression(pattern: #"(?is)<(ul|ol)\b[^>]*>[\s\S]*?</\1\s*>"#) {
+            for m in listRegex.matches(in: html, range: full) where !isInside(m.range.location, ranges: protected) {
+                excluded.append(m.range)
+            }
+        }
+
+        // Split on top-level <hr>, double <br>, </p><p>, or blank lines.
+        let sepPattern = #"(?is)(?:<hr\s*/?>|(?:<br\s*/?>\s*){2,}|</p\s*>\s*(?=<p\b)|\n[ \t]*\n)"#
+        guard let regex = try? NSRegularExpression(pattern: sepPattern) else { return nil }
+        let seps = regex.matches(in: html, range: full).filter { !isInside($0.range.location, ranges: excluded) }
+        guard !seps.isEmpty else { return nil }
+
+        var rawBlocks: [String] = []
+        var cursor = 0
+        for sep in seps {
+            let isClosingP = ns.substring(with: sep.range).lowercased().hasPrefix("</p")
+            let sliceEnd = isClosingP ? (sep.range.location + sep.range.length) : sep.range.location
+            if sliceEnd > cursor {
+                let piece = stripBoundaryBreaks(ns.substring(with: NSRange(location: cursor, length: sliceEnd - cursor)))
+                if hasVisibleContent(piece) { rawBlocks.append(piece) }
+            }
+            cursor = sep.range.location + sep.range.length
+        }
+        if cursor < ns.length {
+            let tail = stripBoundaryBreaks(ns.substring(from: cursor))
+            if hasVisibleContent(tail) { rawBlocks.append(tail) }
+        }
+        guard rawBlocks.count >= 2 else { return nil }
+        return rawBlocks.map { block in
+            ProofStage(title: extractLeadingBoldTitle(from: block), html: block)
+        }
+    }
+
+    private static func cleanStageTitle(_ raw: String) -> String {
+        var title = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if title.hasSuffix(":") {
+            title = String(title.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let r = title.range(of: #"^\d+[.)]\s*"#, options: .regularExpression) {
+            title.removeSubrange(r)
+        }
+        return plainPreview(title, limit: 48)
+    }
+
+    private static func extractLeadingBoldTitle(from html: String) -> String? {
+        let pattern = #"(?is)^\s*(?:<p\b[^>]*>\s*)?<(b|strong|h[1-4])\b[^>]*>([^<]{1,60}?)</\1\s*>"#
+        guard let groups = matchGroups(of: pattern, in: html).first, groups.count > 2 else { return nil }
+        let cleaned = cleanStageTitle(groups[2])
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
+    private static func stripBoundaryBreaks(_ html: String) -> String {
+        var s = html.trimmingCharacters(in: .whitespacesAndNewlines)
+        while let r = s.range(of: #"(?is)^(?:<br\s*/?>|<hr\s*/?>|\s)+"#, options: .regularExpression) {
+            s.removeSubrange(r)
+        }
+        while let r = s.range(of: #"(?is)(?:<br\s*/?>|<hr\s*/?>|\s)+$"#, options: .regularExpression) {
+            s.removeSubrange(r)
+        }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func hasVisibleContent(_ html: String) -> Bool {
+        if html.range(of: "<svg", options: .caseInsensitive) != nil || html.range(of: "<img", options: .caseInsensitive) != nil {
+            return true
+        }
+        return !plainPreview(html, limit: 40).isEmpty
     }
 
     // MARK: Plain text

@@ -142,18 +142,23 @@ struct ThreadSmokeHook: ViewModifier {
             await cards.save(ch)
             card = ch
 
-            let proposal = CardProposal(id: "run_1-p1", cardId: card.id.uuidString, front: nil,
+            let proposal = CardProposal(id: "run_1-p1", action: .edit, cardId: card.id.uuidString, front: nil,
                                         back: card.back + "<br><b>Intuition:</b> every matrix satisfies its own characteristic equation.",
                                         summary: "Adds one line of intuition; nothing you wrote changes.",
+                                        reason: "Adds one line of intuition; nothing you wrote changes.",
                                         original: .init(front: card.front, back: card.back))
-            let rewrite = CardProposal(id: "run_1-p2", cardId: card.id.uuidString, front: "State the Cayley–Hamilton theorem", back: nil,
-                                       summary: "Shorter front.", original: .init(front: card.front, back: card.back))
+            let newCardProp = CardProposal(id: "run_1-p2", action: .create, cardId: nil,
+                                           front: "<b>Minimal Polynomial:</b> Define the minimal polynomial \\(m_A\\) of a square matrix \\(A\\) and state its relation to \\(\\chi_A\\).",
+                                           back: "<b>1. Definition:</b> The unique monic polynomial \\(m_A\\) of least degree with \\(m_A(A) = 0\\).<br><b>2. Relation:</b> \\(m_A \\mid \\chi_A\\) and both share the same roots (eigenvalues).",
+                                           kind: "Definition",
+                                           tags: ["linear-algebra", "polynomials"],
+                                           reason: "Companion card capturing the minimal polynomial which pairs directly with Cayley–Hamilton.")
             messages = [
                 ThreadMessage(id: "u-1", role: .user, text: "Why is this true for non-diagonalisable matrices?", at: now.addingTimeInterval(-60),
                               intent: "chat", quote: "Then \\[\\chi_A(A)=0.\\]"),
                 ThreadMessage(id: "run_1-a", role: .assistant,
                               text: "For diagonalisable \\(A\\) it is immediate: \\(\\chi_A(A)\\) acts as \\(\\chi_A(\\lambda_i)=0\\) on each eigenvector.\n\nThe general case follows because **diagonalisable matrices are dense** over \\(\\mathbb{C}\\) and both sides are polynomial in the entries of \\(A\\).",
-                              at: now.addingTimeInterval(-30), runId: "run_1", proposals: [proposal, rewrite]),
+                              at: now.addingTimeInterval(-30), runId: "run_1", proposals: [proposal, newCardProp]),
             ]
         }
 

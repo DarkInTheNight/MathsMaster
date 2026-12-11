@@ -62,6 +62,8 @@ struct CardsHomeView: View {
 
     private var flexibleStudyBar: some View {
         let allCount = store.cards(in: nil).filter { !$0.suspended }.count
+        let bookworkCount = store.bookworkCount(scope: .all)
+        let ridersCount = store.ridersCount(scope: .all)
         let starredCount = store.starredCount(scope: .all)
         let strugglingCount = store.strugglingCount(scope: .all)
         let dueCounts = store.counts(scope: .all)
@@ -89,6 +91,24 @@ struct CardsHomeView: View {
                         }
                         .buttonStyle(.bordered)
                         .disabled(allCount == 0)
+
+                        Button {
+                            openRoute(.study(.freeStudy(.all, filter: .bookwork)))
+                        } label: {
+                            Label("Bookwork (\(bookworkCount))", systemImage: "book.closed")
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(Theme.accent)
+                        .disabled(bookworkCount == 0)
+
+                        Button {
+                            openRoute(.study(.freeStudy(.all, filter: .riders)))
+                        } label: {
+                            Label("Riders / Practice (\(ridersCount))", systemImage: "function")
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(Theme.good)
+                        .disabled(ridersCount == 0)
 
                         Button {
                             openRoute(.study(.freeStudy(.all, filter: .starred)))
@@ -247,6 +267,8 @@ struct CardsHomeView: View {
     private func courseDeckCard(_ course: Course) -> some View {
         let n = store.cards(in: course.id).count
         let studyableCount = store.cards(in: course.id).filter { !$0.suspended }.count
+        let bookwork = store.bookworkCount(scope: .course(course.id))
+        let riders = store.ridersCount(scope: .course(course.id))
         let starred = store.starredCount(scope: .course(course.id))
         let struggling = store.strugglingCount(scope: .course(course.id))
         let c = store.counts(scope: .course(course.id))
@@ -266,6 +288,18 @@ struct CardsHomeView: View {
                     } label: {
                         Label("Free Study (All)", systemImage: "rectangle.stack")
                     }
+                    Button {
+                        openRoute(.study(.freeStudy(.course(course.id), filter: .bookwork)))
+                    } label: {
+                        Label("Bookwork (\(bookwork))", systemImage: "book.closed")
+                    }
+                    .disabled(bookwork == 0)
+                    Button {
+                        openRoute(.study(.freeStudy(.course(course.id), filter: .riders)))
+                    } label: {
+                        Label("Riders / Practice (\(riders))", systemImage: "function")
+                    }
+                    .disabled(riders == 0)
                     Button {
                         openRoute(.study(.freeStudy(.course(course.id), filter: .starred)))
                     } label: {
@@ -320,6 +354,8 @@ struct CourseDeckSummaryView: View {
     var body: some View {
         let totalCount = store.cards(in: course.id).count
         let studyableCount = store.cards(in: course.id).filter { !$0.suspended }.count
+        let bookworkCount = store.bookworkCount(scope: .course(course.id))
+        let ridersCount = store.ridersCount(scope: .course(course.id))
         let starredCount = store.starredCount(scope: .course(course.id))
         let c = store.counts(scope: .course(course.id))
         return Panel {
@@ -359,6 +395,26 @@ struct CourseDeckSummaryView: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+
+                            Button {
+                                openRoute(.study(.freeStudy(.course(course.id), filter: .bookwork)))
+                            } label: {
+                                Label("Bookwork (\(bookworkCount))", systemImage: "book.closed")
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(Theme.accent)
+                            .controlSize(.small)
+                            .disabled(bookworkCount == 0)
+
+                            Button {
+                                openRoute(.study(.freeStudy(.course(course.id), filter: .riders)))
+                            } label: {
+                                Label("Riders / Practice (\(ridersCount))", systemImage: "function")
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(Theme.good)
+                            .controlSize(.small)
+                            .disabled(ridersCount == 0)
 
                             Button {
                                 openRoute(.study(.freeStudy(.course(course.id), filter: .starred)))
@@ -416,13 +472,21 @@ struct CardBrowserView: View {
     /// Hoisted out of `ForEach` rows so no `List` cell hosts its own `.alert` modifier.
     @State private var pendingDelete: DeleteRequest?
     enum Filter: String, CaseIterable {
-        case all = "All", starred = "Starred", flagged = "Flagged", suspended = "Suspended", new = "New"
+        case all = "All"
+        case bookwork = "Bookwork"
+        case riders = "Riders / Practice"
+        case starred = "Starred"
+        case flagged = "Flagged"
+        case suspended = "Suspended"
+        case new = "New"
     }
 
     private var shown: [Card] {
         store.cards(in: courseID).filter { card in
             switch filter {
             case .all: break
+            case .bookwork: if !card.isBookwork { return false }
+            case .riders: if !card.isRiderOrPractice { return false }
             case .starred: if !card.starred { return false }
             case .flagged: if !card.flagged { return false }
             case .suspended: if !card.suspended { return false }
@@ -442,8 +506,25 @@ struct CardBrowserView: View {
                 Image(systemName: "magnifyingglass").foregroundStyle(Theme.ink2).padding(.top, 8)
                 TextEntryField("Search cards", text: $search)
             }
-            Picker("Filter", selection: $filter) { ForEach(Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
-                .pickerStyle(.segmented)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(Filter.allCases, id: \.self) { option in
+                        let selected = filter == option
+                        Button {
+                            filter = option
+                        } label: {
+                            Text(option.rawValue)
+                                .font(.subheadline.weight(selected ? .semibold : .regular))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(selected ? Theme.accent : Theme.surface2, in: Capsule())
+                                .foregroundStyle(selected ? Color.white : Theme.ink)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
             ForEach(shown) { card in
                 CardBrowserRow(card: card, courseName: library.manifest.course(card.courseID)?.name ?? "",
                                onEdit: { editing = card }, onThread: { thread = ThreadRequest(cardID: card.id) },

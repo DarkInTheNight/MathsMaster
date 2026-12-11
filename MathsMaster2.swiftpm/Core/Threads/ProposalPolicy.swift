@@ -49,8 +49,15 @@ enum ProposalPolicy {
         if assessment.needsConfirmation && !confirmed { return nil }
         var updated = card
         updated.edit(front: proposal.front ?? card.front, back: proposal.back ?? card.back, by: .claude,
-                     note: proposal.summary, now: now)
-        if let label = proposal.label, let l = CardLabel(rawValue: label.lowercased()), l != updated.label { updated.label = l }
+                     note: proposal.effectiveReason, now: now)
+        if let label = proposal.effectiveLabel, let l = CardLabel(rawValue: label.lowercased()), l != updated.label { updated.label = l }
+        if !proposal.tags.isEmpty {
+            var seen = Set(updated.tags.map { $0.lowercased() })
+            for raw in proposal.tags {
+                let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty, seen.insert(t.lowercased()).inserted { updated.tags.append(t) }
+            }
+        }
         updated.origin.threadID = card.id.uuidString
         return updated
     }
@@ -58,7 +65,7 @@ enum ProposalPolicy {
     /// Encodes `proposal.id` into a revision note so `undoApplied` can locate the exact applied proposal.
     static func revisionNote(for proposal: CardProposal) -> String {
         let tag = "[proposal:\(proposal.id)]"
-        guard let summary = proposal.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty else {
+        guard let summary = proposal.effectiveReason else {
             return tag
         }
         return "\(tag) \(summary)"
@@ -73,12 +80,20 @@ enum ProposalPolicy {
         return revisions.last(where: { $0.by == .claude })
     }
 
-    /// A new card from a proposal with no `cardId`.
+    /// A new card from a `create` proposal (or legacy proposal with `cardId == nil`).
     static func newCard(from proposal: CardProposal, courseID: UUID, threadID: String, now: Date = Date()) -> Card? {
         guard let front = proposal.front, !front.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         var card = Card.new(courseID: courseID, front: front, back: proposal.back ?? "",
                             origin: CardOrigin(kind: .claude, jobID: nil, threadID: threadID), now: now)
-        if let label = proposal.label, let l = CardLabel(rawValue: label.lowercased()) { card.label = l }
+        if let label = proposal.effectiveLabel, let l = CardLabel(rawValue: label.lowercased()) { card.label = l }
+        if !proposal.tags.isEmpty {
+            var seen = Set<String>()
+            card.tags = proposal.tags.compactMap { raw in
+                let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !t.isEmpty, seen.insert(t.lowercased()).inserted else { return nil }
+                return t
+            }
+        }
         return card
     }
 }

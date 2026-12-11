@@ -1,30 +1,125 @@
 import Foundation
 
-/// A suggested change to a card, from a thread reply (`proposals[]` in server/API.md).
-/// `cardId == nil` means a new card. The server's `checks` and `additionsOnly` are ignored on purpose:
+/// A suggested change to a card or a new card to add, from a thread reply (`proposals[]` in server/API.md).
+/// Supports both `"action": "edit"` (modify an existing card) and `"action": "create"` (add a new card with
+/// `front`, `back`, `kind`, `tags`, `reason`), as well as the legacy `cardId == nil` form.
+/// The server's `checks` and `additionsOnly` are ignored on purpose:
 /// the app recomputes the diff against the card as it is now (see `ProposalPolicy`).
 struct CardProposal: Codable, Hashable, Identifiable, Sendable {
+    enum Action: String, Codable, Hashable, Sendable {
+        case edit
+        case create
+    }
+
     struct Original: Codable, Hashable, Sendable {
         var front: String?
         var back: String?
     }
+
     var id: String
+    var action: Action?
     var cardId: String?
     var front: String?
     var back: String?
+    /// Legacy label field (or alias of `kind`).
     var label: String?
+    /// Card kind for `create` proposals (`Definition`, `Theorem`, `Practice`, `Synthesis`, `Other`).
+    var kind: String?
+    /// Tags for `create` (or `edit`) proposals.
+    var tags: [String] = []
+    /// Legacy summary field (or alias of `reason`).
     var summary: String?
+    /// Short explanation of why this edit or new card helps.
+    var reason: String?
     var original: Original?
     /// What the server claimed (shown nowhere; kept for the log).
     var serverAdditionsOnly: Bool?
     var lint: [String] = []
 
-    var isNewCard: Bool { cardId == nil }
+    init(
+        id: String,
+        action: Action? = nil,
+        cardId: String? = nil,
+        front: String? = nil,
+        back: String? = nil,
+        label: String? = nil,
+        kind: String? = nil,
+        tags: [String] = [],
+        summary: String? = nil,
+        reason: String? = nil,
+        original: Original? = nil,
+        serverAdditionsOnly: Bool? = nil,
+        lint: [String] = []
+    ) {
+        self.id = id
+        self.action = action
+        self.cardId = action == .create ? nil : cardId
+        self.front = front
+        self.back = back
+        self.label = label
+        self.kind = kind
+        self.tags = tags
+        self.summary = summary
+        self.reason = reason
+        self.original = original
+        self.serverAdditionsOnly = serverAdditionsOnly
+        self.lint = lint
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, action, cardId, front, back, label, kind, tags, summary, reason, original, serverAdditionsOnly, lint
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        if let rawAction = try? c.decodeIfPresent(String.self, forKey: .action)?.lowercased() {
+            action = Action(rawValue: rawAction)
+        } else {
+            action = nil
+        }
+        let decodedCardId = try? c.decodeIfPresent(String.self, forKey: .cardId)
+        cardId = action == .create ? nil : decodedCardId
+        front = try? c.decodeIfPresent(String.self, forKey: .front)
+        back = try? c.decodeIfPresent(String.self, forKey: .back)
+        label = try? c.decodeIfPresent(String.self, forKey: .label)
+        kind = try? c.decodeIfPresent(String.self, forKey: .kind)
+        tags = (try? c.decodeIfPresent([String].self, forKey: .tags)) ?? []
+        summary = try? c.decodeIfPresent(String.self, forKey: .summary)
+        reason = try? c.decodeIfPresent(String.self, forKey: .reason)
+        original = try? c.decodeIfPresent(Original.self, forKey: .original)
+        serverAdditionsOnly = try? c.decodeIfPresent(Bool.self, forKey: .serverAdditionsOnly)
+        lint = (try? c.decodeIfPresent([String].self, forKey: .lint)) ?? []
+    }
+
+    var isNewCard: Bool { action == .create || (action == nil && cardId == nil) }
+    var effectiveAction: Action { isNewCard ? .create : .edit }
+
+    /// Preferred card label/kind string (`kind` if present, otherwise `label`).
+    var effectiveLabel: String? {
+        for candidate in [kind, label] {
+            if let s = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+                return s
+            }
+        }
+        return nil
+    }
+
+    /// Preferred explanation text (`reason` if present, otherwise `summary`).
+    var effectiveReason: String? {
+        for candidate in [reason, summary] {
+            if let s = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+                return s
+            }
+        }
+        return nil
+    }
 
     /// Decodes the server's proposal object. Tolerant: anything missing is nil.
     static func from(json: JSONValue) -> CardProposal? {
         guard let id = json["id"]?.stringValue else { return nil }
         func text(_ key: String) -> String? { json[key]?.stringValue }
+        let action: Action? = text("action").flatMap { Action(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
         var original: Original?
         if let o = json["original"], case .object = o { original = Original(front: o["front"]?.stringValue, back: o["back"]?.stringValue) }
         var serverFlag: Bool?
@@ -33,8 +128,30 @@ struct CardProposal: Codable, Hashable, Identifiable, Sendable {
         if case .array(let items)? = json["lint"] {
             lint = items.compactMap { $0.stringValue ?? $0["message"]?.stringValue ?? $0["text"]?.stringValue }
         }
-        return CardProposal(id: id, cardId: text("cardId"), front: text("front"), back: text("back"), label: text("label"),
-                            summary: text("summary"), original: original, serverAdditionsOnly: serverFlag, lint: lint)
+        var tags: [String] = []
+        if case .array(let items)? = json["tags"] {
+            tags = items.compactMap { $0.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        }
+        let kind = text("kind")
+        let label = text("label")
+        let reason = text("reason")
+        let summary = text("summary")
+        let rawCardId = text("cardId")
+        return CardProposal(
+            id: id,
+            action: action,
+            cardId: action == .create ? nil : rawCardId,
+            front: text("front"),
+            back: text("back"),
+            label: label ?? kind,
+            kind: kind ?? label,
+            tags: tags,
+            summary: summary ?? reason,
+            reason: reason ?? summary,
+            original: original,
+            serverAdditionsOnly: serverFlag,
+            lint: lint
+        )
     }
 }
 
@@ -91,6 +208,15 @@ struct ProposalDecision: Codable, Hashable, Sendable {
     var proposalId: String
     var outcome: Outcome
     var at: Date
+    /// When `outcome == .addedAsNew`, the UUID of the newly created card so it can be undone cleanly.
+    var createdCardID: UUID?
+
+    init(proposalId: String, outcome: Outcome, at: Date, createdCardID: UUID? = nil) {
+        self.proposalId = proposalId
+        self.outcome = outcome
+        self.at = at
+        self.createdCardID = createdCardID
+    }
 }
 
 /// One line of `threads/<cardID>….jsonl`.

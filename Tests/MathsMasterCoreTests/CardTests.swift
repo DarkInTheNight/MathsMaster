@@ -200,6 +200,45 @@ struct CardTests {
         #expect(CardText.sections(in: "<b>1. Motivation:</b> x <b>Intuition:</b> y") == ["Motivation", "Intuition"])
     }
 
+    @Test func proofStagesSplitHeadersListsAndParagraphsSafely() {
+        // 1. Standard numbered bold section headers (with and without colons)
+        let structured = """
+        <b>1. Statement:</b> Every compact subset of a Hausdorff space is closed.
+        <br><b>2. Key Idea</b> Separate each outside point from the compact set by disjoint open neighbourhoods.
+        <br><b>3. Proof:</b> Fix \\(y \\notin K\\). For each \\(x \\in K\\) choose disjoint open \\(U_x, V_x\\).
+        """
+        let stages1 = CardText.proofStages(in: structured)
+        #expect(stages1.count == 3)
+        #expect(stages1.map(\.title) == ["Statement", "Key Idea", "Proof"])
+        let partial1 = CardText.progressiveHTML(stages: stages1, revealedCount: 1)
+        #expect(partial1.contains("Statement"))
+        #expect(!partial1.contains("Key Idea"))
+        let partial2 = CardText.progressiveHTML(stages: stages1, revealedCount: 2)
+        #expect(partial2.contains("Statement") && partial2.contains("Key Idea"))
+        #expect(!partial2.contains("Fix \\(y"))
+
+        // 2. Top-level ordered/unordered list items when there are <2 section headers
+        let listBack = "<b>Proof steps:</b><ol><li><b>Base case:</b> Holds for \\(n=1\\).</li><li>Inductive step for \\(n+1\\).</li><li>Conclude by induction.</li></ol>"
+        let stages2 = CardText.proofStages(in: listBack)
+        #expect(stages2.count == 4) // intro + 3 steps
+        #expect(stages2[1].title == "Base case")
+        #expect(stages2[1].html.contains("<ol start=\"1\">"))
+        #expect(stages2[2].html.contains("<ol start=\"2\">"))
+
+        // 3. Paragraph / double-<br> blocks without splitting inside display math or <svg>
+        let paraBack = "First idea with \\[\n\\begin{aligned}\na &= b \\\\\n\nc &= d\n\\end{aligned}\n\\]<br><br>Second idea with <svg><text>A\n\nB</text></svg><br><br>Final step."
+        let stages3 = CardText.proofStages(in: paraBack)
+        #expect(stages3.count == 3)
+        #expect(stages3[0].html.contains("\\begin{aligned}"))
+        #expect(stages3[1].html.contains("<svg>"))
+        #expect(stages3[2].html == "Final step.")
+
+        // 4. Atomic single-line card stays a single stage
+        let atomic = CardText.proofStages(in: "A group is a set \\(G\\) with an associative binary operation, identity, and inverses.")
+        #expect(atomic.count == 1)
+        #expect(CardText.proofStages(in: "   ").isEmpty)
+    }
+
     @Test func deckMergeNewestWinsAndDeleteSticks() {
         let course = UUID()
         var a = Card.new(courseID: course, front: "old", back: "b", now: Self.t0)

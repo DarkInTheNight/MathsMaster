@@ -26,10 +26,12 @@ struct ReviewSessionView: View {
         case suspended(card: Card, index: Int)
     }
 
+    @AppStorage("review.stepByStepReveal") private var stepByStepReveal = false
     @State private var queue: [Card] = []
     @State private var index = 0
     @State private var started = false
     @State private var revealed = false
+    @State private var revealedStages = 0
     @State private var drawing = PKDrawing()
     @State private var scratchpad = ScratchpadState()
     @State private var canvasController = AttemptCanvasController()
@@ -49,6 +51,20 @@ struct ReviewSessionView: View {
 
     private var isFreeStudy: Bool { request.mode == .freeStudy }
     private var current: Card? { index < queue.count ? queue[index] : nil }
+
+    private func stages(for card: Card) -> [CardText.ProofStage] {
+        CardText.proofStages(in: card.back)
+    }
+
+    private func usesStepReveal(for card: Card) -> Bool {
+        stepByStepReveal && stages(for: card).count > 1
+    }
+
+    private func isFullyRevealed(for card: Card) -> Bool {
+        guard revealed else { return false }
+        guard usesStepReveal(for: card) else { return true }
+        return revealedStages >= stages(for: card).count
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -129,6 +145,17 @@ struct ReviewSessionView: View {
                 countsLabel
 
                 if let card = current {
+                    Button {
+                        toggleStepByStepReveal(for: card)
+                    } label: {
+                        Label("Step-by-step", systemImage: stepByStepReveal ? "list.number.rtl" : "list.number")
+                            .font(.subheadline)
+                            .foregroundStyle(stepByStepReveal ? Theme.accent : Theme.ink2)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(stepByStepReveal ? Theme.accent : nil)
+                    .accessibilityLabel(stepByStepReveal ? "Step-by-step reveal on" : "Step-by-step reveal off")
+
                     Button {
                         Task { await toggleStar(card) }
                     } label: {
@@ -289,34 +316,78 @@ struct ReviewSessionView: View {
                 }
                 Spacer()
                 if !revealed {
-                    Text("Tap to reveal").font(.caption).foregroundStyle(Theme.ink2)
+                    let count = stages(for: card).count
+                    Text(stepByStepReveal && count > 1 ? "Tap for step 1 of \(count)" : "Tap to reveal")
+                        .font(.caption)
+                        .foregroundStyle(Theme.ink2)
                 }
             }
             .padding(.horizontal, 18).padding(.top, 10)
             CardWebView(html: card.front, mediaFolder: media, fontSize: 21, bottomPadding: 16)
         }
         .contentShape(Rectangle())
-        .onTapGesture { if !revealed { reveal() } }
+        .onTapGesture {
+            if !revealed {
+                revealNext(for: card)
+            } else if !isFullyRevealed(for: card) {
+                revealNext(for: card)
+            }
+        }
     }
 
     private func answerPane(_ card: Card, media: URL?) -> some View {
-        VStack(spacing: 0) {
+        let cardStages = stages(for: card)
+        let partial = usesStepReveal(for: card) && revealedStages < cardStages.count
+        let displayedHTML = partial
+            ? CardText.progressiveHTML(stages: cardStages, revealedCount: max(1, revealedStages))
+            : card.back
+        return VStack(spacing: 0) {
             AttemptMarkingPanel(card: card, checker: checker, mediaFolder: media) { summary in
                 thread = ThreadRequest(cardID: card.id, prefill: ThreadPrompts.discussMarking(summary: summary))
             }
-            let sections = CardText.sections(in: card.back)
-            if !sections.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack {
-                        ForEach(Array(sections.enumerated()), id: \.offset) { i, title in
-                            Button(title) { section = i }.buttonStyle(.bordered).controlSize(.small)
-                        }
-                    }.padding(.horizontal, 12).padding(.vertical, 6)
+            if partial {
+                progressiveHeader(card: card, stages: cardStages)
+            } else {
+                let sections = CardText.sections(in: card.back)
+                if !sections.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack {
+                            ForEach(Array(sections.enumerated()), id: \.offset) { i, title in
+                                Button(title) { section = i }.buttonStyle(.bordered).controlSize(.small)
+                            }
+                        }.padding(.horizontal, 12).padding(.vertical, 6)
+                    }
                 }
             }
-            CardWebView(html: card.back, mediaFolder: media, scrollToSection: section, fontSize: 19, bottomPadding: 136)
+            CardWebView(html: displayedHTML, mediaFolder: media, scrollToSection: partial ? nil : section, fontSize: 19, bottomPadding: 136)
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private func progressiveHeader(card: Card, stages: [CardText.ProofStage]) -> some View {
+        let shown = max(1, min(revealedStages, stages.count))
+        return HStack(spacing: 10) {
+            Label("Step \(shown) of \(stages.count)", systemImage: "list.number")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.accent)
+            if let currentTitle = stages[shown - 1].title, !currentTitle.isEmpty {
+                Text("· \(currentTitle)")
+                    .font(.caption)
+                    .foregroundStyle(Theme.ink2)
+                    .lineLimit(1)
+            }
+            Spacer()
+            HStack(spacing: 4) {
+                ForEach(0..<stages.count, id: \.self) { idx in
+                    Capsule()
+                        .fill(idx < shown ? Theme.accent : Theme.line)
+                        .frame(width: idx < shown ? 16 : 8, height: 6)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Theme.surface2.opacity(0.65))
     }
 
     // MARK: Bottom bar
@@ -350,7 +421,10 @@ struct ReviewSessionView: View {
     }
 
     private func mainBar(_ card: Card, portrait: Bool) -> some View {
-        HStack(spacing: 10) {
+        let cardStages = stages(for: card)
+        let stepping = stepByStepReveal && cardStages.count > 1
+        let partial = revealed && stepping && revealedStages < cardStages.count
+        return HStack(spacing: 10) {
             if !revealed {
                 Button { canvasController.clear() } label: { Image(systemName: "trash") }
                     .buttonStyle(.bordered)
@@ -369,8 +443,51 @@ struct ReviewSessionView: View {
                         .accessibilityLabel("Next card")
                 }
                 Spacer()
-                Button { reveal() } label: { Label("Show answer", systemImage: "eye").padding(.horizontal, 12) }
-                    .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.space, modifiers: [])
+                if stepping {
+                    Button { revealAll(for: card) } label: {
+                        Label("Reveal all", systemImage: "eye")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+
+                    let firstTitle = cardStages.first?.title
+                    let stepLabel = firstTitle.map { "Reveal step 1 · \($0)" } ?? "Reveal step 1 of \(cardStages.count)"
+                    Button { revealNext(for: card) } label: {
+                        Label(stepLabel, systemImage: "chevron.down.circle.fill").padding(.horizontal, 10)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .keyboardShortcut(.space, modifiers: [])
+                } else {
+                    Button { revealAll(for: card) } label: { Label("Show answer", systemImage: "eye").padding(.horizontal, 12) }
+                        .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.space, modifiers: [])
+                }
+            } else if partial {
+                Button { canvasController.clear() } label: { Image(systemName: "trash") }
+                    .buttonStyle(.bordered)
+                    .disabled(drawing.strokes.isEmpty)
+                Button { canvasController.undo() } label: { Image(systemName: "arrow.uturn.backward.circle") }
+                    .buttonStyle(.bordered)
+                    .disabled(!canUndoInk)
+                if portrait {
+                    Button { sideBySide.toggle() } label: { Image(systemName: "rectangle.split.2x1") }.buttonStyle(.bordered)
+                }
+                Spacer()
+                Button { revealAll(for: card) } label: {
+                    Label("Reveal all", systemImage: "eye")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+
+                let nextIdx = revealedStages
+                let nextTitle = nextIdx < cardStages.count ? cardStages[nextIdx].title : nil
+                let nextLabel = nextTitle.map { "Reveal next · \($0)" } ?? "Reveal next step (\(nextIdx + 1)/\(cardStages.count))"
+                Button { revealNext(for: card) } label: {
+                    Label(nextLabel, systemImage: "chevron.down.circle.fill").padding(.horizontal, 10)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .keyboardShortcut(.space, modifiers: [])
             } else if isFreeStudy {
                 Button { stepFreeStudy(by: -1) } label: { Image(systemName: "chevron.left") }
                     .buttonStyle(.bordered)
@@ -461,8 +578,36 @@ struct ReviewSessionView: View {
 
     // MARK: Actions
 
-    private func reveal() {
-        withAnimation(.snappy) { revealed = true }
+    private func toggleStepByStepReveal(for card: Card) {
+        withAnimation(.snappy) {
+            stepByStepReveal.toggle()
+            if !stepByStepReveal && revealed {
+                revealedStages = stages(for: card).count
+            } else if stepByStepReveal && revealed && revealedStages == 0 {
+                revealedStages = stages(for: card).count
+            }
+        }
+    }
+
+    private func revealNext(for card: Card) {
+        let total = max(1, stages(for: card).count)
+        withAnimation(.snappy) {
+            if !revealed {
+                revealed = true
+                revealedStages = (stepByStepReveal && total > 1) ? 1 : total
+            } else if revealedStages < total {
+                revealedStages += 1
+            }
+        }
+        section = nil
+    }
+
+    private func revealAll(for card: Card) {
+        let total = max(1, stages(for: card).count)
+        withAnimation(.snappy) {
+            revealed = true
+            revealedStages = total
+        }
         section = nil
     }
 
@@ -524,6 +669,7 @@ struct ReviewSessionView: View {
         checker.reset()
         index = target
         revealed = false
+        revealedStages = 0
         canvasController.clear()
         shownAt = Date()
         section = nil
@@ -536,6 +682,7 @@ struct ReviewSessionView: View {
         tail.shuffle()
         queue = head + tail
         revealed = false
+        revealedStages = 0
         canvasController.clear()
         section = nil
     }
@@ -559,6 +706,7 @@ struct ReviewSessionView: View {
         checker.reset()
         index += 1
         revealed = false
+        revealedStages = 0
         canvasController.clear()
         shownAt = Date()
         section = nil
@@ -568,6 +716,7 @@ struct ReviewSessionView: View {
         guard let last = undoStack.popLast() else { return }
         checker.reset()
         revealed = false
+        revealedStages = 0
         canvasController.clear()
         shownAt = Date()
         section = nil
@@ -609,6 +758,7 @@ struct ReviewSessionView: View {
         queue = next
         index = 0
         revealed = false
+        revealedStages = 0
         freeProgress = FreeStudyProgress()
         undoStack = []
         checker.reset()
