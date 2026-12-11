@@ -47,6 +47,59 @@ import Testing
         #expect(BackupRules.shouldUpload("Courses/LA/Lecture notes/Notes (1).pdf"))
         #expect(BackupRules.shouldUpload("Courses/LA/Notebooks/Week 2.mmnote/document.json"))
         #expect(BackupRules.priority("library.json") < BackupRules.priority("Courses/LA/notes.pdf"))
+        // Local VPS server config and its conflict copies must never be uploaded back to the VPS.
+        #expect(!BackupRules.shouldUpload("AI/server-config.json"))
+        #expect(!BackupRules.shouldUpload("AI/server-config(1).json"))
+        #expect(!BackupRules.shouldUpload("AI/server-config (1).json"))
+        #expect(!BackupRules.shouldUpload("AI/server-config 2.json"))
+        #expect(BackupRules.shouldUpload("AI/card-guidelines.md"))
+    }
+
+    @Test func serverConfigFileIsExcludedFromBackupAndAutoLoadsCleanly() async throws {
+        let config = ServerConfigSync.makeFile(urlText: "  https://mm.example.test  ", token: "Bearer mm_secret_123")
+        #expect(config.normalizedURL == "https://mm.example.test")
+        #expect(config.normalizedToken == "mm_secret_123")
+
+        let encoded = try JSONCoding.encode(config)
+        let decoded = try JSONCoding.decode(ServerConfigFile.self, from: encoded)
+        #expect(decoded.normalizedURL == "https://mm.example.test")
+        #expect(decoded.normalizedToken == "mm_secret_123")
+
+        // Fresh build (no local URL or token): adopts both from AI/server-config.json.
+        let fresh = ServerConfigSync.autoLoad(localURL: "", hasLocalToken: false, from: decoded)
+        #expect(fresh.adoptURL == "https://mm.example.test")
+        #expect(fresh.adoptToken == "mm_secret_123")
+        #expect(fresh.shouldApply)
+
+        // Already configured locally: never overwrites existing values.
+        let existing = ServerConfigSync.autoLoad(localURL: "https://other.example.test", hasLocalToken: true, from: decoded)
+        #expect(existing.adoptURL == nil)
+        #expect(existing.adoptToken == nil)
+        #expect(!existing.shouldApply)
+
+        // Partially configured locally (URL only): adopts only the missing token.
+        let partial = ServerConfigSync.autoLoad(localURL: "https://other.example.test", hasLocalToken: false, from: decoded)
+        #expect(partial.adoptURL == nil)
+        #expect(partial.adoptToken == "mm_secret_123")
+
+        // Invalid URL in file is ignored while valid token still loads.
+        let badURL = ServerConfigFile(baseURL: "not a url", token: "mm_tok")
+        let badDecision = ServerConfigSync.autoLoad(localURL: "", hasLocalToken: false, from: badURL)
+        #expect(badDecision.adoptURL == nil)
+        #expect(badDecision.adoptToken == "mm_tok")
+
+        // BackupEngine never uploads AI/server-config.json even when AI/card-guidelines.md is uploaded.
+        let root = try makeLibrary([
+            "library.json": Data("{}".utf8),
+            "AI/card-guidelines.md": Data("# rules".utf8),
+            "AI/server-config.json": encoded,
+        ])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = MockVPSServer()
+        let report = try await engine(root, server).run()
+        #expect(report.uploaded == 2)
+        #expect(server.storedPaths == ["AI/card-guidelines.md", "library.json"])
+        #expect(!server.storedPaths.contains("AI/server-config.json"))
     }
 
     @Test func backupSkipsAndReportsICloudConflictCopies() async throws {

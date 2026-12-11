@@ -27,6 +27,17 @@ struct Card: Codable, Hashable, Identifiable, Sendable {
 
     var isDeleted: Bool { deletedAt != nil }
 
+    /// Cambridge Tripos bookwork: definitions and theorems/lemmas/proofs.
+    var isBookwork: Bool { label == .definition || label == .theorem }
+
+    /// Riders / practice problems / synthesis cards (or non-bookwork cards tagged rider/practice/exercise).
+    var isRiderOrPractice: Bool {
+        if label == .practice || label == .synthesis { return true }
+        guard !isBookwork else { return false }
+        let riderTags: Set<String> = ["rider", "riders", "practice", "example-sheet", "exercise", "problem"]
+        return tags.contains { riderTags.contains($0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
+    }
+
     static func new(courseID: UUID, front: String, back: String, origin: CardOrigin = CardOrigin(kind: .you), now: Date = Date()) -> Card {
         Card(id: UUID(), courseID: courseID, front: front, back: back, label: CardLabel.infer(fromFront: front),
              origin: origin, createdAt: now, updatedAt: now)

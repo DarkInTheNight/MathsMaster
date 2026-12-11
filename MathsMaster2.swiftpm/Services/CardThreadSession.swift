@@ -46,6 +46,21 @@ final class CardThreadSession {
     var card: Card? { cardStore.cards.first { $0.id == cardID && !$0.isDeleted } }
     private var course: Course? { card.flatMap { library.manifest.course($0.courseID) } }
 
+    /// Folder holding handwritten Pencil note PNGs for this card's thread (`Courses/<course>/attempts/<cardID>/`).
+    var attachmentsFolder: URL? {
+        guard let course, let folder = library.courseFolderURL(course) else { return nil }
+        return folder.appendingPathComponent(ThreadLog.attachmentFolder(cardID: threadID))
+    }
+
+    func proposal(id: String) -> CardProposal? {
+        for message in state.messages {
+            if let found = message.proposals.first(where: { $0.id == id }) {
+                return found
+            }
+        }
+        return nil
+    }
+
     var isBusy: Bool {
         switch phase {
         case .sending, .streaming: return true
@@ -295,7 +310,7 @@ final class CardThreadSession {
     func addAsNewCard(_ proposal: CardProposal) async {
         guard let card, let new = ProposalPolicy.newCard(from: proposal, courseID: card.courseID, threadID: threadID) else { return }
         await cardStore.save(new)
-        await record(.addedAsNew, for: proposal)
+        await record(.addedAsNew, for: proposal, createdCardID: new.id)
     }
 
     func dismiss(_ proposal: CardProposal) async {
@@ -310,8 +325,17 @@ final class CardThreadSession {
         await record(.dismissed, for: proposal)
     }
 
-    private func record(_ outcome: ProposalDecision.Outcome, for proposal: CardProposal) async {
-        let decision = ProposalDecision(proposalId: proposal.id, outcome: outcome, at: Date())
+    /// Undoes an added new card (soft-deletes it from the deck and marks the proposal dismissed).
+    func undoAddedCard(_ proposal: CardProposal) async {
+        if let createdID = state.decisions[proposal.id]?.createdCardID,
+           let created = cardStore.card(id: createdID) {
+            await cardStore.delete(created)
+        }
+        await record(.dismissed, for: proposal)
+    }
+
+    private func record(_ outcome: ProposalDecision.Outcome, for proposal: CardProposal, createdCardID: UUID? = nil) async {
+        let decision = ProposalDecision(proposalId: proposal.id, outcome: outcome, at: Date(), createdCardID: createdCardID)
         state.decisions[proposal.id] = decision
         await storage?.append(.decision(decision), cardID: threadID)
     }

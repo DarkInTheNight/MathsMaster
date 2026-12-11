@@ -172,8 +172,12 @@ struct SheetTheorySheet: View {
                     Label(usedOfflineFallback ? "Offline match summary" : "Key theory needed", systemImage: usedOfflineFallback ? "magnifyingglass" : "sparkles")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(usedOfflineFallback ? Theme.hard : Theme.accent)
-                    Text(summaryText)
-                        .font(.body)
+                    if RichMathHTML.containsRichContent(summaryText) {
+                        RichMathView(content: summaryText, mode: .markdown, style: .chat, fontSize: 16, minHeight: 24)
+                    } else {
+                        Text(summaryText)
+                            .font(.body)
+                    }
                 }
             }
         }

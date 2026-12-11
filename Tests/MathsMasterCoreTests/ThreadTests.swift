@@ -328,6 +328,99 @@ import Testing
         let fallback = try #require(ProposalPolicy.revision(for: p1, in: c.revisions))
         #expect(fallback.back == "Original.")
     }
+
+    @Test func decodesCreateAndEditActionProposalsAndBuildsNewCardWithTags() throws {
+        let createJSON = """
+        {
+          "id": "run_2-p1",
+          "action": "create",
+          "cardId": null,
+          "front": "<b>Minimal Polynomial:</b> Define \\\\(m_A\\\\).",
+          "back": "The unique monic polynomial of least degree with \\\\(m_A(A)=0\\\\).",
+          "kind": "Definition",
+          "tags": ["linear-algebra", "polynomials", "Linear-Algebra"],
+          "reason": "Pairs directly with Cayley-Hamilton."
+        }
+        """
+        let createVal = try JSONCoding.decode(JSONValue.self, from: Data(createJSON.utf8))
+        let createProp = try #require(CardProposal.from(json: createVal))
+        #expect(createProp.action == .create)
+        #expect(createProp.isNewCard)
+        #expect(createProp.effectiveAction == .create)
+        #expect(createProp.effectiveLabel == "Definition")
+        #expect(createProp.effectiveReason == "Pairs directly with Cayley-Hamilton.")
+        #expect(createProp.tags == ["linear-algebra", "polynomials", "Linear-Algebra"])
+
+        // Round-trip through Codable (thread JSONL storage)
+        let encoded = try JSONCoding.encode(createProp)
+        let decoded = try JSONCoding.decode(CardProposal.self, from: encoded)
+        #expect(decoded == createProp)
+
+        let course = UUID()
+        let newCard = try #require(ProposalPolicy.newCard(from: createProp, courseID: course, threadID: "thread-1"))
+        #expect(newCard.label == .definition)
+        #expect(newCard.tags == ["linear-algebra", "polynomials"]) // case-insensitive deduped
+        #expect(newCard.origin.kind == .claude)
+        #expect(newCard.origin.threadID == "thread-1")
+
+        // Decision stores createdCardID for Undo support.
+        let decision = ProposalDecision(proposalId: createProp.id, outcome: .addedAsNew, at: Self.t0, createdCardID: newCard.id)
+        let decRoundTrip = try JSONCoding.decode(ProposalDecision.self, from: try JSONCoding.encode(decision))
+        #expect(decRoundTrip.createdCardID == newCard.id)
+
+        // Explicit edit action
+        let editJSON = """
+        {"id": "run_2-p2", "action": "edit", "cardId": "card-1", "back": "Updated back", "reason": "Clarifies hypothesis"}
+        """
+        let editProp = try #require(CardProposal.from(json: try JSONCoding.decode(JSONValue.self, from: Data(editJSON.utf8))))
+        #expect(editProp.action == .edit)
+        #expect(!editProp.isNewCard)
+        #expect(editProp.effectiveReason == "Clarifies hypothesis")
+    }
+
+    @Test func singleWebViewTranscriptBuildsMessagesStreamingAndProposals() {
+        let c = card(front: "Cayley–Hamilton", back: "Let \\(A\\) be a matrix.")
+        let editProp = CardProposal(id: "p-edit", action: .edit, cardId: c.id.uuidString,
+                                    back: c.back + "<br><b>Intuition:</b> holds over \\(\\mathbb{C}\\).",
+                                    reason: "Adds intuition")
+        let createProp = CardProposal(id: "p-new", action: .create,
+                                      front: "Minimal polynomial", back: "\\(m_A(A)=0\\)",
+                                      kind: "Definition", tags: ["algebra"], reason: "Companion definition")
+        let m1 = ThreadMessage(id: "u-1", role: .user, text: "Explain \\(\\chi_A\\)", at: Self.t0, quote: "Let \\(A\\) be a matrix.")
+        let m2 = ThreadMessage(id: "a-1", role: .assistant, text: "Consider \\(\\det(tI - A)\\).", at: Self.t0.addingTimeInterval(5),
+                               proposals: [editProp, createProp])
+
+        let payload = ThreadTranscriptHTML.buildPayload(
+            messages: [m1, m2],
+            decisions: [:],
+            currentCard: c,
+            live: .init(kind: .streaming, text: "Streaming \\(x^2\\)...", status: "Claude is writing…")
+        )
+        #expect(payload.messages.count == 2)
+        #expect(payload.messages[0].html.contains("quote-chip"))
+        #expect(payload.messages[1].html.contains("data-action=\"apply\""))
+        #expect(payload.messages[1].html.contains("data-action=\"addCard\""))
+        #expect(payload.messages[1].html.contains("#algebra"))
+        #expect(payload.liveKind == "streaming")
+        #expect(payload.liveHTML.contains("\\(x^2\\)"))
+
+        // Applying a decision changes the assistant message signature and swaps to Undo button.
+        let decidedPayload = ThreadTranscriptHTML.buildPayload(
+            messages: [m1, m2],
+            decisions: ["p-new": ProposalDecision(proposalId: "p-new", outcome: .addedAsNew, at: Self.t0, createdCardID: UUID())],
+            currentCard: c,
+            live: .init(kind: .idle)
+        )
+        #expect(decidedPayload.messages[0].sig == payload.messages[0].sig)
+        #expect(decidedPayload.messages[1].sig != payload.messages[1].sig)
+        #expect(decidedPayload.messages[1].html.contains("data-action=\"undoAdded\""))
+
+        // Shell HTML uses offline MathJax with local font cache & startup.ready hook.
+        let shell = ThreadTranscriptHTML.documentHTML()
+        #expect(shell.contains("mm://app/mathjax.js"))
+        #expect(shell.contains("fontCache: 'local'"))
+        #expect(shell.contains("MathJax.startup.defaultReady()"))
+    }
 }
 
 /// Collects streamed texts from the `@Sendable` update callback.

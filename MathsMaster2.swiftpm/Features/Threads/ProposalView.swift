@@ -22,11 +22,25 @@ struct ProposalView: View {
                 Spacer()
                 badge(assessment)
             }
-            if let summary = proposal.summary, !summary.isEmpty {
+            if let summary = proposal.effectiveReason {
                 if RichMathHTML.containsRichContent(summary) {
                     RichMathView(content: summary, mode: .markdown, style: .compact, mediaFolder: mediaFolder, fontSize: 15, minHeight: 20)
                 } else {
                     Text(summary).font(.callout)
+                }
+            }
+            if !proposal.tags.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(proposal.tags, id: \.self) { tag in
+                            Text("#\(tag)")
+                                .font(.caption)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Theme.surface2, in: Capsule())
+                                .foregroundStyle(Theme.ink2)
+                        }
+                    }
                 }
             }
             if assessment.cardChangedSinceProposal && decision == nil {
@@ -57,7 +71,8 @@ struct ProposalView: View {
     private func badge(_ a: ProposalAssessment) -> some View {
         Group {
             if a.isNewCard {
-                Label("New card", systemImage: "plus.circle").foregroundStyle(Theme.accent)
+                let kindLabel = proposal.effectiveLabel.flatMap { CardLabel(rawValue: $0.lowercased())?.displayName } ?? "New card"
+                Label(kindLabel, systemImage: "plus.circle").foregroundStyle(Theme.accent)
             } else if !a.hasChanges {
                 Label("No change", systemImage: "equal.circle").foregroundStyle(Theme.ink2)
             } else if a.isAdditionsOnly {
@@ -159,6 +174,9 @@ struct ProposalView: View {
             case .addedAsNew:
                 Label("Added to your cards", systemImage: "checkmark.circle.fill").foregroundStyle(Theme.good)
                 Spacer()
+                if d.createdCardID != nil {
+                    Button("Undo") { Task { await session.undoAddedCard(proposal) } }.buttonStyle(.bordered)
+                }
             case .dismissed:
                 Label("Dismissed", systemImage: "xmark.circle").foregroundStyle(Theme.ink2)
                 Spacer()

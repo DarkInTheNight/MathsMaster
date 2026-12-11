@@ -1110,6 +1110,15 @@ public enum RichMathHTML {
             padding: 2px 2px;
           }
 
+          /* Progressive proof reveal stages */
+          .mm-stage > :first-child { margin-top: 0 !important; }
+          .mm-stage > :last-child { margin-bottom: 0 !important; }
+          .mm-stage + .mm-stage {
+            margin-top: 0.85em;
+            padding-top: 0.7em;
+            border-top: 1px dashed var(--line);
+          }
+
           /* Tappable card lines in per-card chat */
           .sel-on .ln {
             cursor: pointer;
@@ -1122,6 +1131,9 @@ public enum RichMathHTML {
           .sel-on .ln:active, .ln.sel { background: rgba(31, 127, 116, 0.22); }
         </style>
         <script>
+          var mathJaxReady = false;
+          var pendingTypesetSeq = null;
+          var typesetChain = Promise.resolve();
           window.MathJax = {
             tex: {
               inlineMath: [['\\\\(', '\\\\)']],
@@ -1133,8 +1145,24 @@ public enum RichMathHTML {
               enableMenu: false,
               skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code']
             },
-            svg: { fontCache: 'global' },
-            startup: { typeset: false }
+            svg: { fontCache: 'local' },
+            startup: {
+              typeset: false,
+              ready: function () {
+                MathJax.startup.defaultReady();
+                MathJax.startup.promise.then(function () {
+                  mathJaxReady = true;
+                  if (pendingTypesetSeq !== null) {
+                    var seqToRun = pendingTypesetSeq;
+                    pendingTypesetSeq = null;
+                    queueTypeset(seqToRun);
+                  }
+                }).catch(function () {
+                  mathJaxReady = true;
+                  revealNow();
+                });
+              }
+            }
           };
         </script>
         <script src="mm://app/mathjax.js" async></script>
@@ -1227,6 +1255,28 @@ public enum RichMathHTML {
             return html.indexOf('\\\\(') !== -1 || html.indexOf('\\\\[') !== -1 || html.indexOf('\\\\begin{') !== -1;
           }
 
+          function queueTypeset(seq) {
+            typesetChain = typesetChain.then(function () {
+              if (seq !== renderSeq) return;
+              var c = document.getElementById('c');
+              if (!window.MathJax || !MathJax.typesetPromise) {
+                revealNow();
+                return;
+              }
+              if (MathJax.typesetClear) {
+                try { MathJax.typesetClear([c]); } catch (e) {}
+              }
+              return MathJax.typesetPromise([c]).then(function () {
+                if (seq !== renderSeq) return;
+                revealNow();
+                setTimeout(scheduleReport, 40);
+              }).catch(function () {
+                if (seq !== renderSeq) return;
+                revealNow();
+              });
+            });
+          }
+
           function setContent(html, size, selectable, isStreaming) {
             var seq = ++renderSeq;
             document.body.style.fontSize = size + 'px';
@@ -1238,7 +1288,9 @@ public enum RichMathHTML {
             if (!isStreaming && needsMath) {
               c.classList.remove('ready');
               if (revealTimer) clearTimeout(revealTimer);
-              revealTimer = setTimeout(revealNow, 1500);
+              revealTimer = setTimeout(revealNow, 1800);
+            } else if (isStreaming) {
+              revealNow();
             }
 
             c.innerHTML = html;
@@ -1246,30 +1298,18 @@ public enum RichMathHTML {
             if (selectable) wrapLines(c);
 
             if (!needsMath) {
+              pendingTypesetSeq = null;
               revealNow();
               return;
             }
 
-            var tries = 0;
-            var go = function () {
-              if (seq !== renderSeq) return;
-              if (window.MathJax && MathJax.typesetPromise) {
-                if (MathJax.typesetClear) MathJax.typesetClear([c]);
-                MathJax.typesetPromise([c]).then(function () {
-                  if (seq !== renderSeq) return;
-                  revealNow();
-                  setTimeout(scheduleReport, 40);
-                }).catch(function () {
-                  if (seq !== renderSeq) return;
-                  revealNow();
-                });
-              } else if (tries++ < 150) {
-                setTimeout(go, 30);
-              } else {
-                revealNow();
-              }
-            };
-            go();
+            if (mathJaxReady && window.MathJax && MathJax.typesetPromise) {
+              pendingTypesetSeq = null;
+              queueTypeset(seq);
+            } else {
+              // MathJax is still loading: startup.ready will automatically typeset this seq as soon as it finishes.
+              pendingTypesetSeq = seq;
+            }
           }
 
           function scrollToSection(n) {

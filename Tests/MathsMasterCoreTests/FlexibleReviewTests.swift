@@ -136,4 +136,27 @@ struct FlexibleReviewTests {
         #expect(!res.cards.contains(where: { $0.id == c3.id }))
         #expect(res.summary.contains("Offline keyword search"))
     }
+
+    @Test func bookworkAndRidersFiltersPartitionStudyCardsCleanly() {
+        let course = UUID()
+        var defCard = makeCard(course: course, front: "Definition of compactness", lecture: 1)
+        defCard.label = .definition
+        var thmCard = makeCard(course: course, front: "Heine–Borel Theorem", lecture: 2)
+        thmCard.label = .theorem
+        var pracCard = makeCard(course: course, front: "Practice: Show S^1 is compact", lecture: 3)
+        pracCard.label = .practice
+        var synthCard = makeCard(course: course, front: "Synthesis: Compactness vs sequential compactness", lecture: 4)
+        synthCard.label = .synthesis
+        var taggedRider = makeCard(course: course, front: "Prove every continuous map on [0,1] is bounded", tags: ["rider"], lecture: 5)
+        taggedRider.label = .other
+        var plainOther = makeCard(course: course, front: "Course overview", lecture: 6)
+        plainOther.label = .other
+
+        let all = [defCard, thmCard, pracCard, synthCard, taggedRider, plainOther]
+        let bookwork = FreeStudyBuilder.build(cards: all, states: [:], scope: .course(course), filter: .bookwork)
+        #expect(bookwork.map(\.id) == [defCard.id, thmCard.id])
+
+        let riders = FreeStudyBuilder.build(cards: all, states: [:], scope: .course(course), filter: .riders)
+        #expect(riders.map(\.id) == [pracCard.id, synthCard.id, taggedRider.id])
+    }
 }

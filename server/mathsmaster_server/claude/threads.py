@@ -353,24 +353,44 @@ class ThreadManager:
             except (json.JSONDecodeError, UnicodeDecodeError):
                 return [{"error": "proposals.json was not valid JSON"}]
             raw = loaded.get("proposals", [loaded]) if isinstance(loaded, dict) else loaded
-        if isinstance(raw, list) and len(raw) == 1 and isinstance(raw[0], dict) and "error" in raw[0] and "cardId" not in raw[0]:
+        if isinstance(raw, list) and len(raw) == 1 and isinstance(raw[0], dict) and "error" in raw[0] and "cardId" not in raw[0] and "action" not in raw[0]:
             return raw
         out = []
         for i, p in enumerate(raw if isinstance(raw, list) else []):
             if not isinstance(p, dict):
                 continue
-            target = p.get("cardId")
+            raw_action = p.get("action")
+            action_norm = raw_action.strip().lower() if isinstance(raw_action, str) else ""
+            raw_target = p.get("cardId")
+            if action_norm == "create" or (action_norm == "" and not raw_target):
+                action = "create"
+                target = None
+            else:
+                action = "edit"
+                target = raw_target or card_id
             if target and card and target == card_id:
                 orig = card  # the app sent the card as it is now (may not be synced yet)
             else:
                 orig = cards.get(target) or {}
+            kind = p.get("kind") if isinstance(p.get("kind"), str) and p.get("kind").strip() else None
+            label = p.get("label") if isinstance(p.get("label"), str) and p.get("label").strip() else None
+            effective_kind = kind or label
+            raw_tags = p.get("tags")
+            tags = [str(t).strip() for t in raw_tags if isinstance(t, (str, int, float)) and str(t).strip()] if isinstance(raw_tags, list) else []
+            reason = p.get("reason") if isinstance(p.get("reason"), str) and p.get("reason").strip() else None
+            summary = p.get("summary") if isinstance(p.get("summary"), str) and p.get("summary").strip() else None
+            effective_reason = reason or summary or ""
             prop = {
                 "id": f"{out_dir.parent.name}-p{i + 1}",
+                "action": action,
                 "cardId": target,
                 "front": p.get("front"),
                 "back": p.get("back"),
-                "label": p.get("label"),
-                "summary": p.get("summary", ""),
+                "kind": effective_kind,
+                "label": effective_kind,
+                "tags": tags,
+                "reason": effective_reason,
+                "summary": effective_reason,
                 "lint": [],
                 "checks": {},
             }
@@ -378,12 +398,12 @@ class ThreadManager:
             for fld in ("front", "back"):
                 if isinstance(p.get(fld), str):
                     prop["lint"] += [f"{fld}: {x}" for x in lint_html(p[fld])]
-                    if target:
+                    if action == "edit" and target:
                         res = additions_only(orig.get(fld, ""), p[fld])
                         prop["checks"][fld] = res
                         ok = ok and res["additionsOnly"]
-            prop["additionsOnly"] = ok if target else None
-            if target:
+            prop["additionsOnly"] = ok if (action == "edit" and target) else None
+            if action == "edit" and target:
                 prop["original"] = {k: orig.get(k) for k in ("front", "back")}
             out.append(prop)
         return out

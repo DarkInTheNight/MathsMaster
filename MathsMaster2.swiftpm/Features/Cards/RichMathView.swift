@@ -105,8 +105,8 @@ struct RichMathWebView: UIViewRepresentable {
         }
         web.navigationDelegate = c
         c.web = web
-        let shell = RichMathHTML.documentHTML(style: style, autoHeight: autoHeight, bottomPadding: Int(bottomPadding))
-        web.loadHTMLString(shell, baseURL: URL(string: "mm://app/"))
+        c.shellHTML = RichMathHTML.documentHTML(style: style, autoHeight: autoHeight, bottomPadding: Int(bottomPadding))
+        web.loadHTMLString(c.shellHTML, baseURL: URL(string: "mm://app/"))
         return web
     }
 
@@ -140,6 +140,7 @@ struct RichMathWebView: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         let scheme = CardSchemeHandler()
         weak var web: WKWebView?
+        var shellHTML = ""
         var pending = ""
         var fontSize: CGFloat = 17
         var selectable = false
@@ -157,6 +158,13 @@ struct RichMathWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             ready = true
             flushNow()
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            ready = false
+            hasFlushedOnce = false
+            guard !shellHTML.isEmpty else { return }
+            webView.loadHTMLString(shellHTML, baseURL: URL(string: "mm://app/"))
         }
 
         func scheduleScroll(to section: Int) {

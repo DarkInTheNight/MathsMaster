@@ -32,6 +32,8 @@ _CHAT_RULES = (
     "- Never use `$` or `$$`, never use Markdown (`**`, `#`, ```), and write `&lt;` / `&gt;` for less-than / greater-than.\n"
     "- Every card must stand alone: never use theorem/lemma/equation numbers or refer to other cards.\n"
     "- Edits to existing cards must be **additions only** (keep every original character in order, only insert) unless the student explicitly asks for a rewrite.\n"
+    "- Card proposals rule (strict): ONLY emit card edit or new-card proposals when the student explicitly asks to edit/add a card OR when an improvement/addition is truly, obviously super helpful (never be spammy — most replies should include no proposals).\n"
+    "- Respect valid alternative proof methods: check the student's own approach first rather than forcing a single reference proof.\n"
     "- Keep replies focused and direct. Do not call file tools unless the student explicitly asks about a readable text file or attaches an image you need to read (never open scanned/photo PDFs over 18 MB)."
 )
 
@@ -407,11 +409,15 @@ def thread_prompt(
         parts.append("# The student says\n\n" + message.strip())
     parts.append(
         "# How to answer\n\nReply directly in card HTML subset with MathJax (no Markdown, no $). "
-        "Do not write any files. If you propose a change to a card or a new card, append a single block at the "
-        "very end of your reply:\n"
-        '<!-- mm:proposals [{"cardId": "<id, or null for a new card>", "front": "<full new front, or omit>", '
-        '"back": "<full new back, or omit>", "label": "...", "summary": "what changes and why"}] -->\n'
+        "Do not write any files. ONLY emit card edit/create proposals when the student explicitly asks "
+        "to edit or add a card OR when an improvement/addition is truly, obviously super helpful (never spammy). "
+        "If (and only if) you propose an edit or a new card, append a single block at the very end of your reply:\n"
+        '<!-- mm:proposals [{"action": "edit", "cardId": "<id>", "front": "<full new front, or omit>", '
+        '"back": "<full new back, or omit>", "label": "...", "reason": "what changes and why"}, '
+        '{"action": "create", "front": "<standalone front>", "back": "<card HTML + MathJax back>", '
+        '"kind": "Definition|Theorem|Practice|Synthesis|Other", "tags": ["topic-tag"], '
+        '"reason": "why this companion card helps"}] -->\n'
         "Edits to existing cards must be additions only unless the student asked for a rewrite. "
-        "Omit the block if you're not proposing anything."
+        "Omit the block entirely if you are not proposing anything."
     )
     return "\n\n".join(parts)
