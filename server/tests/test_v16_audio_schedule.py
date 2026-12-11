@@ -135,10 +135,46 @@ def test_audio_transcribe_fast_runner_default(tmp_path):
     assert captured["files"] == ["recording.m4a"]
     assert captured["bytes"] == raw_audio
     assert captured["tools"] == "Read"
+    assert captured["schema"] is None
     assert "Topological Spaces" in captured["prompt"]
     assert "Markov Chains" in captured["prompt"]
     assert "Variational Principles" in captured["prompt"]
     assert "supervision schedule" in captured["prompt"]
+
+
+def test_audio_transcribe_unwraps_double_encoded_and_plain_text(tmp_path):
+    s = Settings(data_dir=tmp_path / "data")
+    _dev, tok = TokenStore(s.tokens_path).add("iPad")
+
+    # Double-encoded JSON string inside `text` (observed when schema wrapper nests JSON)
+    double_runner = FakeRunner(lambda _req: _ok_json({"text": json.dumps({"text": "Stokes theorem"})}))
+    with TestClient(create_app(s, runner=double_runner)) as c:
+        r = c.post(
+            "/v1/audio/transcribe",
+            headers={"Authorization": f"Bearer {tok}"},
+            json={"mediaType": "audio/wav", "data": base64.b64encode(b"RIFFWAVE").decode()},
+        )
+        assert r.status_code == 200
+        assert r.json()["text"] == "Stokes theorem"
+
+    # Plain-text response without JSON wrapper
+    plain_runner = FakeRunner(
+        lambda _req: [
+            RunEvent("session", {"sessionId": "sid-2", "model": "fake-fast"}),
+            RunEvent(
+                "result",
+                {"text": "Plain speech transcript\n", "isError": False, "sessionId": "sid-2"},
+            ),
+        ]
+    )
+    with TestClient(create_app(s, runner=plain_runner)) as c:
+        r = c.post(
+            "/v1/audio/transcribe",
+            headers={"Authorization": f"Bearer {tok}"},
+            json={"mediaType": "audio/wav", "data": base64.b64encode(b"RIFFWAVE").decode()},
+        )
+        assert r.status_code == 200
+        assert r.json()["text"] == "Plain speech transcript"
 
 
 def test_audio_transcribe_gemini_priority_and_mime_normalization(tmp_path):
