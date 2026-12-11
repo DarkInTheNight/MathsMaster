@@ -170,3 +170,6 @@ def test_parse_year_spec_and_filename_format():
     assert mod.parse_year_spec(None, avail) == [2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026]
     assert mod.parse_year_spec("2020-2022,2025", avail) == [2020, 2021, 2022, 2025]
     assert mod.pdf_rel_path_for("IB", 2025, 3) == "Part IB/Part_IB_2025_Paper_3.pdf"
+    # Default mock lock covers 2024, 2025, 2026 (year >= 2024).
+    assert mod.default_mock_lock_years(avail) == {2024, 2025, 2026}
+    assert mod.default_mock_lock_years([2018, 2023]) == set()
