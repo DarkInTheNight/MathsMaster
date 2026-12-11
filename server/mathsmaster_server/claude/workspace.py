@@ -103,10 +103,10 @@ class Workspace:
         return {c["id"]: c for c in items if isinstance(c, dict) and isinstance(c.get("id"), str) and not c.get("deletedAt")}
 
 
-def save_attachments(items: list[dict], dest: Path) -> list[str]:
+def save_attachments(items: list[dict], dest: Path, *, max_attachments: int = MAX_ATTACHMENTS) -> list[str]:
     """Decode base64 attachments ({name, mediaType, data}) into dest; return the saved file names."""
-    if len(items) > MAX_ATTACHMENTS:
-        raise ClaudeRequestError(400, "too_many_attachments", f"at most {MAX_ATTACHMENTS} attachments")
+    if len(items) > max_attachments:
+        raise ClaudeRequestError(400, "too_many_attachments", f"at most {max_attachments} attachments")
     dest.mkdir(parents=True, exist_ok=True)
     names: list[str] = []
     for i, item in enumerate(items):
@@ -167,25 +167,27 @@ class Workspaces:
             )
         return text
 
-    def check(self, course_id: str) -> Course:
+    def check(self, course_id: str, *, require_guidelines: bool = True) -> Course:
         """Cheap validation at request time (before queueing)."""
         if not valid_id(course_id):
             raise ClaudeRequestError(400, "bad_course_id", "courseId has invalid characters")
         course = self.resolve_course(course_id)
-        self.guidelines()
+        if require_guidelines:
+            self.guidelines()
         return course
 
-    def prepare(self, course_id: str) -> Workspace:
-        course = self.check(course_id)
-        guidelines = self.guidelines()
+    def prepare(self, course_id: str, *, require_guidelines: bool = True) -> Workspace:
+        course = self.check(course_id, require_guidelines=require_guidelines)
+        guidelines = self.guidelines() if require_guidelines else ""
         ws_root = self.root / course_id
         with self._lock(course_id):
             src = self.mirror_root / course.folder
             dst = ws_root / "course"
             _sync_tree(src, dst)
-            gpath = ws_root / GUIDELINES_REL
-            gpath.parent.mkdir(parents=True, exist_ok=True)
-            gpath.write_text(guidelines, "utf-8")
+            if guidelines:
+                gpath = ws_root / GUIDELINES_REL
+                gpath.parent.mkdir(parents=True, exist_ok=True)
+                gpath.write_text(guidelines, "utf-8")
         instr_path = dst / "ai-instructions.md"
         instructions = instr_path.read_text("utf-8") if instr_path.is_file() else ""
         return Workspace(ws_root, course, guidelines, instructions)

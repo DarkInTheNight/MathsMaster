@@ -15,11 +15,12 @@ import json
 import re
 from importlib import resources
 
+from ..solutions import PREPARE_SOLUTIONS_SCHEMA, prepare_solutions_prompt
 from .workspace import Workspace
 
-JOB_KINDS = ("generate_cards", "enhance_cards", "explain", "check_attempt", "transcribe")
+JOB_KINDS = ("generate_cards", "enhance_cards", "explain", "check_attempt", "transcribe", "prepare_solutions")
 FAST_JOB_KINDS = ("explain", "check_attempt", "transcribe")
-BATCH_JOB_KINDS = ("generate_cards", "enhance_cards")
+BATCH_JOB_KINDS = ("generate_cards", "enhance_cards", "prepare_solutions")
 INTENTS = ("chat", "explain", "check_attempt")
 
 _INLINE_PROPOSALS = re.compile(r"<!--\s*mm:proposals\s*(\[[\s\S]*?\]|\{[\s\S]*?\})\s*-->", re.M)
@@ -188,10 +189,40 @@ def job_output_schema(kind: str) -> dict | None:
             },
             "required": ["verdict", "summary", "html", "issues"],
         }
+    if kind == "prepare_solutions":
+        return PREPARE_SOLUTIONS_SCHEMA
     return None
 
 
-def job_task(kind: str, params: dict, ws: Workspace, run_id: str, attachments: list[str]) -> str:
+def _cached_solution_block(cached_solution: dict | None) -> str:
+    if not cached_solution:
+        return ""
+    sol = (cached_solution.get("solution") or "").strip()
+    theorems = [t for t in (cached_solution.get("keyTheorems") or []) if isinstance(t, str) and t.strip()]
+    if not sol and not theorems:
+        return ""
+    lines = [
+        "# Cached AI reference solution (SANITY CHECK ONLY — NOT a rigid script)",
+        "Multiple valid proof methods exist. NEVER penalise or redirect the student merely because their "
+        "method differs from this reference. Verify the student's own approach on its mathematical merits first, "
+        "and NEVER reveal or copy this reference solution into your feedback.",
+    ]
+    if theorems:
+        lines.append("Key theorems from reference: " + ", ".join(theorems))
+    if sol:
+        lines.append(f"Reference solution (private sanity check only):\n{sol}")
+    return "\n\n".join(lines)
+
+
+def job_task(
+    kind: str,
+    params: dict,
+    ws: Workspace,
+    run_id: str,
+    attachments: list[str],
+    *,
+    cached_solution: dict | None = None,
+) -> str:
     out = f"runs/{run_id}/out/result.json"
     cards = ws.cards()
     extra = (params.get("instructions") or "").strip()
@@ -240,15 +271,47 @@ def job_task(kind: str, params: dict, ws: Workspace, run_id: str, attachments: l
             + f"{att}\n\n# Output\n\nWrite `{out}`: " + '{"html": "<the explanation, card HTML subset + MathJax>"}'
         )
     if kind == "check_attempt":
+        ref_parts: list[str] = []
+        if card or card_id:
+            ref_parts.append(_card_block(card, card_id))
+        if params.get("filename"):
+            q_label = f", question {params['questionNumber']}" if params.get("questionNumber") else ""
+            ref_parts.append(f"Sheet / past paper: `{params['filename']}`{q_label}")
+        if params.get("questionText"):
+            ref_parts.append(f"Question text:\n{str(params['questionText']).strip()}")
+        ref_sol = _cached_solution_block(cached_solution)
+        if ref_sol:
+            ref_parts.append(ref_sol)
+        ref_section = "\n\n".join(p for p in ref_parts if p)
         return (
-            f"# Task: check the student's handwritten attempt at this card from {ws.course.name}\n\n"
-            f"{_card_block(card, card_id)}\n\n{att}\n\n"
-            "Read the attempt (the attached image) carefully, compare it with the card, and say "
-            "what is right, what is missing and where the logic slips. Be precise and kind; don't grade for them."
+            f"# Task: check the student's handwritten attempt from {ws.course.name}\n\n"
+            f"{ref_section}\n\n{att}\n\n"
+            "Pedagogy & checking rules (STRICT):\n"
+            "- Multiple valid proof methods exist. Any reference card back or cached AI solution is ONLY one "
+            "sanity-check reference, NEVER a rigid script.\n"
+            "- Read and evaluate the student's handwritten working and thought process FIRST on its own "
+            "mathematical merits.\n"
+            "- If the student uses a valid alternative proof or salvageable method, respect and guide THEIR "
+            "method rather than forcing them onto the reference approach.\n"
+            "- Be precise, kind, and deeply Socratic: say clearly what is right, pinpoint any logical slip or "
+            "missing hypothesis, and in `suggestion` give the minimum guiding question or concept nudge needed "
+            "without writing out or spoiling the rest of the proof. Do not grade for them."
             f"{extra_block}\n\n# Output\n\nWrite `{out}`: "
             '{"verdict": "correct|minor_issues|incomplete|incorrect", "summary": "one line", '
             '"html": "<feedback, card HTML subset + MathJax>", '
             '"issues": [{"quote": "what they wrote", "problem": "...", "suggestion": "..."}]}'
+        )
+    if kind == "prepare_solutions":
+        filename = str(params.get("filename") or params.get("documentPath") or "sheet.pdf")
+        doc_rel = f"course/{params['documentPath']}" if params.get("documentPath") else None
+        q_nums = params.get("questionNumbers") if isinstance(params.get("questionNumbers"), list) else None
+        return prepare_solutions_prompt(
+            filename=filename,
+            run_id=run_id,
+            document_rel=doc_rel,
+            question_text=params.get("questionText"),
+            attachments=attachments,
+            question_numbers=[int(n) for n in q_nums if isinstance(n, int) and n >= 1] if q_nums else None,
         )
     if kind == "transcribe":
         mode = params.get("mode", "card")
@@ -266,14 +329,25 @@ def job_task(kind: str, params: dict, ws: Workspace, run_id: str, attachments: l
     raise ValueError(kind)
 
 
-def job_prompt(kind: str, params: dict, ws: Workspace, run_id: str, attachments: list[str], task: str | None = None) -> str:
+def job_prompt(
+    kind: str,
+    params: dict,
+    ws: Workspace,
+    run_id: str,
+    attachments: list[str],
+    task: str | None = None,
+    *,
+    cached_solution: dict | None = None,
+) -> str:
+    if kind == "prepare_solutions":
+        return task if task is not None else job_task(kind, params, ws, run_id, attachments)
     ctx = chat_context_block(ws) if kind in FAST_JOB_KINDS else context_block(ws)
     return "\n\n".join(
         [
             marker(kind, f"runs/{run_id}/out"),
             "# MathsMaster request",
             ctx,
-            task if task is not None else job_task(kind, params, ws, run_id, attachments),
+            task if task is not None else job_task(kind, params, ws, run_id, attachments, cached_solution=cached_solution),
         ]
     )
 
@@ -399,8 +473,11 @@ def thread_prompt(
         parts.append("The student pressed **Explain**: explain this card clearly so the intuition and every step make sense.")
     elif intent == "check_attempt":
         parts.append(
-            "The student pressed **Check my attempt**: read their handwritten attempt (attached) against the card "
-            "and say what's right, what's missing and where the logic slips, before they grade."
+            "The student pressed **Check my attempt**: read their handwritten working (attached) FIRST on its "
+            "own mathematical merits. Multiple valid proof methods exist — treat the card back as one reference "
+            "only, never a rigid script. Respect valid alternative proofs, say clearly what is right, pinpoint "
+            "any missing step or logical slip, and guide them Socratically with the minimum nudge without "
+            "spoiling the rest of the proof, before they grade."
         )
     att = _attachments_block(run_id, attachments)
     if att:

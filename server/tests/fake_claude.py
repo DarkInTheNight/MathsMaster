@@ -56,6 +56,23 @@ def main():
                     "report": {"summary": "1 card", "possibleErrors": [], "unclear": [], "notDone": []}}
             with open(os.path.join(out, "result.json"), "w") as fh:
                 json.dump(data, fh)
+        elif kind == "prepare_solutions":
+            data = {
+                "questions": [
+                    {
+                        "questionNumber": 1,
+                        "solution": "Claude reference solution via rank-nullity.",
+                        "keyTheorems": ["Rank-nullity theorem"],
+                        "hints": [
+                            "Level 1: Consider \\(\\ker T\\).",
+                            "Level 2: Extend a basis of \\(\\ker T\\).",
+                            "Level 3: Prove linear independence of the images.",
+                        ],
+                    }
+                ]
+            }
+            with open(os.path.join(out, "result.json"), "w") as fh:
+                json.dump(data, fh)
         elif kind == "thread" and "propose" in prompt:
             with open(os.path.join(out, "proposals.json"), "w") as fh:
                 json.dump([{"cardId": "card-1", "back": "ORIGINAL BACK<br>Added line.", "summary": "adds a line"}], fh)
@@ -73,6 +90,12 @@ def main():
         return
     if "--json-schema" in argv and "identify theory flashcards needed" in prompt:
         structured = {"cardIds": ["c-1"], "summary": "Claude identified rank-nullity.", "missingConcepts": ["Kernel"]}
+        reply = json.dumps(structured)
+        emit({"type": "result", "subtype": "success", "is_error": False, "result": reply, "structured_output": structured,
+              "session_id": sid, "total_cost_usd": 0.005, "duration_ms": 15, "num_turns": 1, "usage": {"input_tokens": 10, "output_tokens": 20}})
+        return
+    if "--json-schema" in argv and "give a Level " in prompt and "Socratic hint" in prompt:
+        structured = {"hint": "Claude Socratic nudge: check whether your map is injective on the complement."}
         reply = json.dumps(structured)
         emit({"type": "result", "subtype": "success", "is_error": False, "result": reply, "structured_output": structured,
               "session_id": sid, "total_cost_usd": 0.005, "duration_ms": 15, "num_turns": 1, "usage": {"input_tokens": 10, "output_tokens": 20}})

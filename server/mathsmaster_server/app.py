@@ -25,6 +25,7 @@ from .config import Settings
 from .imports import ImportManager
 from .mirror import Mirror, MirrorError
 from .sheets import SheetDetectError, SheetDetector
+from .solutions import SolutionsError, SolutionsStore, normalize_sheet_hash
 from .study import StudyAssistant, StudyError
 from .util import BadPath, valid_id
 
@@ -123,13 +124,18 @@ class CardSnapshot(BaseModel):
 
 
 class JobIn(BaseModel):
-    kind: Literal["generate_cards", "enhance_cards", "explain", "check_attempt", "transcribe"]
-    courseId: str = Field(..., description="Course id from library.json (the course folder must be in the mirror)")
+    kind: Literal["generate_cards", "enhance_cards", "explain", "check_attempt", "transcribe", "prepare_solutions"]
+    courseId: Optional[str] = Field(
+        None,
+        description="Course id from library.json (required for all kinds except standalone prepare_solutions)",
+    )
     params: dict[str, Any] = Field(
         default_factory=dict,
         description="Per kind: generate_cards {lectures?: '13-16', documents?: [paths under the course], instructions?}; "
         "enhance_cards {cardIds?: [...], instructions?}; explain {cardId | card, question?}; "
-        "check_attempt {cardId | card, instructions?}; transcribe {mode?: card|math|text}",
+        "check_attempt {cardId | card | filename, questionNumber?, sheetHash?, instructions?}; "
+        "transcribe {mode?: card|math|text}; "
+        "prepare_solutions {filename, sheetHash?, documentPath?, questionText?, questionNumbers?}",
     )
     attachments: list[Attachment] = []
 
@@ -181,6 +187,32 @@ class SheetTheoryIn(BaseModel):
     questionText: Optional[str] = Field(None, max_length=20000, description="Optional extracted text of the question")
     pages: list[SheetTheoryPageIn] = Field(default_factory=list, max_length=8, description="Cropped question image(s) or sheet pages (max 8, ≤ 15 MB total)")
     cards: list[CardSummaryIn] = Field(default_factory=list, max_length=1000, description="Compact card summaries (up to 1,000)")
+    sheetHash: Optional[str] = Field(None, max_length=64, description="Optional stable sheet hash for cached solutions.json lookup")
+    courseId: Optional[str] = Field(None, max_length=128, description="Optional course id for cached solutions.json lookup")
+
+
+class SheetPrepareSolutionsIn(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=255, description="Example sheet or past-paper file name")
+    sheetHash: Optional[str] = Field(None, max_length=64, description="Optional stable sheet hash (8-64 hex/alphanumeric chars)")
+    courseId: Optional[str] = Field(None, max_length=128, description="Optional course id from library.json")
+    documentPath: Optional[str] = Field(None, max_length=512, description="Optional path under the course folder (or mirror) to the sheet PDF")
+    questionText: Optional[str] = Field(None, max_length=40000, description="Optional extracted sheet text")
+    questionNumbers: Optional[list[int]] = Field(None, description="Optional subset of 1-based question numbers to solve")
+    pages: list[SheetTheoryPageIn] = Field(default_factory=list, max_length=12, description="Optional rendered sheet page images (max 12, ≤ 15 MB total)")
+    force: bool = Field(False, description="Re-generate solutions even if already cached")
+
+
+class SheetHintIn(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=255, description="Example sheet or past-paper file name")
+    questionNumber: int = Field(..., ge=1, description="1-based question number")
+    hintLevel: Literal[1, 2, 3] = Field(1, description="1 = gentle guiding question/concept, 2 = subtle gap or key structural idea, 3 = concrete next milestone without algebra")
+    questionPages: list[SheetTheoryPageIn] = Field(default_factory=list, max_length=8, description="Optional cropped question page image(s) (max 8, ≤ 15 MB total with attemptImage)")
+    attemptImage: Optional[str] = Field(None, description="Optional base64 PNG/JPEG/WebP of the student's handwritten partial working")
+    attemptMediaType: Optional[str] = Field(None, description="Optional media type for attemptImage (auto-detected from magic bytes if omitted)")
+    questionText: Optional[str] = Field(None, max_length=20000, description="Optional extracted question text")
+    studentMessage: Optional[str] = Field(None, max_length=4000, description="Optional note or question describing the student's current thought process")
+    sheetHash: Optional[str] = Field(None, max_length=64, description="Optional stable sheet hash for cached solutions.json lookup")
+    courseId: Optional[str] = Field(None, max_length=128, description="Optional course id for cached solutions.json lookup")
 
 
 # ----------------------------------------------------------------------------- app
@@ -206,11 +238,12 @@ def create_app(
     mirror = Mirror(settings.mirror_dir, settings.data_dir / "mirror-index.json",
                     settings.data_dir / "trash", settings.trash_days)
     workspaces = Workspaces(settings.mirror_dir, settings.data_dir / "workspaces")
+    solutions = SolutionsStore(settings.solutions_dir, settings.mirror_dir)
     imports = ImportManager(settings.data_dir, settings.mirror_dir, settings.max_upload_bytes, settings.trash_days)
-    jobs = JobManager(settings, workspaces, router, pdf_tools)
+    jobs = JobManager(settings, workspaces, router, pdf_tools, solutions=solutions)
     threads = ThreadManager(settings, workspaces, router)
     sheets = SheetDetector(settings, router)
-    study = StudyAssistant(settings, router)
+    study = StudyAssistant(settings, router, solutions=solutions)
 
     async def run_housekeeping() -> dict[str, int]:
         trash = await asyncio.to_thread(mirror.purge_trash)
@@ -255,6 +288,7 @@ def create_app(
     app.state.threads = threads
     app.state.sheets = sheets
     app.state.study = study
+    app.state.solutions = solutions
     app.state.imports = imports
     app.state.tokens = tokens
     app.state.router = router
@@ -288,6 +322,10 @@ def create_app(
 
     @app.exception_handler(StudyError)
     async def _study_error(_req, exc: StudyError):
+        return _err(exc.status, exc.code, exc.message)
+
+    @app.exception_handler(SolutionsError)
+    async def _solutions_error(_req, exc: SolutionsError):
         return _err(exc.status, exc.code, exc.message)
 
     @app.exception_handler(AnkiImportError)
@@ -330,6 +368,8 @@ def create_app(
             "pdf": {"renderer": jobs.pdf_tools.available()},
             "sheets": summary["sheets"],
             "aiStudy": summary["aiStudy"],
+            "solutionsCache": summary["solutionsCache"],
+            "socraticHints": summary["socraticHints"],
         }
 
     # ------------------------------------------------------------------ mirror
@@ -408,7 +448,7 @@ def create_app(
         return await sheets.detect(body.filename, [p.model_dump() for p in body.pages])
 
     @app.post("/v1/sheets/theory-cards", tags=["sheets"],
-              summary="Identify key theory flashcards needed for an example-sheet question")
+              summary="Identify key theory flashcards needed for an example-sheet question (cached fast lane or solve-first reasoning)")
     async def sheet_theory_cards(body: SheetTheoryIn, dev: Device = Depends(device)):
         return await study.sheet_theory_cards(
             body.filename,
@@ -416,6 +456,156 @@ def create_app(
             body.questionText,
             [p.model_dump() for p in body.pages],
             [c.model_dump() for c in body.cards],
+            sheet_hash=body.sheetHash,
+            course_id=body.courseId,
+        )
+
+    @app.post("/v1/sheets/prepare-solutions", tags=["sheets"], status_code=202,
+              summary="Queue a background prepare_solutions job to solve a sheet once and cache hidden solutions.json")
+    async def prepare_sheet_solutions(body: SheetPrepareSolutionsIn, dev: Device = Depends(device)):
+        explicit_hash = normalize_sheet_hash(body.sheetHash)
+        if not body.force:
+            existing = await asyncio.to_thread(
+                solutions.find, sheet_hash=explicit_hash, filename=body.filename, course_id=body.courseId
+            )
+            if existing is not None:
+                return JSONResponse(
+                    {
+                        "status": "ready",
+                        "cached": True,
+                        "sheetHash": existing["sheetHash"],
+                        "filename": existing["filename"],
+                        "provider": existing.get("provider"),
+                        "model": existing.get("model"),
+                        "generatedAt": existing.get("generatedAt"),
+                        "questionCount": len(existing.get("questions") or []),
+                        "jobId": None,
+                    },
+                    status_code=200,
+                )
+            active = jobs.find_prepare_solutions_job(
+                sheet_hash=explicit_hash, filename=body.filename, course_id=body.courseId, active_only=True
+            )
+            if active is not None:
+                return JSONResponse(
+                    {
+                        "status": active["status"],
+                        "cached": False,
+                        "sheetHash": active["params"].get("sheetHash"),
+                        "filename": active["params"].get("filename"),
+                        "jobId": active["id"],
+                        "job": job_view(active),
+                    },
+                    status_code=202,
+                )
+
+        attachments: list[dict] = []
+        if body.pages:
+            # Validate page base64/media types and total decoded size (up to 12 pages, <= 15 MB).
+            from .study import MAX_THEORY_TOTAL_BYTES, THEORY_MEDIA_TYPES
+            import base64 as _b64
+            import binascii as _binascii
+
+            total_bytes = 0
+            seen_idx: set[int] = set()
+            for p in body.pages:
+                if p.pageIndex in seen_idx:
+                    raise StudyError(400, "duplicate_page", f"duplicate pageIndex {p.pageIndex}")
+                seen_idx.add(p.pageIndex)
+                mt = (p.mediaType or "image/jpeg").lower()
+                ext = THEORY_MEDIA_TYPES.get(mt)
+                if not ext:
+                    raise StudyError(400, "bad_attachment", f"unsupported page mediaType {mt!r}")
+                try:
+                    raw = _b64.b64decode(p.data, validate=True)
+                except (_binascii.Error, ValueError) as exc:
+                    raise StudyError(400, "bad_attachment", "page image data must be valid base64") from exc
+                if not raw:
+                    raise StudyError(400, "bad_attachment", f"page {p.pageIndex} image is empty")
+                total_bytes += len(raw)
+                if total_bytes > MAX_THEORY_TOTAL_BYTES:
+                    raise StudyError(413, "too_large", "total decoded page images exceed 15 MB")
+                attachments.append({"name": f"page-{p.pageIndex:02d}{ext}", "mediaType": mt, "data": p.data})
+
+        params: dict[str, Any] = {"filename": body.filename}
+        if explicit_hash:
+            params["sheetHash"] = explicit_hash
+        if body.documentPath:
+            params["documentPath"] = body.documentPath
+        if body.questionText:
+            params["questionText"] = body.questionText
+        if body.questionNumbers:
+            params["questionNumbers"] = body.questionNumbers
+
+        job = await asyncio.to_thread(
+            jobs.create,
+            kind="prepare_solutions",
+            course_id=body.courseId,
+            params=params,
+            attachments=attachments,
+            device=dev.name,
+        )
+        return JSONResponse(
+            {
+                "status": job["status"],
+                "cached": False,
+                "sheetHash": job["params"].get("sheetHash"),
+                "filename": job["params"].get("filename"),
+                "jobId": job["id"],
+                "job": job_view(job),
+            },
+            status_code=202,
+        )
+
+    @app.get("/v1/sheets/solutions-status", tags=["sheets"],
+             summary="Check cached solutions.json status for a sheet (raw solutions hidden unless includeSolution=true)")
+    async def sheet_solutions_status(
+        sheetHash: Optional[str] = Query(None, description="Sheet hash"),
+        filename: Optional[str] = Query(None, description="Sheet file name"),
+        courseId: Optional[str] = Query(None, description="Optional course id"),
+        questionNumber: Optional[int] = Query(None, ge=1, description="Optional 1-based question number filter"),
+        includeSolution: bool = Query(False, description="Explicitly include raw AI reference solution and hints (default false)"),
+        dev: Device = Depends(device),
+    ):
+        if not sheetHash and not (filename and filename.strip()):
+            raise ApiError(400, "bad_request", "provide sheetHash or filename")
+        explicit_hash = normalize_sheet_hash(sheetHash)
+        sidecar = await asyncio.to_thread(
+            solutions.find, sheet_hash=explicit_hash, filename=filename, course_id=courseId
+        )
+        active = jobs.find_prepare_solutions_job(
+            sheet_hash=explicit_hash or (sidecar["sheetHash"] if sidecar else None),
+            filename=filename,
+            course_id=courseId,
+            active_only=True,
+        )
+        if active is None and sidecar is None:
+            active = jobs.find_prepare_solutions_job(
+                sheet_hash=explicit_hash, filename=filename, course_id=courseId, active_only=False
+            )
+        return solutions.public_status(
+            sidecar,
+            include_solution=includeSolution,
+            question_number=questionNumber,
+            sheet_hash=explicit_hash,
+            filename=filename,
+            active_job=active,
+        )
+
+    @app.post("/v1/sheets/hint", tags=["sheets"],
+              summary="Get a deeply Socratic, multi-method hint (levels 1/2/3) that inspects student working first")
+    async def sheet_hint(body: SheetHintIn, dev: Device = Depends(device)):
+        return await study.sheet_hint(
+            filename=body.filename,
+            question_number=body.questionNumber,
+            hint_level=body.hintLevel,
+            question_pages=[p.model_dump() for p in body.questionPages],
+            attempt_image=body.attemptImage,
+            attempt_media_type=body.attemptMediaType,
+            question_text=body.questionText,
+            student_message=body.studentMessage,
+            sheet_hash=body.sheetHash,
+            course_id=body.courseId,
         )
 
     @app.post("/v1/cards/gather-topic", tags=["study"],

@@ -118,6 +118,27 @@ def main():
                 "missingConcepts": ["Change of basis"],
             }
             reply = json.dumps(structured)
+        elif has_schema and "prepare hidden reference solutions" in prompt:
+            structured = {
+                "questions": [
+                    {
+                        "questionNumber": 1,
+                        "solution": "Extend a basis of \\(\\ker T\\) to \\(V\\) and apply rank-nullity.",
+                        "keyTheorems": ["Rank-nullity theorem", "Basis extension theorem"],
+                        "hints": [
+                            "Level 1: What relates \\(\\dim \\ker T\\) and \\(\\dim \\operatorname{im} T\\)?",
+                            "Level 2: Start from a basis of the kernel and think about extending it.",
+                            "Level 3: Show the images of the added vectors span \\(\\operatorname{im} T\\) independently.",
+                        ],
+                    }
+                ]
+            }
+            reply = json.dumps(structured)
+        elif has_schema and "give a Level " in prompt and "Socratic hint" in prompt:
+            structured = {
+                "hint": "Look at your choice of basis for \\(\\ker T\\): can you extend it to \\(V\\)?",
+            }
+            reply = json.dumps(structured)
         elif has_schema and "generate_cards" in prompt:
             is_fix = "The server's checks found problems" in prompt
             front = "Definition of a $bad$ group" if mode == "bad_cards" and not is_fix else "Definition of a group"

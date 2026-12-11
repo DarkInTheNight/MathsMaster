@@ -691,7 +691,7 @@
     "tags": [
      "sheets"
     ],
-    "summary": "Identify key theory flashcards needed for an example-sheet question",
+    "summary": "Identify key theory flashcards needed for an example-sheet question (cached fast lane or solve-first reasoning)",
     "operationId": "sheet_theory_cards_v1_sheets_theory_cards_post",
     "parameters": [
      {
@@ -717,6 +717,252 @@
       "application/json": {
        "schema": {
         "$ref": "#/components/schemas/SheetTheoryIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/sheets/prepare-solutions": {
+   "post": {
+    "tags": [
+     "sheets"
+    ],
+    "summary": "Queue a background prepare_solutions job to solve a sheet once and cache hidden solutions.json",
+    "operationId": "prepare_sheet_solutions_v1_sheets_prepare_solutions_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SheetPrepareSolutionsIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "202": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/sheets/solutions-status": {
+   "get": {
+    "tags": [
+     "sheets"
+    ],
+    "summary": "Check cached solutions.json status for a sheet (raw solutions hidden unless includeSolution=true)",
+    "operationId": "sheet_solutions_status_v1_sheets_solutions_status_get",
+    "parameters": [
+     {
+      "name": "sheetHash",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "Sheet hash",
+       "title": "Sheethash"
+      },
+      "description": "Sheet hash"
+     },
+     {
+      "name": "filename",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "Sheet file name",
+       "title": "Filename"
+      },
+      "description": "Sheet file name"
+     },
+     {
+      "name": "courseId",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "Optional course id",
+       "title": "Courseid"
+      },
+      "description": "Optional course id"
+     },
+     {
+      "name": "questionNumber",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "integer",
+         "minimum": 1
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "Optional 1-based question number filter",
+       "title": "Questionnumber"
+      },
+      "description": "Optional 1-based question number filter"
+     },
+     {
+      "name": "includeSolution",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "description": "Explicitly include raw AI reference solution and hints (default false)",
+       "default": false,
+       "title": "Includesolution"
+      },
+      "description": "Explicitly include raw AI reference solution and hints (default false)"
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/sheets/hint": {
+   "post": {
+    "tags": [
+     "sheets"
+    ],
+    "summary": "Get a deeply Socratic, multi-method hint (levels 1/2/3) that inspects student working first",
+    "operationId": "sheet_hint_v1_sheets_hint_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SheetHintIn"
        }
       }
      }
@@ -1525,20 +1771,28 @@
        "enhance_cards",
        "explain",
        "check_attempt",
-       "transcribe"
+       "transcribe",
+       "prepare_solutions"
       ],
       "title": "Kind"
      },
      "courseId": {
-      "type": "string",
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
       "title": "Courseid",
-      "description": "Course id from library.json (the course folder must be in the mirror)"
+      "description": "Course id from library.json (required for all kinds except standalone prepare_solutions)"
      },
      "params": {
       "additionalProperties": true,
       "type": "object",
       "title": "Params",
-      "description": "Per kind: generate_cards {lectures?: '13-16', documents?: [paths under the course], instructions?}; enhance_cards {cardIds?: [...], instructions?}; explain {cardId | card, question?}; check_attempt {cardId | card, instructions?}; transcribe {mode?: card|math|text}"
+      "description": "Per kind: generate_cards {lectures?: '13-16', documents?: [paths under the course], instructions?}; enhance_cards {cardIds?: [...], instructions?}; explain {cardId | card, question?}; check_attempt {cardId | card | filename, questionNumber?, sheetHash?, instructions?}; transcribe {mode?: card|math|text}; prepare_solutions {filename, sheetHash?, documentPath?, questionText?, questionNumbers?}"
      },
      "attachments": {
       "items": {
@@ -1551,8 +1805,7 @@
     },
     "type": "object",
     "required": [
-     "kind",
-     "courseId"
+     "kind"
     ],
     "title": "JobIn"
    },
@@ -1582,6 +1835,125 @@
      "pages"
     ],
     "title": "SheetDetectIn"
+   },
+   "SheetHintIn": {
+    "properties": {
+     "filename": {
+      "type": "string",
+      "maxLength": 255,
+      "minLength": 1,
+      "title": "Filename",
+      "description": "Example sheet or past-paper file name"
+     },
+     "questionNumber": {
+      "type": "integer",
+      "minimum": 1.0,
+      "title": "Questionnumber",
+      "description": "1-based question number"
+     },
+     "hintLevel": {
+      "type": "integer",
+      "enum": [
+       1,
+       2,
+       3
+      ],
+      "title": "Hintlevel",
+      "description": "1 = gentle guiding question/concept, 2 = subtle gap or key structural idea, 3 = concrete next milestone without algebra",
+      "default": 1
+     },
+     "questionPages": {
+      "items": {
+       "$ref": "#/components/schemas/SheetTheoryPageIn"
+      },
+      "type": "array",
+      "maxItems": 8,
+      "title": "Questionpages",
+      "description": "Optional cropped question page image(s) (max 8, ≤ 15 MB total with attemptImage)"
+     },
+     "attemptImage": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Attemptimage",
+      "description": "Optional base64 PNG/JPEG/WebP of the student's handwritten partial working"
+     },
+     "attemptMediaType": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Attemptmediatype",
+      "description": "Optional media type for attemptImage (auto-detected from magic bytes if omitted)"
+     },
+     "questionText": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 20000
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Questiontext",
+      "description": "Optional extracted question text"
+     },
+     "studentMessage": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 4000
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Studentmessage",
+      "description": "Optional note or question describing the student's current thought process"
+     },
+     "sheetHash": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 64
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Sheethash",
+      "description": "Optional stable sheet hash for cached solutions.json lookup"
+     },
+     "courseId": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 128
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Courseid",
+      "description": "Optional course id for cached solutions.json lookup"
+     }
+    },
+    "type": "object",
+    "required": [
+     "filename",
+     "questionNumber"
+    ],
+    "title": "SheetHintIn"
    },
    "SheetPageImageIn": {
     "properties": {
@@ -1623,6 +1995,104 @@
      "data"
     ],
     "title": "SheetPageImageIn"
+   },
+   "SheetPrepareSolutionsIn": {
+    "properties": {
+     "filename": {
+      "type": "string",
+      "maxLength": 255,
+      "minLength": 1,
+      "title": "Filename",
+      "description": "Example sheet or past-paper file name"
+     },
+     "sheetHash": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 64
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Sheethash",
+      "description": "Optional stable sheet hash (8-64 hex/alphanumeric chars)"
+     },
+     "courseId": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 128
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Courseid",
+      "description": "Optional course id from library.json"
+     },
+     "documentPath": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 512
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Documentpath",
+      "description": "Optional path under the course folder (or mirror) to the sheet PDF"
+     },
+     "questionText": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 40000
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Questiontext",
+      "description": "Optional extracted sheet text"
+     },
+     "questionNumbers": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "integer"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Questionnumbers",
+      "description": "Optional subset of 1-based question numbers to solve"
+     },
+     "pages": {
+      "items": {
+       "$ref": "#/components/schemas/SheetTheoryPageIn"
+      },
+      "type": "array",
+      "maxItems": 12,
+      "title": "Pages",
+      "description": "Optional rendered sheet page images (max 12, ≤ 15 MB total)"
+     },
+     "force": {
+      "type": "boolean",
+      "title": "Force",
+      "description": "Re-generate solutions even if already cached",
+      "default": false
+     }
+    },
+    "type": "object",
+    "required": [
+     "filename"
+    ],
+    "title": "SheetPrepareSolutionsIn"
    },
    "SheetTheoryIn": {
     "properties": {
@@ -1676,6 +2146,32 @@
       "maxItems": 1000,
       "title": "Cards",
       "description": "Compact card summaries (up to 1,000)"
+     },
+     "sheetHash": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 64
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Sheethash",
+      "description": "Optional stable sheet hash for cached solutions.json lookup"
+     },
+     "courseId": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 128
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Courseid",
+      "description": "Optional course id for cached solutions.json lookup"
      }
     },
     "type": "object",

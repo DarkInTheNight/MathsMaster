@@ -806,6 +806,8 @@ class RunnerRouter:
                 "provider": fast_cfg.provider,
             },
             "aiStudy": fast_avail,
+            "solutionsCache": True,
+            "socraticHints": fast_avail or jobs_avail,
         }
 
 

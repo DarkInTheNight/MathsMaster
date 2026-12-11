@@ -293,6 +293,28 @@ def check_result(kind: str, data, existing_cards: dict[str, dict] | None = None)
             errors += [f"html: {i}" for i in lint_html(v)]
         if "issues" in data and not isinstance(data["issues"], list):
             errors.append('"issues" must be a list')
+    elif kind == "prepare_solutions":
+        qs = data.get("questions")
+        if not isinstance(qs, list) or not qs:
+            errors.append('missing non-empty "questions" list')
+        else:
+            for i, q in enumerate(qs):
+                where = f"questions[{i}]"
+                if not isinstance(q, dict):
+                    errors.append(f"{where}: must be an object")
+                    continue
+                qnum = q.get("questionNumber")
+                if not isinstance(qnum, int) or qnum < 1:
+                    errors.append(f"{where}.questionNumber: must be a positive integer")
+                sol = _str(q, "solution", where, errors)
+                if sol is not None and not sol.strip():
+                    errors.append(f"{where}.solution: empty")
+                kt = q.get("keyTheorems")
+                if not isinstance(kt, list) or not all(isinstance(x, str) for x in kt):
+                    errors.append(f"{where}.keyTheorems: must be a list of strings")
+                hints = q.get("hints")
+                if not isinstance(hints, list) or not hints or not all(isinstance(x, str) and x.strip() for x in hints):
+                    errors.append(f"{where}.hints: must be a non-empty list of strings")
     else:
         errors.append(f"unknown kind {kind}")
     return errors
