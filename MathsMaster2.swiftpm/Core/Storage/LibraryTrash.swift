@@ -2,7 +2,7 @@ import Foundation
 
 /// What a "Recently Deleted" entry holds.
 enum TrashKind: String, Codable, Hashable, Sendable {
-    case course, document, inboxJob
+    case course, document, inboxJob, conflictCopy
 }
 
 /// One moved file or folder: where it was (relative to the library root) and where it now is
@@ -209,7 +209,7 @@ struct LibraryTrash {
                     }
                 }
             }
-        case .inboxJob:
+        case .inboxJob, .conflictCopy:
             break
         }
     }

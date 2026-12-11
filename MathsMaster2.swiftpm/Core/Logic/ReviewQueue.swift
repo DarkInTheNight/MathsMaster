@@ -1,27 +1,5 @@
 import Foundation
 
-/// Study days start at 4 am local time (like Anki), so a late-night session counts for the day before.
-enum StudyDay {
-    static let rolloverHour = 4
-
-    /// The start of the study day containing `date`.
-    static func start(of date: Date, calendar: Calendar = .current) -> Date {
-        let shifted = date.addingTimeInterval(-Double(rolloverHour) * 3600)
-        let midnight = calendar.startOfDay(for: shifted)
-        return midnight.addingTimeInterval(Double(rolloverHour) * 3600)
-    }
-
-    static func end(of date: Date, calendar: Calendar = .current) -> Date {
-        let start = start(of: date, calendar: calendar)
-        return calendar.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)
-    }
-
-    /// The calendar day a moment belongs to, as a study day.
-    static func day(of date: Date, calendar: Calendar = .current) -> CalendarDate {
-        CalendarDate(date.addingTimeInterval(-Double(rolloverHour) * 3600), calendar: calendar)
-    }
-}
-
 /// Which cards are due and in what order (design plan §4.2).
 struct ReviewQueue {
     /// Learning cards due within this window are shown now (Anki's learn-ahead limit).

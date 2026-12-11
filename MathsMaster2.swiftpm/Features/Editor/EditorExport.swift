@@ -132,6 +132,7 @@ extension EditorModel {
     /// Renders, saves to `Exports/` in the library (so it also reaches the PC through iCloud)
     /// and to a temporary file for sharing.
     func export(options: ExportOptions) async -> ExportResult? {
+        await ensureAllDrawingsLoaded()
         let data = renderPDF(options: options)
         let fileName = exportFileName(options: options)
         let shareURL = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
@@ -156,7 +157,11 @@ extension EditorModel {
     }
 
     func printPDF(options: ExportOptions) {
-        let data = renderPDF(options: options)
-        PrintService.print(data, jobName: LibraryLayout.stripExtension(exportFileName(options: options)))
+        Task { [weak self] in
+            guard let self else { return }
+            await self.ensureAllDrawingsLoaded()
+            let data = self.renderPDF(options: options)
+            PrintService.print(data, jobName: LibraryLayout.stripExtension(self.exportFileName(options: options)))
+        }
     }
 }

@@ -48,6 +48,10 @@ struct PagesSheet: View {
             }
             .deleteConfirmation($pendingDelete)
             .onAppear { refreshDrawings() }
+            .task {
+                await model.ensureAllDrawingsLoaded()
+                refreshDrawings()
+            }
         }
     }
 

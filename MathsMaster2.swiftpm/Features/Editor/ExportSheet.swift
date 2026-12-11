@@ -68,6 +68,10 @@ struct ExportSheet: View {
                 ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } }
             }
             .onAppear { refreshPageCount() }
+            .task {
+                await model.ensureAllDrawingsLoaded()
+                refreshPageCount()
+            }
             .onChange(of: options) {
                 result = nil
                 refreshPageCount()

@@ -46,9 +46,13 @@ final class LibraryStore {
     private(set) var recents: [RecentLocation] = []
     private(set) var rootURL: URL?
     private(set) var fileStore: FileStore?
+    /// Disposable local SQLite3 index cache (Application Support/MathsMasterCache/, never synced to iCloud).
+    @ObservationIgnored private(set) var indexCache: LocalIndexCache?
 
     @ObservationIgnored private let location = LibraryLocation()
     @ObservationIgnored private let recentsKey = "recentLocations"
+    @ObservationIgnored private var libraryManifestDiskMtime: Date?
+    @ObservationIgnored private var documentDiskMtimes: [URL: Date] = [:]
 
     // MARK: Opening
 
@@ -95,6 +99,10 @@ final class LibraryStore {
 
     func forgetFolder() {
         location.forget()
+        indexCache?.close()
+        indexCache = nil
+        libraryManifestDiskMtime = nil
+        documentDiskMtimes = [:]
         rootURL = nil
         fileStore = nil
         documentsByCourse = [:]
@@ -103,6 +111,9 @@ final class LibraryStore {
 
     func open(_ root: URL) async {
         phase = .loading
+        indexCache?.close()
+        indexCache = nil
+        documentDiskMtimes = [:]
         let store = FileStore(root: root)
         fileStore = store
         rootURL = root
@@ -111,6 +122,26 @@ final class LibraryStore {
         do {
             let opened = try await store.openOrCreateLibrary()
             manifest = opened.manifest
+            libraryManifestDiskMtime = await store.modificationDate(store.url(LibraryLayout.manifestFile))
+
+            // Disposable local SQLite read cache for instant launch (plain iCloud files remain 100% truth).
+            let cache = LocalIndexCache.open(libraryID: manifest.libraryID)
+            indexCache = cache
+            if let cache {
+                let cachedDocs = cache.loadAllDocuments()
+                if !cachedDocs.isEmpty {
+                    let activeIDs = Set(manifest.courses.filter { !$0.archived }.map(\.id))
+                    var grouped: [UUID: [DocumentSummary]] = [:]
+                    for rec in cachedDocs where activeIDs.contains(rec.courseID) {
+                        grouped[rec.courseID, default: []].append(summary(from: rec, store: store))
+                    }
+                    for (cid, list) in grouped {
+                        documentsByCourse[cid] = list.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+                    }
+                }
+                cache.replaceCourses(manifest.courses)
+            }
+
             if manifest.migrateCatalogue() {
                 AppLog.shared.info("Updated course names/terms to the 2025–26 catalogue")
                 await saveManifest()
@@ -151,10 +182,21 @@ final class LibraryStore {
 
     // MARK: Courses
 
-    func saveManifest() async {
+    func saveManifest(excludingCourseIDs: Set<UUID> = []) async {
         guard let store = fileStore else { return }
+        manifest.updatedAt = Date()
         do {
-            try await store.writeJSON(manifest, to: store.url(LibraryLayout.manifestFile))
+            let resolved = try await store.writeLibraryManifest(
+                manifest,
+                knownDiskModifiedAt: libraryManifestDiskMtime,
+                excludingCourseIDs: excludingCourseIDs
+            )
+            manifest = resolved.value
+            libraryManifestDiskMtime = resolved.diskModifiedAt
+            if resolved.mergedConflictCount > 0 {
+                AppLog.shared.info("Merged \(resolved.mergedConflictCount) iCloud conflict copy(ies) into library.json")
+            }
+            indexCache?.replaceCourses(manifest.courses)
         } catch {
             AppLog.shared.error("Saving library.json failed: \(error)")
         }
@@ -165,6 +207,12 @@ final class LibraryStore {
     func addCourses(from templates: [CourseTemplate], startYear: Int? = nil) async {
         let year = startYear ?? manifest.currentYear?.startYear ?? CambridgeCalendar.knownTerms.keys.min() ?? 2025
         let added = manifest.addCourses(from: templates, startYear: year)
+        let now = Date()
+        for c in added {
+            var stamped = c
+            stamped.updatedAt = now
+            manifest.updateCourse(stamped)
+        }
         await saveManifest()
         for course in added { await createCourseFolder(course) }
         AppLog.shared.info("Added \(added.count) of \(templates.count) course(s)")
@@ -172,7 +220,9 @@ final class LibraryStore {
 
     @discardableResult
     func addCourse(name: String, term: TermName, lectures: Int? = nil, colour: CourseColour? = nil, startYear: Int? = nil, part: TriposPart? = nil) async -> Course {
-        let course = manifest.addCourse(name: name, term: term, lectures: lectures, colour: colour, startYear: startYear, part: part)
+        var course = manifest.addCourse(name: name, term: term, lectures: lectures, colour: colour, startYear: startYear, part: part)
+        course.updatedAt = Date()
+        manifest.updateCourse(course)
         await saveManifest()
         await createCourseFolder(course)
         return course
@@ -185,7 +235,9 @@ final class LibraryStore {
     }
 
     func updateCourse(_ course: Course) async {
-        manifest.updateCourse(course)
+        var stamped = course
+        stamped.updatedAt = Date()
+        manifest.updateCourse(stamped)
         await saveManifest()
     }
 
@@ -296,26 +348,53 @@ final class LibraryStore {
     }
 
     /// Re-reads one course folder. PDFs without a sidecar (e.g. added in the Files app) get one.
+    /// Reuses cached `LocalIndexCache` rows when `document.json`'s mtime/size is unchanged and no conflict copies exist.
     func rescan(_ course: Course) async {
         guard let store = fileStore, let folder = courseFolderURL(course) else { return }
+        let cachedByManifest = Dictionary(
+            (indexCache?.loadDocuments(forCourse: course.id) ?? []).map { ($0.manifestRelativePath, $0) },
+            uniquingKeysWith: { a, _ in a }
+        )
         var found: [DocumentSummary] = []
+        var cacheRecords: [CachedDocumentRecord] = []
         for shelf in LibraryLayout.Shelf.allCases {
             let dir = folder.appendingPathComponent(shelf.rawValue)
             let items = (try? await store.listDirectory(dir)) ?? []
             switch shelf.kind {
             case .lectureNotes, .exampleSheet, .pastPaper:
                 for pdf in items where pdf.pathExtension.lowercased() == "pdf" {
-                    if let summary = await summaryForPDF(pdf, kind: shelf.kind, course: course, store: store) {
-                        found.append(summary)
+                    if let (doc, rec) = await summaryForPDF(pdf, kind: shelf.kind, course: course, store: store, cachedByManifest: cachedByManifest) {
+                        found.append(doc)
+                        if let rec { cacheRecords.append(rec) }
                     }
                 }
             case .notebook:
                 for package in items where package.pathExtension == LibraryLayout.notebookExtension {
                     let manifestURL = package.appendingPathComponent(LibraryLayout.documentManifestFile)
+                    let manifestRel = store.relativePath(of: manifestURL)
+                    let fileRel = store.relativePath(of: package)
+                    if let cached = cachedByManifest[manifestRel],
+                       cached.fileRelativePath == fileRel,
+                       !(await store.hasConflictCopies(for: manifestURL)),
+                       let stamp = await store.fileStamp(manifestURL),
+                       abs(cached.manifestMtime - stamp.mtime.timeIntervalSince1970) < 0.001,
+                       cached.manifestSize == stamp.size {
+                        found.append(summary(from: cached, store: store))
+                        cacheRecords.append(cached)
+                        continue
+                    }
                     _ = await store.existsOrEvicted(manifestURL)
                     do {
-                        let m = try await store.readJSON(DocumentManifest.self, at: manifestURL)
-                        found.append(summary(m, course: course, fileURL: package, manifestURL: manifestURL))
+                        let resolved = try await store.readDocumentManifest(at: manifestURL)
+                        if resolved.mergedConflictCount > 0 {
+                            AppLog.shared.info("Merged \(resolved.mergedConflictCount) iCloud conflict copy(ies) for notebook \(package.lastPathComponent)")
+                        }
+                        documentDiskMtimes[manifestURL] = resolved.diskModifiedAt
+                        let doc = summary(resolved.value, course: course, fileURL: package, manifestURL: manifestURL)
+                        found.append(doc)
+                        if let rec = await makeCacheRecord(for: doc, store: store) {
+                            cacheRecords.append(rec)
+                        }
                     } catch {
                         AppLog.shared.error("Couldn't read notebook \(package.lastPathComponent): \(error.localizedDescription)")
                     }
@@ -323,20 +402,45 @@ final class LibraryStore {
             }
         }
         documentsByCourse[course.id] = found.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        indexCache?.replaceDocuments(cacheRecords, forCourse: course.id)
     }
 
-    private func summaryForPDF(_ pdf: URL, kind: DocumentKind, course: Course, store: FileStore) async -> DocumentSummary? {
+    private func summaryForPDF(
+        _ pdf: URL,
+        kind: DocumentKind,
+        course: Course,
+        store: FileStore,
+        cachedByManifest: [String: CachedDocumentRecord]
+    ) async -> (DocumentSummary, CachedDocumentRecord?)? {
         let folderName = LibraryLayout.manifestFolderName(kind: kind, fileName: pdf.lastPathComponent)
         let packageURL = pdf.deletingLastPathComponent().appendingPathComponent(folderName)
         let manifestURL = packageURL.appendingPathComponent(LibraryLayout.documentManifestFile)
+        let manifestRel = store.relativePath(of: manifestURL)
+        let fileRel = store.relativePath(of: pdf)
+
+        if let cached = cachedByManifest[manifestRel],
+           cached.fileRelativePath == fileRel,
+           !(await store.hasConflictCopies(for: manifestURL)),
+           let stamp = await store.fileStamp(manifestURL),
+           abs(cached.manifestMtime - stamp.mtime.timeIntervalSince1970) < 0.001,
+           cached.manifestSize == stamp.size {
+            return (summary(from: cached, store: store), cached)
+        }
+
         // Never overwrite an existing or iCloud-evicted document.json with a fresh UUID/manifest:
         // that would orphan every pages/<pageID>.drawing file and wipe example-sheet bands.
         let manifestExists = await store.existsOrEvicted(manifestURL)
         let packageEvicted = await store.isEvictedPlaceholder(packageURL)
-        if manifestExists || packageEvicted {
+        let hasConflicts = await store.hasConflictCopies(for: manifestURL)
+        if manifestExists || packageEvicted || hasConflicts {
             do {
-                let m = try await store.readJSON(DocumentManifest.self, at: manifestURL)
-                return summary(m, course: course, fileURL: pdf, manifestURL: manifestURL)
+                let resolved = try await store.readDocumentManifest(at: manifestURL)
+                if resolved.mergedConflictCount > 0 {
+                    AppLog.shared.info("Merged \(resolved.mergedConflictCount) iCloud conflict copy(ies) for \(pdf.lastPathComponent)")
+                }
+                documentDiskMtimes[manifestURL] = resolved.diskModifiedAt
+                let doc = summary(resolved.value, course: course, fileURL: pdf, manifestURL: manifestURL)
+                return (doc, await makeCacheRecord(for: doc, store: store))
             } catch {
                 AppLog.shared.error("Couldn't read manifest for \(pdf.lastPathComponent) (skipping instead of overwriting): \(error.localizedDescription)")
                 return nil
@@ -344,8 +448,10 @@ final class LibraryStore {
         }
         do {
             let m = try await makeManifest(forPDF: pdf, kind: kind, store: store)
-            try await store.writeJSON(m, to: manifestURL)
-            return summary(m, course: course, fileURL: pdf, manifestURL: manifestURL)
+            let resolved = try await store.writeDocumentManifest(m, to: manifestURL, knownDiskModifiedAt: nil)
+            documentDiskMtimes[manifestURL] = resolved.diskModifiedAt
+            let doc = summary(resolved.value, course: course, fileURL: pdf, manifestURL: manifestURL)
+            return (doc, await makeCacheRecord(for: doc, store: store))
         } catch {
             AppLog.shared.error("Couldn't index \(pdf.lastPathComponent): \(error.localizedDescription)")
             return nil
@@ -389,17 +495,76 @@ final class LibraryStore {
                         sheet: m.sheet, pastPaperMeta: m.pastPaperMeta)
     }
 
-    func loadManifest(for document: DocumentSummary) async throws -> DocumentManifest {
-        guard let store = fileStore else { throw CocoaError(.fileNoSuchFile) }
-        return try await store.readJSON(DocumentManifest.self, at: document.manifestURL)
+    private func summary(from record: CachedDocumentRecord, store: FileStore) -> DocumentSummary {
+        DocumentSummary(
+            id: record.id,
+            courseID: record.courseID,
+            kind: record.kind,
+            title: record.title,
+            fileURL: store.url(record.fileRelativePath),
+            manifestURL: store.url(record.manifestRelativePath),
+            pageCount: record.pageCount,
+            updatedAt: record.updatedAt,
+            sheet: record.sheet,
+            pastPaperMeta: record.pastPaperMeta
+        )
     }
 
-    func saveManifest(_ manifest: DocumentManifest, for document: DocumentSummary) async throws {
+    private func makeCacheRecord(for doc: DocumentSummary, store: FileStore) async -> CachedDocumentRecord? {
+        guard let stamp = await store.fileStamp(doc.manifestURL) else { return nil }
+        return CachedDocumentRecord(
+            id: doc.id,
+            courseID: doc.courseID,
+            kind: doc.kind,
+            title: doc.title,
+            fileRelativePath: store.relativePath(of: doc.fileURL),
+            manifestRelativePath: store.relativePath(of: doc.manifestURL),
+            pageCount: doc.pageCount,
+            updatedAt: doc.updatedAt,
+            sheet: doc.sheet,
+            pastPaperMeta: doc.pastPaperMeta,
+            manifestMtime: stamp.mtime.timeIntervalSince1970,
+            manifestSize: stamp.size
+        )
+    }
+
+    func loadManifest(for document: DocumentSummary) async throws -> DocumentManifest {
+        guard let store = fileStore else { throw CocoaError(.fileNoSuchFile) }
+        let resolved = try await store.readDocumentManifest(at: document.manifestURL)
+        documentDiskMtimes[document.manifestURL] = resolved.diskModifiedAt
+        if resolved.mergedConflictCount > 0 {
+            AppLog.shared.info("Merged \(resolved.mergedConflictCount) iCloud conflict copy(ies) for \(document.title)")
+        }
+        return resolved.value
+    }
+
+    func saveManifest(_ manifest: DocumentManifest, for document: DocumentSummary, excludingPageIDs: Set<UUID> = []) async throws {
         guard let store = fileStore else { throw CocoaError(.fileNoSuchFile) }
         var m = manifest
         m.updatedAt = Date()
-        try await store.writeJSON(m, to: document.manifestURL)
-        if let course = self.manifest.course(document.courseID) { await rescan(course) }
+        let resolved = try await store.writeDocumentManifest(
+            m,
+            to: document.manifestURL,
+            knownDiskModifiedAt: documentDiskMtimes[document.manifestURL],
+            excludingPageIDs: excludingPageIDs
+        )
+        documentDiskMtimes[document.manifestURL] = resolved.diskModifiedAt
+        if resolved.mergedConflictCount > 0 {
+            AppLog.shared.info("Merged \(resolved.mergedConflictCount) iCloud conflict copy(ies) while saving \(document.title)")
+        }
+        if let course = self.manifest.course(document.courseID) {
+            let updatedDoc = summary(resolved.value, course: course, fileURL: document.fileURL, manifestURL: document.manifestURL)
+            var list = documentsByCourse[course.id] ?? []
+            if let i = list.firstIndex(where: { $0.id == updatedDoc.id || $0.manifestURL == updatedDoc.manifestURL }) {
+                list[i] = updatedDoc
+            } else {
+                list.append(updatedDoc)
+            }
+            documentsByCourse[course.id] = list.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            if let rec = await makeCacheRecord(for: updatedDoc, store: store) {
+                indexCache?.upsertDocument(rec)
+            }
+        }
     }
 
     /// Copies PDFs (from the document picker or a drop) into a course shelf and indexes them.
@@ -467,8 +632,9 @@ final class LibraryStore {
         }
         manifest.removeCourse(course.id)
         documentsByCourse[course.id] = nil
+        indexCache?.removeDocuments(forCourse: course.id)
         recents.removeAll { $0.courseID == course.id }
-        await saveManifest()
+        await saveManifest(excludingCourseIDs: [course.id])
         AppLog.shared.info("Deleted course \(course.name) (moved to Recently Deleted)")
         return nil
     }
@@ -525,8 +691,8 @@ final class LibraryStore {
                 }
             case .document:
                 if let id = record.courseID, let course = manifest.course(id) { await rescan(course) }
-            case .inboxJob:
-                break  // the Inbox reloads when it is shown
+            case .inboxJob, .conflictCopy:
+                break  // the Inbox reloads when it is shown; conflict copies stay archived until manually opened or purged
             }
             return nil
         } catch {

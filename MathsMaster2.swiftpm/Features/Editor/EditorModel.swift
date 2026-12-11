@@ -77,10 +77,17 @@ final class EditorModel {
     @ObservationIgnored private var sources: PDFSourceCache?
     /// What is on disk for each page, so autosave only writes pages that changed.
     @ObservationIgnored private var savedDrawings: [UUID: PKDrawing] = [:]
+    /// `.drawing` filenames discovered in `pages/` when the document opened (for ±3 lazy loading).
+    @ObservationIgnored private var existingInkFiles: Set<String> = []
+    /// Page IDs whose disk `.drawing` has already been loaded (or is known absent on disk).
+    @ObservationIgnored private var loadedDrawingPageIDs: Set<UUID> = []
+    @ObservationIgnored private var inFlightDrawingLoads: [UUID: Task<PKDrawing?, Never>] = [:]
+    @ObservationIgnored private var prewarmDrawingsTask: Task<Void, Never>?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var inFlightSave: Task<Void, Never>?
     @ObservationIgnored private var needsAnotherSave = false
     @ObservationIgnored private var manifestDirty = false
+    @ObservationIgnored private var pendingDeletedPageIDs: Set<UUID> = []
     @ObservationIgnored private var autoAppendTask: Task<Void, Never>?
     @ObservationIgnored private var runs = SheetRuns()
     @ObservationIgnored private var questionImages: [Int: UIImage] = [:]
@@ -170,30 +177,135 @@ final class EditorModel {
         self.sources = sources
         await sources.load(paths: pdfPaths())
 
-        // Ink: one file per page; only read the ones that exist. (A sheet has two runs of pages: read both.)
-        let existing = Set(((try? await store.listDirectory(document.pagesURL)) ?? []).map(\.lastPathComponent))
-        var drawings: [UUID: PKDrawing] = [:]
+        // Ink: one file per page; lazily load only visible pages ±3 at open so 66–120 page PDFs open near-instantly.
+        existingInkFiles = Set(((try? await store.listDirectory(document.pagesURL)) ?? []).map(\.lastPathComponent))
+        savedDrawings = [:]
+        loadedDrawingPageIDs = []
+        inFlightDrawingLoads = [:]
         for page in allPages {
             let name = LibraryLayout.pageInkFileName(pageID: page.id)
-            guard existing.contains(name) else { continue }
-            do {
-                let data = try await store.readData(at: document.pagesURL.appendingPathComponent(name))
-                drawings[page.id] = try PKDrawing(data: data)
-            } catch {
-                AppLog.shared.error("Couldn't read ink for a page of \(document.title): \(error.localizedDescription)")
+            if !existingInkFiles.contains(name) {
+                loadedDrawingPageIDs.insert(page.id)
             }
         }
-        savedDrawings = drawings
 
         let startPage = manifest.lastPosition.flatMap { pos in manifest.pages.firstIndex { $0.id == pos.pageID } } ?? 0
         let zoom = manifest.lastPosition.map { CGFloat($0.zoom) } ?? 1
+        if let initialWindow = DirtyPageTracker.lazyWindow(around: startPage, totalPages: manifest.pages.count) {
+            let initialIDs = initialWindow.map { manifest.pages[$0].id }
+            await loadDrawingsFromDisk(forPageIDs: initialIDs, mergeOntoCanvas: false)
+        }
         currentPageIndex = startPage
         reloadCanvas(drawings: shownDrawings(), scrollTo: startPage, relativeZoom: zoom)
         updateHasPerQuestionInk()
         phase = .ready
         library.noteOpened(document, pageIndex: startPage)
         if manifestDirty { await saveManifest() }
+        startPrewarmDrawings()
         if isExampleSheet { scheduleBackgroundAIDetectionIfEligible() }
+    }
+
+    /// Loads `.drawing` files from disk for the given page IDs (deduplicating in-flight reads) and optionally
+    /// merges newly loaded strokes onto the live canvas without disturbing existing ink or undo state.
+    private func loadDrawingsFromDisk(forPageIDs ids: [UUID], mergeOntoCanvas: Bool) async {
+        guard let store = library.fileStore else { return }
+        var seen = Set<UUID>()
+        let needed = ids.filter { !loadedDrawingPageIDs.contains($0) && seen.insert($0).inserted }
+        guard !needed.isEmpty else { return }
+
+        var tasks: [(UUID, Task<PKDrawing?, Never>)] = []
+        tasks.reserveCapacity(needed.count)
+        for id in needed {
+            if let existing = inFlightDrawingLoads[id] {
+                tasks.append((id, existing))
+            } else {
+                let name = LibraryLayout.pageInkFileName(pageID: id)
+                guard existingInkFiles.contains(name) else {
+                    loadedDrawingPageIDs.insert(id)
+                    continue
+                }
+                let url = document.pagesURL.appendingPathComponent(name)
+                let docTitle = document.title
+                let task = Task<PKDrawing?, Never> {
+                    do {
+                        let data = try await store.readData(at: url)
+                        return try PKDrawing(data: data)
+                    } catch {
+                        AppLog.shared.error("Couldn't read ink for a page of \(docTitle): \(error.localizedDescription)")
+                        return nil
+                    }
+                }
+                inFlightDrawingLoads[id] = task
+                tasks.append((id, task))
+            }
+        }
+
+        let shownIDs = Set(manifest.pages.map(\.id))
+        var toMerge: [UUID: PKDrawing] = [:]
+        for (id, task) in tasks {
+            let drawing = await task.value
+            inFlightDrawingLoads[id] = nil
+            guard !loadedDrawingPageIDs.contains(id) else { continue }
+            loadedDrawingPageIDs.insert(id)
+            if let drawing {
+                if savedDrawings[id] == nil {
+                    savedDrawings[id] = drawing
+                }
+                if mergeOntoCanvas, shownIDs.contains(id), !drawing.strokes.isEmpty {
+                    toMerge[id] = drawing
+                }
+            }
+        }
+        if mergeOntoCanvas, !toMerge.isEmpty {
+            canvasController.mergeLoadedDrawings(toMerge)
+            updateHasPerQuestionInk()
+        }
+    }
+
+    /// Ensures `.drawing` files for `range ± 3` are loaded as the user scrolls through a large PDF.
+    func ensureDrawingsLoaded(forVisibleRange range: ClosedRange<Int>) {
+        guard phase == .ready,
+              let window = DirtyPageTracker.lazyWindow(around: range, totalPages: manifest.pages.count) else { return }
+        let unloaded = window.map { manifest.pages[$0].id }.filter { !loadedDrawingPageIDs.contains($0) }
+        guard !unloaded.isEmpty else { return }
+        Task { [weak self] in
+            await self?.loadDrawingsFromDisk(forPageIDs: unloaded, mergeOntoCanvas: true)
+        }
+    }
+
+    /// Loads every remaining unloaded `.drawing` file on demand (before export, print, thumbnails, or copy-to-print).
+    func ensureAllDrawingsLoaded() async {
+        let unloaded = allPages.map(\.id).filter { !loadedDrawingPageIDs.contains($0) }
+        guard !unloaded.isEmpty else { return }
+        await loadDrawingsFromDisk(forPageIDs: unloaded, mergeOntoCanvas: true)
+    }
+
+    /// Gently pre-warms remaining `.drawing` files in small background batches outward from the current page.
+    private func startPrewarmDrawings() {
+        prewarmDrawingsTask?.cancel()
+        let center = currentPageIndex
+        let shownOrdered = manifest.pages.enumerated()
+            .sorted { abs($0.offset - center) < abs($1.offset - center) }
+            .map(\.element.id)
+        let shownSet = Set(shownOrdered)
+        let extra = allPages.map(\.id).filter { !shownSet.contains($0) }
+        let queue = (shownOrdered + extra).filter { !loadedDrawingPageIDs.contains($0) }
+        guard !queue.isEmpty else { return }
+
+        prewarmDrawingsTask = Task(priority: .utility) { [weak self] in
+            let batchSize = 4
+            var cursor = 0
+            while cursor < queue.count {
+                guard !Task.isCancelled, let self else { return }
+                let end = min(cursor + batchSize, queue.count)
+                let batch = Array(queue[cursor..<end]).filter { !self.loadedDrawingPageIDs.contains($0) }
+                cursor = end
+                if !batch.isEmpty {
+                    await self.loadDrawingsFromDisk(forPageIDs: batch, mergeOntoCanvas: true)
+                }
+                await Task.yield()
+            }
+        }
     }
 
     /// Every page of the document, whichever run it belongs to.
@@ -266,20 +378,34 @@ final class EditorModel {
         repeat {
             needsAnotherSave = false
             guard let store = library.fileStore, phase == .ready else { return }
-            let current = canvasController.splitDrawing()
+            let dirty = canvasController.takeDirtyPageIDs()
+            if dirty.isEmpty {
+                hasUnsavedInk = false
+                continue
+            }
+            // If the user drew on a page whose existing disk `.drawing` hadn't finished lazy-loading,
+            // load and merge its prior strokes first so we never clobber existing ink on disk.
+            let unloadedDirty = Array(dirty.subtracting(loadedDrawingPageIDs))
+            if !unloadedDirty.isEmpty {
+                await loadDrawingsFromDisk(forPageIDs: unloadedDirty, mergeOntoCanvas: true)
+            }
+            let current = canvasController.splitDrawing(forPageIDs: dirty)
             var writes: [(UUID, PKDrawing, Data)] = []
             for (id, drawing) in current where drawing != (savedDrawings[id] ?? PKDrawing()) {
                 writes.append((id, drawing, drawing.dataRepresentation()))
                 savedDrawings[id] = drawing
+                loadedDrawingPageIDs.insert(id)
+                existingInkFiles.insert(LibraryLayout.pageInkFileName(pageID: id))
             }
             updateHasPerQuestionInk()
-            hasUnsavedInk = false
+            hasUnsavedInk = canvasController.hasDirtyPages
             for (id, drawing, data) in writes {
                 let url = document.pagesURL.appendingPathComponent(LibraryLayout.pageInkFileName(pageID: id))
                 do {
                     try await store.writeData(data, to: url)
                 } catch {
                     if savedDrawings[id] == drawing { savedDrawings[id] = nil }
+                    canvasController.markPagesDirty([id])
                     hasUnsavedInk = true
                     AppLog.shared.error("Saving ink in \(document.title) failed: \(error.localizedDescription)")
                 }
@@ -287,12 +413,16 @@ final class EditorModel {
         } while needsAnotherSave
     }
 
-    /// Cancels in-flight background work (such as AI question detection) when the editor dismisses.
+    /// Cancels in-flight background work (such as AI question detection and ink pre-warming) when the editor dismisses.
     func cancelBackgroundTasks() {
         aiDetectTask?.cancel()
         aiDetectTask = nil
         autoAppendTask?.cancel()
         autoAppendTask = nil
+        prewarmDrawingsTask?.cancel()
+        prewarmDrawingsTask = nil
+        for task in inFlightDrawingLoads.values { task.cancel() }
+        inFlightDrawingLoads = [:]
         timerTask?.cancel()
         timerTask = nil
         examTimerRunning = false
@@ -320,8 +450,10 @@ final class EditorModel {
 
     private func saveManifest() async {
         manifestDirty = false
+        let excluded = pendingDeletedPageIDs
         do {
-            try await library.saveManifest(manifestForDisk(), for: document)
+            try await library.saveManifest(manifestForDisk(), for: document, excludingPageIDs: excluded)
+            pendingDeletedPageIDs.subtract(excluded)
         } catch {
             manifestDirty = true
             AppLog.shared.error("Saving \(document.title) failed: \(error.localizedDescription)")
@@ -353,16 +485,27 @@ final class EditorModel {
     /// Applies a page-list edit: the ink is cut by page first, so it follows its page wherever it moves.
     private func editPages(scrollTo target: ((DocumentManifest) -> Int?)? = nil,
                            _ edit: (inout DocumentManifest, inout [UUID: PKDrawing]) -> Void) {
-        var drawings = canvasController.splitDrawing()
+        let loadedShownIDs = Set(manifest.pages.map(\.id)).intersection(loadedDrawingPageIDs)
+        var drawings = shownDrawings()
+        for (id, d) in canvasController.splitDrawing(forPageIDs: loadedShownIDs) { drawings[id] = d }
         let before = Set(manifest.pages.map(\.id))
         let currentID = manifest.pages.indices.contains(currentPageIndex) ? manifest.pages[currentPageIndex].id : nil
         edit(&manifest, &drawings)
         let after = Set(manifest.pages.map(\.id))
 
+        // Newly added/duplicated pages are already represented in `drawings` (no unloaded disk file).
+        let added = after.subtracting(before)
+        loadedDrawingPageIDs.formUnion(added)
+
         // Pages that are gone: their ink file goes to the library's .trash.
-        for removed in before.subtracting(after) {
+        let removedPages = before.subtracting(after)
+        pendingDeletedPageIDs.formUnion(removedPages)
+        for removed in removedPages {
             savedDrawings[removed] = nil
-            let url = document.pagesURL.appendingPathComponent(LibraryLayout.pageInkFileName(pageID: removed))
+            loadedDrawingPageIDs.remove(removed)
+            let name = LibraryLayout.pageInkFileName(pageID: removed)
+            existingInkFiles.remove(name)
+            let url = document.pagesURL.appendingPathComponent(name)
             if let store = library.fileStore {
                 Task { if await store.exists(url) { try? await store.moveToTrash(url) } }
             }
@@ -370,6 +513,9 @@ final class EditorModel {
         let scrollIndex = target?(manifest) ?? currentID.flatMap { id in manifest.pages.firstIndex { $0.id == id } } ?? 0
         currentPageIndex = min(scrollIndex, max(0, manifest.pages.count - 1))
         reloadCanvas(drawings: drawings, scrollTo: currentPageIndex)
+        if !added.isEmpty {
+            canvasController.markPagesDirty(added.filter { !(drawings[$0]?.strokes.isEmpty ?? true) })
+        }
         updateHasPerQuestionInk()
         manifestDirty = true
         Task {
@@ -408,6 +554,7 @@ final class EditorModel {
         guard let source = sources?.source(for: page) else { return }
         if canvasController.appendPages(ids: [page.id], sources: [source]) {
             manifest = updated
+            loadedDrawingPageIDs.insert(page.id)
             manifestDirty = true
             Task { [weak self] in await self?.saveManifest() }
         } else {
@@ -484,11 +631,12 @@ final class EditorModel {
         canvasController.scrollTo(pageIndex: index, animated: true)
     }
 
-    /// Ink per page as it is now (for export, thumbnails): the pages on the canvas as drawn, the rest of an
-    /// example sheet's pages as last saved.
+    /// Ink per page as it is now (for export, thumbnails): the loaded pages on the canvas as drawn,
+    /// the rest as last saved. Call `ensureAllDrawingsLoaded()` beforehand when exporting all pages.
     func currentDrawings() -> [UUID: PKDrawing] {
-        var all = isExampleSheet ? savedDrawings : [:]
-        for (id, drawing) in canvasController.splitDrawing() { all[id] = drawing }
+        var all = savedDrawings
+        let loadedShownIDs = Set(manifest.pages.map(\.id)).intersection(loadedDrawingPageIDs)
+        for (id, drawing) in canvasController.splitDrawing(forPageIDs: loadedShownIDs) { all[id] = drawing }
         return all
     }
 
@@ -699,6 +847,9 @@ final class EditorModel {
             commitShownRun()
             viewedQuestion = number
             installShownRun()
+            if let window = DirtyPageTracker.lazyWindow(around: 0, totalPages: manifest.pages.count) {
+                await loadDrawingsFromDisk(forPageIDs: window.map { manifest.pages[$0].id }, mergeOntoCanvas: false)
+            }
             currentPageIndex = 0
             reloadCanvas(drawings: shownDrawings(), scrollTo: 0)
             updateHasPerQuestionInk()
@@ -727,6 +878,9 @@ final class EditorModel {
         sheet.format = format
         manifest.sheet = sheet
         installShownRun()
+        if let window = DirtyPageTracker.lazyWindow(around: 0, totalPages: manifest.pages.count) {
+            await loadDrawingsFromDisk(forPageIDs: window.map { manifest.pages[$0].id }, mergeOntoCanvas: false)
+        }
         currentPageIndex = 0
         reloadCanvas(drawings: shownDrawings(), scrollTo: 0)
         updateHasPerQuestionInk()
@@ -753,7 +907,10 @@ final class EditorModel {
         let shownIDs: Set<UUID> = sheetFormat == .perQuestion ? Set(manifest.pages.map(\.id)) : []
         hasPerQuestionInk = runs.questionPages.contains { page in
             if shownIDs.contains(page.id) { return false }
-            return !(savedDrawings[page.id]?.strokes.isEmpty ?? true)
+            if loadedDrawingPageIDs.contains(page.id) {
+                return !(savedDrawings[page.id]?.strokes.isEmpty ?? true)
+            }
+            return existingInkFiles.contains(LibraryLayout.pageInkFileName(pageID: page.id))
         }
     }
 
@@ -766,14 +923,17 @@ final class EditorModel {
 
     private func performCopyAnswersToPrint() async {
         await saveInk()
+        await ensureAllDrawingsLoaded()
         commitShownRun()
         let drawings = savedDrawings
         let order = SheetExportPlanner.order(questions: manifest.sheet?.questionOrder ?? [], pages: runs.questionPages)
         let result = runs.concatenatedForPrint(order: order) { !(drawings[$0]?.strokes.isEmpty ?? true) }
         var writes: [(UUID, Data)] = []
         for page in result.pages {
+            loadedDrawingPageIDs.insert(page.id)
             if let source = result.sources[page.id], let drawing = drawings[source] {
                 savedDrawings[page.id] = drawing
+                existingInkFiles.insert(LibraryLayout.pageInkFileName(pageID: page.id))
                 writes.append((page.id, drawing.dataRepresentation()))
             }
         }
@@ -819,6 +979,9 @@ final class EditorModel {
         layoutRevision += 1
         if sheetFormat != nil {
             installShownRun()
+            if let window = DirtyPageTracker.lazyWindow(around: 0, totalPages: manifest.pages.count) {
+                await loadDrawingsFromDisk(forPageIDs: window.map { manifest.pages[$0].id }, mergeOntoCanvas: false)
+            }
             currentPageIndex = 0
             reloadCanvas(drawings: shownDrawings(), scrollTo: 0)
         }
@@ -1150,5 +1313,9 @@ extension EditorModel: InkCanvasControllerDelegate {
 
     func inkCanvasCurrentPageDidChange(_ index: Int) {
         currentPageIndex = index
+    }
+
+    func inkCanvasVisiblePagesDidChange(_ range: ClosedRange<Int>) {
+        ensureDrawingsLoaded(forVisibleRange: range)
     }
 }

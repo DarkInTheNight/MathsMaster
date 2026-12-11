@@ -210,11 +210,9 @@ final class PDFSourceCache {
 
     private func open(_ url: URL) async -> CGPDFDocument? {
         do {
-            let data = try await store.readData(at: url)
-            guard let provider = CGDataProvider(data: data as CFData) else { return nil }
-            return CGPDFDocument(provider)
+            return try await store.openPDFDocument(at: url)
         } catch {
-            AppLog.shared.error("Couldn't read \(url.lastPathComponent): \(error.localizedDescription)")
+            AppLog.shared.error("Couldn't open \(url.lastPathComponent): \(error.localizedDescription)")
             return nil
         }
     }

@@ -20,47 +20,39 @@ enum LibraryBootstrap {
         let fm = FileManager.default
         let manifestURL = root.appendingPathComponent(LibraryLayout.manifestFile)
         let placeholderURL = LibraryLayout.iCloudPlaceholderURL(for: manifestURL)
+        let resolver = ConflictFileResolver(root: root)
 
         if fm.fileExists(atPath: manifestURL.path) {
-            let data = try coordinatedRead(at: manifestURL)
-            return (try JSONCoding.decode(LibraryManifest.self, from: data), false)
+            let resolved = try resolver.readMerging(LibraryManifest.self, at: manifestURL) { a, b, aMod, bMod in
+                ConflictMerge.merge(a, b, aModified: aMod, bModified: bMod)
+            }
+            return (resolved.value, false)
         }
 
         if fm.fileExists(atPath: placeholderURL.path) {
             try? fm.startDownloadingUbiquitousItem(at: manifestURL)
             // On iCloud Drive, a coordinated read waits for the download when online.
             // If it still can't be read (offline / timeout), refuse to overwrite with a fresh library.
-            guard let data = try? coordinatedRead(at: manifestURL) else {
+            guard let resolved = try? resolver.readMerging(LibraryManifest.self, at: manifestURL, merge: { a, b, aMod, bMod in
+                ConflictMerge.merge(a, b, aModified: aMod, bModified: bMod)
+            }) else {
                 throw LibraryBootstrapError.evictedInICloud
             }
-            return (try JSONCoding.decode(LibraryManifest.self, from: data), false)
+            return (resolved.value, false)
+        }
+
+        if !resolver.conflictCopies(for: manifestURL).isEmpty {
+            let resolved = try resolver.readMerging(LibraryManifest.self, at: manifestURL) { a, b, aMod, bMod in
+                ConflictMerge.merge(a, b, aModified: aMod, bModified: bMod)
+            }
+            return (resolved.value, false)
         }
 
         let manifest = LibraryManifest.makeNew()
         for dir in LibraryLayout.standardDirectories {
             try fm.createDirectory(at: root.appendingPathComponent(dir), withIntermediateDirectories: true)
         }
-        try coordinatedWrite(try JSONCoding.encode(manifest), to: manifestURL)
+        try ConflictFileResolver.coordinatedWrite(try JSONCoding.encode(manifest), to: manifestURL)
         return (manifest, true)
-    }
-
-    private static func coordinatedRead(at url: URL) throws -> Data {
-        var coordinationError: NSError?
-        var result: Result<Data, Error> = .failure(CocoaError(.fileReadUnknown))
-        NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: [], error: &coordinationError) { readURL in
-            result = Result { try Data(contentsOf: readURL) }
-        }
-        if let coordinationError { throw coordinationError }
-        return try result.get()
-    }
-
-    private static func coordinatedWrite(_ data: Data, to url: URL) throws {
-        var coordinationError: NSError?
-        var writeError: Error?
-        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { writeURL in
-            do { try data.write(to: writeURL, options: .atomic) } catch { writeError = error }
-        }
-        if let coordinationError { throw coordinationError }
-        if let writeError { throw writeError }
     }
 }

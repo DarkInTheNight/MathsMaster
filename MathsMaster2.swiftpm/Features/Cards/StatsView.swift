@@ -42,6 +42,7 @@ struct StatsView: View {
         .background(Theme.background)
         .navigationTitle("Statistics")
         .task(id: store.entries.count ^ (store.cards.count << 16)) {
+            await store.ensureReviewsLoaded()
             let cards = store.cards
             let states = store.states
             let entries = store.entries

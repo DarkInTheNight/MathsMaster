@@ -6,6 +6,12 @@ protocol InkCanvasControllerDelegate: AnyObject {
     /// A stroke finished, was erased, moved, undone… (not called while loading).
     func inkCanvasDrawingDidChange()
     func inkCanvasCurrentPageDidChange(_ index: Int)
+    /// The visible page range on screen changed (for ±3 lazy `.drawing` loading).
+    func inkCanvasVisiblePagesDidChange(_ range: ClosedRange<Int>)
+}
+
+extension InkCanvasControllerDelegate {
+    func inkCanvasVisiblePagesDidChange(_ range: ClosedRange<Int>) {}
 }
 
 /// The page engine's view (design plan §3.1, plan B): ONE `PKCanvasView` for the whole document,
@@ -47,6 +53,13 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
     private var pendingScrollPage: Int?
     private var bottomObscured: CGFloat = 0
     private var savedNavGestureTouchTypes: [(UIGestureRecognizer, [NSNumber])] = []
+    /// Per-page lightweight stroke snapshots from the last observed canvas drawing (B1 dirty-page tracking).
+    private var lastObservedSpans: [UUID: [StrokeSpan]] = [:]
+    /// Pages whose ink changed since the last autosave took them.
+    private var dirtyPageIDs: Set<UUID> = []
+    /// Lazily loaded drawings waiting for an in-progress Pencil stroke to finish before merging onto the canvas.
+    private var pendingLoadedDrawings: [UUID: PKDrawing] = [:]
+    private var lastVisibleRange: ClosedRange<Int>?
 
     /// False while something covers the canvas (the answer-format chooser): no tool picker then.
     var toolPickerEnabled = true
@@ -205,6 +218,10 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
         }
         canvas.drawing = merged
         canvas.undoManager?.removeAllActions()
+        dirtyPageIDs = []
+        pendingLoadedDrawings = [:]
+        lastVisibleRange = nil
+        lastObservedSpans = currentSpansByPage()
 
         for view in pageViews.values { view.removeFromSuperview() }
         pageViews = [:]
@@ -223,32 +240,141 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
         }
     }
 
+    /// Merges lazily loaded per-page `.drawing`s onto the live canvas without disturbing existing strokes,
+    /// zoom, scroll position, or the undo stack. Defers if the Pencil is actively mid-stroke.
+    func mergeLoadedDrawings(_ drawings: [UUID: PKDrawing]) {
+        let nonEmpty = drawings.filter { !$0.value.strokes.isEmpty }
+        guard !nonEmpty.isEmpty else { return }
+        let state = canvas.drawingGestureRecognizer.state
+        if state == .began || state == .changed {
+            for (id, drawing) in nonEmpty {
+                if var existing = pendingLoadedDrawings[id] {
+                    existing.append(drawing)
+                    pendingLoadedDrawings[id] = existing
+                } else {
+                    pendingLoadedDrawings[id] = drawing
+                }
+            }
+            return
+        }
+        applyLoadedDrawings(nonEmpty)
+    }
+
+    private func applyLoadedDrawings(_ drawings: [UUID: PKDrawing]) {
+        guard !drawings.isEmpty else { return }
+        let indexByID = Dictionary(uniqueKeysWithValues: pageIDs.enumerated().map { ($0.element, $0.offset) })
+        var addition = PKDrawing()
+        var mergedIDs = Set<UUID>()
+        for (id, pageDrawing) in drawings {
+            guard !pageDrawing.strokes.isEmpty, let i = indexByID[id] else { continue }
+            let frame = layout.frames[i]
+            addition.append(pageDrawing.transformed(using: CGAffineTransform(translationX: frame.x, y: frame.y)))
+            mergedIDs.insert(id)
+        }
+        guard !mergedIDs.isEmpty else { return }
+        isLoading = true
+        var updated = canvas.drawing
+        updated.append(addition)
+        canvas.drawing = updated
+        isLoading = false
+        // Update the baseline snapshot for the newly loaded pages so they aren't falsely treated as dirty
+        // (any page already in `dirtyPageIDs` stays dirty so user strokes drawn before load still save).
+        lastObservedSpans = currentSpansByPage()
+    }
+
+    /// True if any page has ink changes not yet taken by autosave.
+    var hasDirtyPages: Bool { !dirtyPageIDs.isEmpty }
+
+    /// Returns and clears the set of page IDs dirtied since the last save.
+    func takeDirtyPageIDs() -> Set<UUID> {
+        let taken = dirtyPageIDs
+        dirtyPageIDs.removeAll()
+        return taken
+    }
+
+    /// Marks specific page IDs as dirty (e.g. to retry after a failed write).
+    func markPagesDirty(_ ids: Set<UUID>) {
+        dirtyPageIDs.formUnion(ids)
+    }
+
     /// The canvas drawing cut into pages, in page coordinates, with every stroke confined to the
     /// pages: the part of a stroke that is off a page (in a margin, in a gap, past an edge) is
     /// cut away, and a stroke that runs from one page into the next becomes one stroke per page.
     /// So nothing outside a page is stored or exported, even if it got onto the canvas.
     func splitDrawing() -> [UUID: PKDrawing] {
-        var buckets = Array(repeating: [PKStroke](), count: pageIDs.count)
+        splitDrawing(forPageIDs: Set(pageIDs))
+    }
+
+    /// Clips and returns drawings ONLY for the requested `targetIDs` (B1 dirty-page autosave).
+    /// Strokes on untouched pages are skipped in O(log P) with zero `PolylineClipper` work.
+    func splitDrawing(forPageIDs targetIDs: Set<UUID>) -> [UUID: PKDrawing] {
+        guard !targetIDs.isEmpty, !pageIDs.isEmpty else { return [:] }
+        var targetIndices = Set<Int>()
+        targetIndices.reserveCapacity(targetIDs.count)
+        for (i, id) in pageIDs.enumerated() where targetIDs.contains(id) {
+            targetIndices.insert(i)
+        }
+        guard !targetIndices.isEmpty else { return [:] }
+
+        var buckets: [Int: [PKStroke]] = [:]
+        buckets.reserveCapacity(targetIndices.count)
         for stroke in canvas.drawing.strokes {
             let bounds = stroke.renderBounds
             guard let home = layout.pageIndex(forY: Double(bounds.midY)) else { continue }
-            if layout.frames[home].contains(Rect(bounds)) {
-                buckets[home].append(stroke)  // the usual case: wholly inside its page
+            let rect = Rect(bounds)
+            if layout.frames[home].contains(rect) {
+                if targetIndices.contains(home) {
+                    buckets[home, default: []].append(stroke)  // the usual case: wholly inside its page
+                }
                 continue
             }
             guard let candidates = layout.pages(intersecting: Double(bounds.minY), Double(bounds.maxY)) else { continue }
-            for i in candidates where layout.frames[i].intersects(Rect(bounds)) {
-                buckets[i].append(contentsOf: Self.confine(stroke, to: layout.frames[i]))
+            for i in candidates where targetIndices.contains(i) && layout.frames[i].intersects(rect) {
+                buckets[i, default: []].append(contentsOf: Self.confine(stroke, to: layout.frames[i]))
             }
         }
         var result: [UUID: PKDrawing] = [:]
-        for (i, strokes) in buckets.enumerated() {
+        result.reserveCapacity(targetIndices.count)
+        for i in targetIndices {
+            let strokes = buckets[i] ?? []
             let frame = layout.frames[i]
             result[pageIDs[i]] = strokes.isEmpty
                 ? PKDrawing()
                 : PKDrawing(strokes: strokes).transformed(using: CGAffineTransform(translationX: -frame.x, y: -frame.y))
         }
         return result
+    }
+
+    private func currentSpansByPage() -> [UUID: [StrokeSpan]] {
+        let spans: [StrokeSpan] = canvas.drawing.strokes.map { stroke in
+            StrokeSpan(
+                bounds: Rect(stroke.renderBounds),
+                pointCount: stroke.path.count,
+                creationTime: stroke.path.creationDate.timeIntervalSinceReferenceDate,
+                maskBounds: stroke.mask.map { Rect($0.bounds) },
+                inkTypeRaw: stroke.ink.inkType.rawValue,
+                colorRGBA: Self.packedRGBA(stroke.ink.color)
+            )
+        }
+        return DirtyPageTracker.snapshotByPage(strokes: spans, pageIDs: pageIDs, layout: layout)
+    }
+
+    private static func packedRGBA(_ color: UIColor) -> UInt32 {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        if color.getRed(&r, green: &g, blue: &b, alpha: &a) {
+            let rb = UInt32(min(max(Int((r * 255).rounded()), 0), 255))
+            let gb = UInt32(min(max(Int((g * 255).rounded()), 0), 255))
+            let bb = UInt32(min(max(Int((b * 255).rounded()), 0), 255))
+            let ab = UInt32(min(max(Int((a * 255).rounded()), 0), 255))
+            return (rb << 24) | (gb << 16) | (bb << 8) | ab
+        }
+        var w: CGFloat = 0
+        if color.getWhite(&w, alpha: &a) {
+            let wb = UInt32(min(max(Int((w * 255).rounded()), 0), 255))
+            let ab = UInt32(min(max(Int((a * 255).rounded()), 0), 255))
+            return (wb << 24) | (wb << 16) | (wb << 8) | ab
+        }
+        return 0
     }
 
     /// The parts of `stroke` inside `frame`, cut exactly at the edge (points on the edge are
@@ -410,12 +536,28 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
             currentPageIndex = current
             delegate?.inkCanvasCurrentPageDidChange(current)
         }
+        if range != lastVisibleRange {
+            lastVisibleRange = range
+            delegate?.inkCanvasVisiblePagesDidChange(range)
+        }
     }
 
     // MARK: PKCanvasViewDelegate / UIScrollViewDelegate
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
         guard !isLoading else { return }
+        let current = currentSpansByPage()
+        let changed = DirtyPageTracker.dirtyPages(previous: lastObservedSpans, current: current)
+        lastObservedSpans = current
+        dirtyPageIDs.formUnion(changed)
+        if !pendingLoadedDrawings.isEmpty {
+            let state = canvas.drawingGestureRecognizer.state
+            if state != .began && state != .changed {
+                let queued = pendingLoadedDrawings
+                pendingLoadedDrawings = [:]
+                applyLoadedDrawings(queued)
+            }
+        }
         delegate?.inkCanvasDrawingDidChange()
     }
 
