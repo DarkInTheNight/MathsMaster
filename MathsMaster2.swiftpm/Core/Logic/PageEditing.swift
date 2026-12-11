@@ -12,7 +12,7 @@ extension DocumentManifest {
                 return (template, pages[i].size)
             }
         }
-        return (kind == .exampleSheet ? .answerSheet : .default, .a4Portrait)
+        return (kind.isQuestionDocument ? .answerSheet : .default, .a4Portrait)
     }
 
     /// Inserts a template page at `index` (clamped). Returns the new page.
@@ -75,7 +75,7 @@ extension DocumentManifest {
     @discardableResult
     mutating func addAnswerPage(forQuestion number: Int) -> Int {
         let index = (pages.lastIndex { ($0.question ?? 0) <= number }).map { $0 + 1 } ?? 0
-        insertTemplatePage(at: index, template: kind == .exampleSheet ? .answerSheet : nil, question: number)
+        insertTemplatePage(at: index, template: kind.isQuestionDocument ? .answerSheet : nil, question: number)
         return index
     }
 

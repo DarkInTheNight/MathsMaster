@@ -8,6 +8,7 @@ import SwiftUI
 /// - `.review` / `.cardBrowser` → `ReviewSessionView` / `CardBrowserView` (workstream C owns Features/Review, Features/Cards)
 enum AppRoute: Hashable {
     case document(DocumentSummary)
+    case documentQuestion(DocumentSummary, Int)
     case review(ReviewScope)
     case study(ReviewSessionRequest)
     case cardBrowser(courseID: UUID?)
@@ -20,6 +21,8 @@ struct RouteDestination: View {
         switch route {
         case .document(let document):
             DocumentEditorView(document: document)
+        case .documentQuestion(let document, let question):
+            DocumentEditorView(document: document, initialQuestion: question)
         case .review(let scope):
             ReviewSessionView(request: .scheduled(scope))
         case .study(let request):

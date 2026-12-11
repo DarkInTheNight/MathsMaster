@@ -3,7 +3,7 @@ import SwiftUI
 enum SidebarItem: Hashable {
     case today, planner, cards, search, inbox
     case course(UUID)
-    case allDocuments, notebooks, exampleSheets
+    case allDocuments, notebooks, exampleSheets, pastPapers
     case settings
 }
 
@@ -140,6 +140,8 @@ struct MainSplitView: View {
             DocumentListView(title: "Notebooks", kind: .notebook)
         case .exampleSheets:
             DocumentListView(title: "Example sheets", kind: .exampleSheet)
+        case .pastPapers:
+            DocumentListView(title: "Past papers", kind: .pastPaper)
         case .settings:
             SettingsView()
         }

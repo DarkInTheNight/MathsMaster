@@ -295,7 +295,7 @@ struct SheetTheorySheet: View {
             missingConcepts = []
             summaryText = nil
             usedOfflineFallback = true
-            statusNote = "Could not render this example sheet's PDF yet."
+            statusNote = "Could not render this \(model.isPastPaper ? "past paper" : "example sheet")'s PDF yet."
             return
         }
 
@@ -324,7 +324,7 @@ struct SheetTheorySheet: View {
                 summaryText = local.summary
                 missingConcepts = []
                 usedOfflineFallback = true
-                statusNote = "Server unavailable — showing offline keyword matches from the sheet text."
+                statusNote = "Server unavailable — showing offline keyword matches from the \(model.isPastPaper ? "paper" : "sheet") text."
                 expandedCardIDs = []
                 return
             }
@@ -336,7 +336,7 @@ struct SheetTheorySheet: View {
         summaryText = local.summary
         missingConcepts = []
         usedOfflineFallback = true
-        statusNote = "VPS not configured — using offline keyword search over the sheet text."
+        statusNote = "VPS not configured — using offline keyword search over the \(model.isPastPaper ? "paper" : "sheet") text."
         expandedCardIDs = []
     }
 }

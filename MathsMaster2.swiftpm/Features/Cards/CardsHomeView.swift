@@ -10,12 +10,15 @@ struct CardsHomeView: View {
     @State private var showingAnkiImport = ProcessInfo.processInfo.environment["MM_SMOKE_SCREEN"] == "anki"
     @State private var showingTopicGather = false
     @State private var topicGatherCourseID: UUID?
+    @State private var pastPaperFilter: PastPaperRevision.Filter = .needsWork
+    @State private var showAllPastPaperItems = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 ReviewHeroCard()
                 flexibleStudyBar
+                pastPapersRevisionSection
                 Text("Decks").font(.title2.bold())
                 let courses = library.manifest.courses.filter { !$0.archived }
                 if courses.isEmpty {
@@ -123,6 +126,118 @@ struct CardsHomeView: View {
                         .buttonStyle(.bordered)
                         .tint(Theme.accent)
                         .disabled(allCount == 0)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var pastPapersRevisionSection: some View {
+        let papers = library.allPastPapers
+        if !papers.isEmpty {
+            let allEntries = library.pastPaperRevisionEntries()
+            let filtered = allEntries.filter { $0.matches(pastPaperFilter) }
+            let alphaTotal = papers.reduce(0) { $0 + ($1.pastPaperMeta?.alphaCount ?? 0) }
+            let betaTotal = papers.reduce(0) { $0 + ($1.pastPaperMeta?.betaCount ?? 0) }
+            let stuckTotal = allEntries.filter(\.isStuck).count
+            let totalSeconds = papers.reduce(0) { $0 + ($1.pastPaperMeta?.totalElapsedSeconds ?? 0) }
+            let byID = Dictionary(uniqueKeysWithValues: papers.map { ($0.id, $0) })
+
+            Panel {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(alignment: .firstTextBaseline) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("PAST PAPERS REVISION")
+                                .font(.caption.weight(.bold))
+                                .tracking(1)
+                                .foregroundStyle(Theme.accent)
+                            let timeSuffix = PastPaperMeta.formatCompactDuration(totalSeconds).map { " · \($0) practised" } ?? ""
+                            Text("\(papers.count) paper\(papers.count == 1 ? "" : "s") · \(alphaTotal)α · \(betaTotal)β · \(stuckTotal) stuck\(timeSuffix)")
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.ink2)
+                        }
+                        Spacer()
+                    }
+
+                    Picker("Past paper filter", selection: $pastPaperFilter) {
+                        ForEach(PastPaperRevision.Filter.allCases, id: \.self) { f in
+                            Text(f.rawValue).tag(f)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    if filtered.isEmpty {
+                        HStack(spacing: 10) {
+                            Image(systemName: allEntries.isEmpty ? "graduationcap" : "checkmark.seal.fill")
+                                .foregroundStyle(allEntries.isEmpty ? Theme.ink2 : Theme.good)
+                            Text(allEntries.isEmpty
+                                 ? "Open a past paper and mark questions α, β, Partial or Stuck to build your Easter revision queue."
+                                 : "No past-paper questions match “\(pastPaperFilter.rawValue)”.")
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.ink2)
+                        }
+                        .padding(.vertical, 4)
+                    } else {
+                        let visible = showAllPastPaperItems ? filtered : Array(filtered.prefix(6))
+                        VStack(spacing: 8) {
+                            ForEach(visible) { entry in
+                                if let doc = byID[entry.documentID] {
+                                    let course = library.manifest.course(entry.courseID)
+                                    let tint = entry.grade?.tint ?? Theme.again
+                                    let label = entry.grade?.displayName ?? "Stuck"
+                                    Button {
+                                        openRoute(.documentQuestion(doc, entry.questionNumber))
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            Circle()
+                                                .fill(course?.colour.color ?? Theme.accent)
+                                                .frame(width: 9, height: 9)
+                                            Text(course?.name ?? "")
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(Theme.ink)
+                                                .lineLimit(1)
+                                            Text("·")
+                                                .foregroundStyle(Theme.ink2)
+                                            Text(doc.pastPaperMeta?.badgeText ?? doc.title)
+                                                .font(.subheadline)
+                                                .foregroundStyle(Theme.ink2)
+                                                .lineLimit(1)
+                                            Text(entry.questionLabel)
+                                                .font(.subheadline.weight(.bold))
+                                                .foregroundStyle(Theme.ink)
+                                            Spacer()
+                                            if let dur = PastPaperMeta.formatCompactDuration(entry.elapsedSeconds) {
+                                                Label(dur, systemImage: "timer")
+                                                    .font(.caption)
+                                                    .foregroundStyle(Theme.ink2)
+                                                    .monospacedDigit()
+                                            }
+                                            Text(label)
+                                                .font(.caption.weight(.bold))
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 3)
+                                                .foregroundStyle(tint)
+                                                .background(tint.opacity(0.14), in: Capsule())
+                                            Image(systemName: "chevron.right")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(Theme.ink2.opacity(0.6))
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 9)
+                                        .background(Theme.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        if filtered.count > 6 {
+                            Button(showAllPastPaperItems ? "Show fewer" : "Show all \(filtered.count) questions") {
+                                showAllPastPaperItems.toggle()
+                            }
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Theme.accent)
+                        }
                     }
                 }
             }

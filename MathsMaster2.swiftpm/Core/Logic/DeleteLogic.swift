@@ -4,16 +4,18 @@ import Foundation
 struct CourseContents: Hashable, Sendable {
     var lectureNotes = 0
     var exampleSheets = 0
+    var pastPapers = 0
     var notebooks = 0
     var cards = 0
 
-    var isEmpty: Bool { lectureNotes + exampleSheets + notebooks + cards == 0 }
+    var isEmpty: Bool { lectureNotes + exampleSheets + pastPapers + notebooks + cards == 0 }
 
     /// "2 notebooks, 1 example sheet and 40 cards", or nil if the course is empty.
     var summary: String? {
         let parts = [
             DeleteCopy.count(lectureNotes, "lecture notes PDF", plural: "lecture notes PDFs"),
             DeleteCopy.count(exampleSheets, "example sheet"),
+            DeleteCopy.count(pastPapers, "past paper"),
             DeleteCopy.count(notebooks, "notebook"),
             DeleteCopy.count(cards, "card"),
         ].compactMap { $0 }
@@ -50,6 +52,7 @@ enum DeleteCopy {
         switch kind {
         case .lectureNotes: return "The PDF and your annotations on it move to Recently Deleted. \(whereItGoes)"
         case .exampleSheet: return "The sheet and your answers move to Recently Deleted. \(whereItGoes)"
+        case .pastPaper: return "The past paper and your solutions move to Recently Deleted. \(whereItGoes)"
         case .notebook: return "The notebook and all its pages move to Recently Deleted. \(whereItGoes)"
         }
     }

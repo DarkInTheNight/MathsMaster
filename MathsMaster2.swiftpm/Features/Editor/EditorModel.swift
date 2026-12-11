@@ -42,6 +42,10 @@ final class EditorModel {
     /// Cached flag: whether any per-question answer page has ink (avoids `splitDrawing()` in `View.body`).
     private(set) var hasPerQuestionInk = false
 
+    // Past paper exam timer (per-question elapsed seconds persisted in `manifest.pastPaperMeta`).
+    private(set) var examTimerRunning = false
+    private(set) var activeQuestionElapsedSeconds = 0
+
     // The question panel (slim header). Remembered per install.
     enum PanelPosition: String { case top, side }
     var panelCollapsed: Bool {
@@ -86,6 +90,11 @@ final class EditorModel {
     /// The question whose pages are on the canvas (per-question format). Differs from `viewedQuestion` for the
     /// moment between tapping another question and the canvas switching to it.
     @ObservationIgnored private var canvasQuestion: Int?
+    @ObservationIgnored private let initialQuestion: Int?
+    @ObservationIgnored private var timerTask: Task<Void, Never>?
+    @ObservationIgnored private var timerStartedAt: Date?
+    @ObservationIgnored private var timerBaseSeconds = 0
+    @ObservationIgnored private var timerQuestion: Int?
 
     private static let drawWithFingerKey = "editor.drawWithFinger"
     private static let panelCollapsedKey = "editor.sheet.panelCollapsed"
@@ -101,9 +110,10 @@ final class EditorModel {
         var topY: Double?
     }
 
-    init(document: DocumentSummary, library: LibraryStore) {
+    init(document: DocumentSummary, library: LibraryStore, initialQuestion: Int? = nil) {
         self.document = document
         self.library = library
+        self.initialQuestion = initialQuestion
         let now = Date()
         self.manifest = DocumentManifest(id: document.id, kind: document.kind, title: document.title, sourcePDF: nil,
                                          pages: [], createdAt: now, updatedAt: now)
@@ -119,7 +129,10 @@ final class EditorModel {
         canvasController.delegate = self
     }
 
-    var isExampleSheet: Bool { document.kind == .exampleSheet }
+    /// True for example sheets and past papers (both share the cropped-question & answer-page workspace).
+    var isExampleSheet: Bool { document.kind.isQuestionDocument }
+    var isPastPaper: Bool { document.kind == .pastPaper }
+    var pastPaperMeta: PastPaperMeta { manifest.pastPaperMeta ?? PastPaperMeta() }
     var pageCount: Int { manifest.pages.count }
     var course: Course? { library.course(of: document) }
     var libraryFileStore: FileStore? { library.fileStore }
@@ -139,8 +152,15 @@ final class EditorModel {
             return
         }
         if isExampleSheet {
+            if isPastPaper && manifest.pastPaperMeta == nil {
+                manifest.pastPaperMeta = PastPaperMeta.parse(fromFilename: document.fileURL.lastPathComponent)
+                manifestDirty = true
+            }
             await loadQuestions(store: store)
             prepareSheetRuns()
+            if isPastPaper {
+                syncTimerForQuestion(viewedQuestion)
+            }
         } else if manifest.pages.isEmpty {
             manifest.insertTemplatePage(at: 0)
             manifestDirty = true
@@ -273,12 +293,19 @@ final class EditorModel {
         aiDetectTask = nil
         autoAppendTask?.cancel()
         autoAppendTask = nil
+        timerTask?.cancel()
+        timerTask = nil
+        examTimerRunning = false
+        timerStartedAt = nil
     }
 
     /// Saves everything now (page change, backgrounding, closing).
     func flush(rememberPosition: Bool = false) async {
         saveTask?.cancel()
         guard phase == .ready else { return }
+        if isPastPaper && examTimerRunning {
+            commitActiveTimerElapsed(to: timerQuestion)
+        }
         await saveInk()
         if rememberPosition, manifest.pages.indices.contains(currentPageIndex) {
             let position = PagePosition(pageID: manifest.pages[currentPageIndex].id, zoom: Double(canvasController.relativeZoom))
@@ -546,7 +573,11 @@ final class EditorModel {
         runs.normalise(order: sheet.questionOrder)
         sheetFormat = sheet.format
         let numbers = sheet.questionOrder
-        viewedQuestion = sheet.lastQuestion.flatMap { numbers.contains($0) ? $0 : nil } ?? numbers.first
+        if let initialQuestion, numbers.contains(initialQuestion) {
+            viewedQuestion = initialQuestion
+        } else {
+            viewedQuestion = sheet.lastQuestion.flatMap { numbers.contains($0) ? $0 : nil } ?? numbers.first
+        }
         installShownRun()
     }
 
@@ -638,6 +669,7 @@ final class EditorModel {
     /// the canvas switches to that question's pages (made on first visit); in the Print format the pages stay.
     func goToQuestion(_ number: Int) {
         guard isExampleSheet, questions.contains(where: { $0.number == number }) else { return }
+        if isPastPaper { syncTimerForQuestion(number) }
         viewedQuestion = number
         if let start = layout?.start(of: number) {
             referenceTarget = ReferenceTarget(pageIndex: start.page, topY: start.y)
@@ -779,6 +811,10 @@ final class EditorModel {
         runs = SheetRuns(manifest: disk)
         runs.normalise(order: disk.sheet?.questionOrder ?? [])
         viewedQuestion = disk.sheet?.lastQuestion
+        manifest.pastPaperMeta = disk.pastPaperMeta
+        if isPastPaper {
+            syncTimerForQuestion(viewedQuestion)
+        }
         questionImages = [:]
         layoutRevision += 1
         if sheetFormat != nil {
@@ -919,12 +955,170 @@ final class EditorModel {
         return ([], fallbackText)
     }
 
+    // MARK: Past paper exam timer, Tripos grading & metadata
+
+    func toggleExamTimer() {
+        guard isPastPaper, let q = currentQuestion else { return }
+        if examTimerRunning {
+            pauseExamTimer(persist: true)
+        } else {
+            startExamTimer(for: q)
+        }
+    }
+
+    private func startExamTimer(for question: Int) {
+        timerQuestion = question
+        let saved = manifest.pastPaperMeta?.elapsedSeconds(for: question) ?? 0
+        timerBaseSeconds = saved
+        activeQuestionElapsedSeconds = saved
+        timerStartedAt = Date()
+        examTimerRunning = true
+        timerTask?.cancel()
+        timerTask = Task { [weak self] in
+            var ticks = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self, self.examTimerRunning, let start = self.timerStartedAt else { break }
+                self.activeQuestionElapsedSeconds = self.timerBaseSeconds + max(0, Int(Date().timeIntervalSince(start)))
+                ticks += 1
+                if ticks % 15 == 0 {
+                    self.commitActiveTimerElapsed(to: self.timerQuestion)
+                    await self.saveManifest()
+                }
+            }
+        }
+    }
+
+    func pauseExamTimer(persist: Bool = true) {
+        guard isPastPaper else { return }
+        if examTimerRunning {
+            commitActiveTimerElapsed(to: timerQuestion)
+        }
+        timerTask?.cancel()
+        timerTask = nil
+        examTimerRunning = false
+        timerStartedAt = nil
+        if let q = timerQuestion {
+            let saved = manifest.pastPaperMeta?.elapsedSeconds(for: q) ?? 0
+            timerBaseSeconds = saved
+            activeQuestionElapsedSeconds = saved
+        }
+        if persist && manifestDirty {
+            Task { await flush() }
+        }
+    }
+
+    func resetExamTimer() {
+        guard isPastPaper, let q = currentQuestion else { return }
+        timerTask?.cancel()
+        timerTask = nil
+        examTimerRunning = false
+        timerStartedAt = nil
+        timerQuestion = q
+        timerBaseSeconds = 0
+        activeQuestionElapsedSeconds = 0
+        var meta = manifest.pastPaperMeta ?? PastPaperMeta()
+        meta.setElapsedSeconds(0, for: q)
+        manifest.pastPaperMeta = meta
+        manifestDirty = true
+        Task { await flush() }
+    }
+
+    private func commitActiveTimerElapsed(to question: Int?) {
+        guard isPastPaper, let q = question else { return }
+        let liveSeconds: Int
+        if examTimerRunning, let start = timerStartedAt {
+            liveSeconds = timerBaseSeconds + max(0, Int(Date().timeIntervalSince(start)))
+        } else {
+            liveSeconds = activeQuestionElapsedSeconds
+        }
+        activeQuestionElapsedSeconds = liveSeconds
+        var meta = manifest.pastPaperMeta ?? PastPaperMeta()
+        if meta.elapsedSeconds(for: q) != liveSeconds {
+            meta.setElapsedSeconds(liveSeconds, for: q)
+            manifest.pastPaperMeta = meta
+            manifestDirty = true
+        }
+    }
+
+    private func syncTimerForQuestion(_ newQuestion: Int?) {
+        guard isPastPaper else { return }
+        if timerQuestion == newQuestion {
+            if !examTimerRunning {
+                let saved = newQuestion.map { manifest.pastPaperMeta?.elapsedSeconds(for: $0) ?? 0 } ?? 0
+                timerBaseSeconds = saved
+                activeQuestionElapsedSeconds = saved
+            }
+            return
+        }
+        let wasRunning = examTimerRunning
+        if wasRunning {
+            commitActiveTimerElapsed(to: timerQuestion)
+        }
+        timerQuestion = newQuestion
+        let saved = newQuestion.map { manifest.pastPaperMeta?.elapsedSeconds(for: $0) ?? 0 } ?? 0
+        timerBaseSeconds = saved
+        activeQuestionElapsedSeconds = saved
+        if wasRunning, let q = newQuestion {
+            startExamTimer(for: q)
+        } else {
+            timerTask?.cancel()
+            timerTask = nil
+            examTimerRunning = false
+            timerStartedAt = nil
+        }
+    }
+
+    func triposGrade(of question: Int) -> TriposGrade? {
+        manifest.pastPaperMeta?.grade(for: question)
+    }
+
+    func setTriposGrade(_ grade: TriposGrade?, for question: Int) {
+        guard isPastPaper else { return }
+        var meta = manifest.pastPaperMeta ?? PastPaperMeta()
+        meta.setGrade(grade, for: question)
+        manifest.pastPaperMeta = meta
+
+        // Keep question completion status naturally in sync with Tripos self-grading.
+        var sheet = manifest.sheet ?? ExampleSheetInfo()
+        if let grade {
+            switch grade {
+            case .alpha:
+                sheet.setStatus(.done, for: question)
+            case .stuck:
+                sheet.setStatus(.stuck, for: question)
+            case .beta, .partial:
+                if sheet.status(of: question) == .notStarted {
+                    sheet.setStatus(.attempted, for: question)
+                }
+            }
+            manifest.sheet = sheet
+        }
+        manifestDirty = true
+        Task { await flush() }
+    }
+
+    func updatePastPaperMeta(year: Int?, paper: String?, section: String?) {
+        guard isPastPaper else { return }
+        var meta = manifest.pastPaperMeta ?? PastPaperMeta()
+        meta.year = year
+        let cleanPaper = paper?.trimmingCharacters(in: .whitespacesAndNewlines)
+        meta.paper = (cleanPaper?.isEmpty ?? true) ? nil : cleanPaper
+        let cleanSection = section?.trimmingCharacters(in: .whitespacesAndNewlines)
+        meta.section = (cleanSection?.isEmpty ?? true) ? nil : cleanSection
+        manifest.pastPaperMeta = meta
+        manifestDirty = true
+        Task { await flush() }
+    }
+
     // MARK: Reference pane
 
     /// PDFs in the same course that can be shown beside the canvas.
     var referenceCandidates: [DocumentSummary] {
         guard let course else { return [] }
-        return (library.documents(in: course, kind: .lectureNotes) + library.documents(in: course, kind: .exampleSheet))
+        return (library.documents(in: course, kind: .lectureNotes)
+                + library.documents(in: course, kind: .exampleSheet)
+                + library.documents(in: course, kind: .pastPaper))
             .filter { $0.id != document.id || isExampleSheet }
     }
 

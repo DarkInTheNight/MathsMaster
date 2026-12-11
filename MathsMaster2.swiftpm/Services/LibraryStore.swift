@@ -14,6 +14,7 @@ struct DocumentSummary: Identifiable, Hashable {
     let pageCount: Int
     let updatedAt: Date
     let sheet: ExampleSheetInfo?
+    let pastPaperMeta: PastPaperMeta?
 
     /// The sidecar/package folder; page ink lives in `pages/<pageID>.drawing` inside it.
     var packageURL: URL { manifestURL.deletingLastPathComponent() }
@@ -226,7 +227,58 @@ final class LibraryStore {
     }
 
     func documents(in course: Course, kind: DocumentKind) -> [DocumentSummary] {
-        (documentsByCourse[course.id] ?? []).filter { $0.kind == kind }
+        let filtered = (documentsByCourse[course.id] ?? []).filter { $0.kind == kind }
+        if kind == .pastPaper {
+            return filtered.sorted {
+                PastPaperRevision.isOrderedBefore(
+                    lhsYear: $0.pastPaperMeta?.year, lhsTitle: $0.title,
+                    rhsYear: $1.pastPaperMeta?.year, rhsTitle: $1.title
+                )
+            }
+        }
+        return filtered
+    }
+
+    /// All past papers across active courses, newest year first.
+    var allPastPapers: [DocumentSummary] {
+        let activeCourseIDs = Set(manifest.courses.filter { !$0.archived }.map(\.id))
+        return documentsByCourse
+            .filter { activeCourseIDs.contains($0.key) }
+            .values
+            .flatMap { $0 }
+            .filter { $0.kind == .pastPaper }
+            .sorted {
+                PastPaperRevision.isOrderedBefore(
+                    lhsYear: $0.pastPaperMeta?.year, lhsTitle: $0.title,
+                    rhsYear: $1.pastPaperMeta?.year, rhsTitle: $1.title
+                )
+            }
+    }
+
+    /// Past-paper questions with a Tripos grade or stuck status, ordered highest revision priority first.
+    func pastPaperRevisionEntries(in courseID: UUID? = nil) -> [PastPaperRevision.QuestionEntry] {
+        let papers: [DocumentSummary]
+        if let courseID, let course = manifest.course(courseID) {
+            papers = documents(in: course, kind: .pastPaper)
+        } else {
+            papers = allPastPapers
+        }
+        let paperByID = Dictionary(uniqueKeysWithValues: papers.map { ($0.id, $0) })
+        return papers.flatMap { doc in
+            PastPaperRevision.entries(documentID: doc.id, courseID: doc.courseID, sheet: doc.sheet, meta: doc.pastPaperMeta)
+        }
+        .sorted { lhs, rhs in
+            if lhs.priority != rhs.priority { return lhs.priority < rhs.priority }
+            let lhsDoc = paperByID[lhs.documentID]
+            let rhsDoc = paperByID[rhs.documentID]
+            if lhs.documentID != rhs.documentID {
+                return PastPaperRevision.isOrderedBefore(
+                    lhsYear: lhsDoc?.pastPaperMeta?.year, lhsTitle: lhsDoc?.title ?? "",
+                    rhsYear: rhsDoc?.pastPaperMeta?.year, rhsTitle: rhsDoc?.title ?? ""
+                )
+            }
+            return lhs.questionNumber < rhs.questionNumber
+        }
     }
 
     func document(_ id: UUID) -> DocumentSummary? {
@@ -251,7 +303,7 @@ final class LibraryStore {
             let dir = folder.appendingPathComponent(shelf.rawValue)
             let items = (try? await store.listDirectory(dir)) ?? []
             switch shelf.kind {
-            case .lectureNotes, .exampleSheet:
+            case .lectureNotes, .exampleSheet, .pastPaper:
                 for pdf in items where pdf.pathExtension.lowercased() == "pdf" {
                     if let summary = await summaryForPDF(pdf, kind: shelf.kind, course: course, store: store) {
                         found.append(summary)
@@ -304,12 +356,14 @@ final class LibraryStore {
         let now = Date()
         let title = LibraryLayout.stripExtension(pdf.lastPathComponent)
         switch kind {
-        case .exampleSheet:
+        case .exampleSheet, .pastPaper:
             // The questions PDF stays as the source of the questions. Where each question starts is detected now
             // (and can be corrected in the editor); the answer pages are made when the owner picks an answer format.
+            let pastPaperMeta = kind == .pastPaper ? PastPaperMeta.parse(fromFilename: pdf.lastPathComponent) : nil
             var manifest = DocumentManifest(
-                id: UUID(), kind: .exampleSheet, title: title, sourcePDF: pdf.lastPathComponent,
-                pages: [], sheet: ExampleSheetInfo(), createdAt: now, updatedAt: now
+                id: UUID(), kind: kind, title: title, sourcePDF: pdf.lastPathComponent,
+                pages: [], sheet: ExampleSheetInfo(), pastPaperMeta: pastPaperMeta,
+                createdAt: now, updatedAt: now
             )
             if let texts = try? await store.sheetPageTexts(pdf) {
                 manifest.applyDetectedLayout(SheetQuestionDetector.detect(pages: texts))
@@ -331,7 +385,8 @@ final class LibraryStore {
 
     private func summary(_ m: DocumentManifest, course: Course, fileURL: URL, manifestURL: URL) -> DocumentSummary {
         DocumentSummary(id: m.id, courseID: course.id, kind: m.kind, title: m.title, fileURL: fileURL,
-                        manifestURL: manifestURL, pageCount: m.pages.count, updatedAt: m.updatedAt, sheet: m.sheet)
+                        manifestURL: manifestURL, pageCount: m.pages.count, updatedAt: m.updatedAt,
+                        sheet: m.sheet, pastPaperMeta: m.pastPaperMeta)
     }
 
     func loadManifest(for document: DocumentSummary) async throws -> DocumentManifest {
@@ -393,6 +448,7 @@ final class LibraryStore {
         let docs = documentsByCourse[course.id] ?? []
         return CourseContents(lectureNotes: docs.filter { $0.kind == .lectureNotes }.count,
                               exampleSheets: docs.filter { $0.kind == .exampleSheet }.count,
+                              pastPapers: docs.filter { $0.kind == .pastPaper }.count,
                               notebooks: docs.filter { $0.kind == .notebook }.count,
                               cards: cards)
     }
