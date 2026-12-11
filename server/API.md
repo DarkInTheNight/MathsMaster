@@ -14,11 +14,12 @@ This is the contract the iPad and iPhone apps code against. The machine-readable
 3. [Backup mirror](#backup-mirror)
 4. [Anki import](#anki-import)
 5. [Example sheets](#example-sheets)
-6. [Claude jobs](#claude-jobs)
-7. [Claude threads](#claude-threads)
-8. [Errors](#errors)
-9. [Limits](#limits)
-10. [Not yet](#not-yet)
+6. [AI study helpers](#ai-study-helpers)
+7. [Claude jobs](#claude-jobs)
+8. [Claude threads](#claude-threads)
+9. [Errors](#errors)
+10. [Limits](#limits)
+11. [Not yet](#not-yet)
 
 ---
 
@@ -52,11 +53,12 @@ What the Settings → VPS screen shows.
   "claude": {"runner": "agy", "available": true, "model": "gemini-4-neon-medium"},
   "jobs": {"queued": 1, "running": 1},
   "pdf": {"renderer": true},
-  "sheets": {"aiDetect": true, "provider": "agy"}
+  "sheets": {"aiDetect": true, "provider": "agy"},
+  "aiStudy": true
 }
 ```
 
-`library` / `guidelines`: whether `library.json` and `AI/card-guidelines.md` are in the mirror yet. Card generation needs both. `pdf.renderer`: poppler-utils is installed, so scanned PDFs can be read (below). `sheets.aiDetect`: whether fast vision-based example-sheet question detection (`POST /v1/sheets/detect-questions`) is available and which provider serves it (`agy` or `claude`).
+`library` / `guidelines`: whether `library.json` and `AI/card-guidelines.md` are in the mirror yet. Card generation needs both. `pdf.renderer`: poppler-utils is installed, so scanned PDFs can be read (below). `sheets.aiDetect`: whether fast vision-based example-sheet question detection (`POST /v1/sheets/detect-questions`) is available and which provider serves it (`agy` or `claude`). `aiStudy`: whether fast AI study endpoints (`POST /v1/cards/gather-topic`, `POST /v1/sheets/theory-cards`) are available.
 
 ## Backup mirror
 
@@ -244,11 +246,78 @@ Response:
 }
 ```
 
+### `POST /v1/sheets/theory-cards`
+
+Identifies the definitions, theorems, lemmas and techniques needed for an example-sheet question and matches them against the student's flashcards. Runs on the fast AI lane (`agy` `gemini-4-hydrogen-low` + `--json-schema`, with automatic runtime fallback to `claude` in `auto` mode).
+
+```json
+{
+  "filename": "V+M ES1.pdf",
+  "questionNumber": 3,
+  "questionText": "optional extracted question text",
+  "pages": [
+    {"pageIndex": 0, "mediaType": "image/jpeg", "data": "<base64>"}
+  ],
+  "cards": [
+    {"id": "57a4c06b-…", "courseId": "c-vm", "front": "Rank-nullity theorem", "tags": ["linear-maps"]}
+  ]
+}
+```
+
+Limits: at least one page image or non-empty `questionText`; at most 8 pages (≤ 15 MB total decoded image bytes, `image/jpeg`, `image/png`, `image/webp`); up to 1,000 compact card summaries.
+
+Response:
+
+```json
+{
+  "provider": "agy",
+  "model": "gemini-4-hydrogen-low",
+  "durationMs": 1800,
+  "cardIds": ["57a4c06b-…"],
+  "summary": "Key theory needed: rank-nullity theorem and kernel/image dimensions.",
+  "missingConcepts": ["Matrix representation of linear maps"]
+}
+```
+
+`cardIds` contains only valid IDs present in the request's `cards` list (deduplicated, ordered most relevant first).
+
+## AI study helpers
+
+### `POST /v1/cards/gather-topic`
+
+Gathers flashcards relevant to a topic or exam concept from up to 1,000 compact card summaries, ordered from foundational definitions/theorems to applications, and lists important concepts not yet covered. Runs on the fast AI lane (`agy` `gemini-4-hydrogen-low` + `--json-schema`, with automatic runtime fallback to `claude` in `auto` mode).
+
+```json
+{
+  "topic": "Markov chains hitting times",
+  "courseName": "Markov Chains",
+  "cards": [
+    {"id": "uuid1", "courseId": "c-mc", "front": "Definition of hitting time and hitting probability", "tags": ["hitting-times"]},
+    {"id": "uuid2", "courseId": "c-mc", "front": "Theorem: hitting probabilities are minimal non-negative solution", "tags": ["hitting-times"]}
+  ]
+}
+```
+
+Limits: non-empty `topic` (≤ 500 chars), up to 1,000 compact card summaries.
+
+Response:
+
+```json
+{
+  "provider": "agy",
+  "model": "gemini-4-hydrogen-low",
+  "durationMs": 1200,
+  "cardIds": ["uuid1", "uuid2"],
+  "summary": "Found 2 cards covering hitting time definitions and the minimal non-negative solution theorem.",
+  "missingConcepts": ["Absorption probabilities", "Expected hitting times recurrence"]
+}
+```
+
 ## Claude jobs
 
 Batch work (`generate_cards`, `enhance_cards`) and fast interactive helpers (`check_attempt`, `transcribe`, `explain`) run on separate queues so long PDF card-generation jobs never block attempt checking or handwriting transcription.
 
-Provider routing is configurable per lane (`MM_JOBS_RUNNER`, `MM_THREADS_RUNNER`, `MM_FAST_RUNNER`: `auto` | `agy` | `claude`). In `auto` mode the server uses Antigravity CLI (`agy`) whenever the binary and `~/.gemini/antigravity-cli/antigravity-oauth-token` are present, and falls back cleanly to Claude Code (`claude`) otherwise. Batch jobs run in a per-course workspace carrying the app adapter and `AI/card-guidelines.md` verbatim; fast-lane jobs and card threads use a lean prompt without the 15.5 KB batch guidelines. Output is validated on the server (`check_result` / `lint_html`) and fixed if needed.
+Provider routing is configurable per lane (`MM_JOBS_RUNNER`, `MM_THREADS_RUNNER`, `MM_FAST_RUNNER`: `auto` | `agy` | `claude`). In `auto` mode the server uses Antigravity CLI (`agy`) whenever the binary and `~/.gemini/antigravity-cli/antigravity-oauth-token` are present, and falls back cleanly to Claude Code (`claude`) both at startup and at runtime (with a short cooldown, `MM_AGY_COOLDOWN_S`) if `agy` hits a quota limit, auth failure, or missing binary. Batch jobs run in a per-course workspace carrying the app adapter and `AI/card-guidelines.md` verbatim; fast-lane jobs and card threads use a lean prompt without the 15.5 KB batch guidelines. Output is validated on the server (`check_result` / `lint_html`) and fixed if needed.
 
 Prerequisites: `library.json`, the course folder and `AI/card-guidelines.md` must be in the mirror, otherwise the request fails with `409` (`library_not_mirrored`, `course_not_mirrored`, `guidelines_missing`).
 
@@ -449,7 +518,7 @@ If a Claude Code session has been lost on the VPS (e.g. after moving servers), t
 | 404 | `not_found`, `not_ready`, `unknown_course` | |
 | 409 | `library_not_mirrored`, `course_not_mirrored`, `guidelines_missing` | sync first: Claude needs these files in the mirror |
 | 409 | `path_conflict`, `thread_busy`, `course_mismatch` | |
-| 413 | `too_large` | over `MM_MAX_UPLOAD_MB` (files/packages) or 25 MB (attachments) |
+| 413 | `too_large` | over `MM_MAX_UPLOAD_MB` (files/packages), `MM_MAX_JSON_BODY_MB` (40 MB JSON cap), 15 MB (sheet/theory pages), or 25 MB (attachments) |
 | 422 | `invalid_request` | JSON body doesn't match the schema |
 
 Job/thread failure codes (in `job.error.code` or the `error` event): `claude_auth` (Claude Code isn't signed in on the VPS), `claude_limit` (subscription usage limit reached: try later), `claude_missing` (Claude Code not installed), `timeout`, `bad_output` (no valid result file after the fix rounds), `claude_error`, `pdf_renderer_missing`, `pdf_unreadable`, `cancelled`, `interrupted`, `internal_error`.
@@ -459,13 +528,15 @@ Job/thread failure codes (in `job.error.code` or the `error` event): `claude_aut
 | | Default | Env var |
 |---|---|---|
 | File / package upload | 1024 MB | `MM_MAX_UPLOAD_MB` |
+| Non-streaming JSON request body | 40 MB | `MM_MAX_JSON_BODY_MB` |
 | Attachments | 8 per request, 25 MB each | — |
 | Concurrent batch jobs | 1 | `MM_JOB_CONCURRENCY` |
 | Concurrent fast jobs (`check_attempt`, `transcribe`, `explain`) | 2 | `MM_FAST_CONCURRENCY` |
 | Concurrent thread replies | 2 | `MM_THREAD_CONCURRENCY` |
 | Job timeout | 6 h | `MM_JOB_TIMEOUT_S` |
 | Thread reply timeout | 30 min | `MM_THREAD_TIMEOUT_S` |
-| Sheet question-detection timeout | 45 s | `MM_SHEETS_TIMEOUT_S` |
+| Sheet question-detection / study timeout | 45 s | `MM_SHEETS_TIMEOUT_S`, `MM_STUDY_TIMEOUT_S` |
+| Runtime `agy` → `claude` fallback cooldown | 300 s | `MM_AGY_COOLDOWN_S` |
 | Fix rounds after failed checks | 2 | `MM_FIX_ROUNDS` |
 | Scanned PDFs: pages per AI chunk | 13 | `MM_SCAN_CHUNK_PAGES` |
 | Scanned PDFs: page image long edge / JPEG quality | 1600 px / 80 | `MM_SCAN_LONG_EDGE`, `MM_SCAN_JPEG_QUALITY` |

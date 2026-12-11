@@ -65,6 +65,18 @@ def main():
         emit({"type": "result", "subtype": "success", "is_error": False, "result": reply, "structured_output": structured,
               "session_id": sid, "total_cost_usd": 0.005, "duration_ms": 15, "num_turns": 1, "usage": {"input_tokens": 10, "output_tokens": 20}})
         return
+    if "--json-schema" in argv and "gather flashcards for topic" in prompt:
+        structured = {"cardIds": ["c-1"], "summary": "Claude gathered 1 card.", "missingConcepts": ["Recurrence"]}
+        reply = json.dumps(structured)
+        emit({"type": "result", "subtype": "success", "is_error": False, "result": reply, "structured_output": structured,
+              "session_id": sid, "total_cost_usd": 0.005, "duration_ms": 15, "num_turns": 1, "usage": {"input_tokens": 10, "output_tokens": 20}})
+        return
+    if "--json-schema" in argv and "identify theory flashcards needed" in prompt:
+        structured = {"cardIds": ["c-1"], "summary": "Claude identified rank-nullity.", "missingConcepts": ["Kernel"]}
+        reply = json.dumps(structured)
+        emit({"type": "result", "subtype": "success", "is_error": False, "result": reply, "structured_output": structured,
+              "session_id": sid, "total_cost_usd": 0.005, "duration_ms": 15, "num_turns": 1, "usage": {"input_tokens": 10, "output_tokens": 20}})
+        return
     reply = "Here is the reply \\(x\\)."
     for part in ("Here is ", "the reply ", "\\(x\\)."):
         emit({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0,

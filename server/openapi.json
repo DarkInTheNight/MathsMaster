@@ -2,7 +2,7 @@
  "openapi": "3.1.0",
  "info": {
   "title": "MathsMaster VPS API",
-  "description": "Backup mirror, Anki import and AI jobs/threads/sheets for the MathsMaster app. All /v1 endpoints except /v1/health need `Authorization: Bearer <device token>`. See server/API.md.",
+  "description": "Backup mirror, Anki import and AI jobs/threads/sheets/study for the MathsMaster app. All /v1 endpoints except /v1/health need `Authorization: Bearer <device token>`. See server/API.md.",
   "version": "0.1.0"
  },
  "paths": {
@@ -660,6 +660,120 @@
       "application/json": {
        "schema": {
         "$ref": "#/components/schemas/SheetDetectIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/sheets/theory-cards": {
+   "post": {
+    "tags": [
+     "sheets"
+    ],
+    "summary": "Identify key theory flashcards needed for an example-sheet question",
+    "operationId": "sheet_theory_cards_v1_sheets_theory_cards_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SheetTheoryIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/cards/gather-topic": {
+   "post": {
+    "tags": [
+     "study"
+    ],
+    "summary": "Gather flashcards matching a topic and identify missing concepts",
+    "operationId": "gather_topic_cards_v1_cards_gather_topic_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/TopicGatherIn"
        }
       }
      }
@@ -1344,6 +1458,51 @@
     "title": "CardSnapshot",
     "description": "The card as the app has it right now (it may not be in the mirror yet)."
    },
+   "CardSummaryIn": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Id",
+      "description": "Card UUID"
+     },
+     "courseId": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 128
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Courseid",
+      "description": "Course UUID"
+     },
+     "front": {
+      "type": "string",
+      "maxLength": 2000,
+      "title": "Front",
+      "description": "Card front (plain or HTML/MathJax)"
+     },
+     "tags": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 50,
+      "title": "Tags",
+      "description": "Card tags"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "front"
+    ],
+    "title": "CardSummaryIn"
+   },
    "HTTPValidationError": {
     "properties": {
      "detail": {
@@ -1465,6 +1624,93 @@
     ],
     "title": "SheetPageImageIn"
    },
+   "SheetTheoryIn": {
+    "properties": {
+     "filename": {
+      "type": "string",
+      "maxLength": 255,
+      "minLength": 1,
+      "title": "Filename",
+      "description": "Example sheet file name"
+     },
+     "questionNumber": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "minimum": 1.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Questionnumber",
+      "description": "Optional 1-based question number"
+     },
+     "questionText": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 20000
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Questiontext",
+      "description": "Optional extracted text of the question"
+     },
+     "pages": {
+      "items": {
+       "$ref": "#/components/schemas/SheetTheoryPageIn"
+      },
+      "type": "array",
+      "maxItems": 8,
+      "title": "Pages",
+      "description": "Cropped question image(s) or sheet pages (max 8, ≤ 15 MB total)"
+     },
+     "cards": {
+      "items": {
+       "$ref": "#/components/schemas/CardSummaryIn"
+      },
+      "type": "array",
+      "maxItems": 1000,
+      "title": "Cards",
+      "description": "Compact card summaries (up to 1,000)"
+     }
+    },
+    "type": "object",
+    "required": [
+     "filename"
+    ],
+    "title": "SheetTheoryIn"
+   },
+   "SheetTheoryPageIn": {
+    "properties": {
+     "pageIndex": {
+      "type": "integer",
+      "minimum": 0.0,
+      "title": "Pageindex",
+      "description": "0-based page or crop index",
+      "default": 0
+     },
+     "mediaType": {
+      "type": "string",
+      "title": "Mediatype",
+      "description": "image/jpeg, image/png, or image/webp",
+      "default": "image/jpeg"
+     },
+     "data": {
+      "type": "string",
+      "title": "Data",
+      "description": "Base64-encoded question crop or sheet page image"
+     }
+    },
+    "type": "object",
+    "required": [
+     "data"
+    ],
+    "title": "SheetTheoryPageIn"
+   },
    "ThreadMessageIn": {
     "properties": {
      "courseId": {
@@ -1522,6 +1768,44 @@
      "courseId"
     ],
     "title": "ThreadMessageIn"
+   },
+   "TopicGatherIn": {
+    "properties": {
+     "topic": {
+      "type": "string",
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Topic",
+      "description": "Topic or exam concept to gather cards for"
+     },
+     "courseName": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 200
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Coursename",
+      "description": "Optional course name for context"
+     },
+     "cards": {
+      "items": {
+       "$ref": "#/components/schemas/CardSummaryIn"
+      },
+      "type": "array",
+      "maxItems": 1000,
+      "title": "Cards",
+      "description": "Compact card summaries (up to 1,000)"
+     }
+    },
+    "type": "object",
+    "required": [
+     "topic"
+    ],
+    "title": "TopicGatherIn"
    },
    "ValidationError": {
     "properties": {

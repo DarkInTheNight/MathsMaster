@@ -66,21 +66,26 @@ class ImportManager:
     async def create(self, chunks: AsyncIterator[bytes], filename: str, device: str | None) -> dict:
         import_id = new_id("imp")
         folder = self.dir / import_id
-        folder.mkdir(parents=True)
+        await asyncio.to_thread(folder.mkdir, parents=True)
         upload = folder / "upload.apkg"
         size = 0
+        fh = None
         try:
-            with open(upload, "wb") as fh:
-                async for chunk in chunks:
-                    size += len(chunk)
-                    if size > self.max_bytes:
-                        raise AnkiImportError("too_large", f"package exceeds {self.max_bytes} bytes")
-                    fh.write(chunk)
+            fh = await asyncio.to_thread(open, upload, "wb")
+            async for chunk in chunks:
+                size += len(chunk)
+                if size > self.max_bytes:
+                    raise AnkiImportError("too_large", f"package exceeds {self.max_bytes} bytes")
+                await asyncio.to_thread(fh.write, chunk)
+            await asyncio.to_thread(fh.close)
+            fh = None
         except BaseException:
-            shutil.rmtree(folder, ignore_errors=True)
+            if fh is not None:
+                await asyncio.to_thread(fh.close)
+            await asyncio.to_thread(shutil.rmtree, folder, True)
             raise
         if size == 0:
-            shutil.rmtree(folder, ignore_errors=True)
+            await asyncio.to_thread(shutil.rmtree, folder, True)
             raise AnkiImportError("empty_upload", "the request body was empty")
         st = {
             "id": import_id,
@@ -95,7 +100,7 @@ class ImportManager:
             "error": None,
             "device": device,
         }
-        self._save(st)
+        await asyncio.to_thread(self._save, st)
         task = asyncio.create_task(self._run(st))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
@@ -131,10 +136,32 @@ class ImportManager:
             (folder / "upload.apkg").unlink(missing_ok=True)
             shutil.rmtree(folder / "work", ignore_errors=True)
 
+    def purge_old(self, now: float | None = None) -> int:
+        """Delete finished/failed/orphaned import folders older than keep_days."""
+        if not self.dir.is_dir():
+            return 0
+        cutoff = (now if now is not None else time.time()) - self.keep_days * 86400
+        removed = 0
+        for folder in list(self.dir.iterdir()):
+            if not folder.is_dir():
+                continue
+            st = read_json(folder / "status.json", None)
+            if st and st.get("status") in ("queued", "running"):
+                continue
+            try:
+                mtime = folder.stat().st_mtime
+            except OSError:
+                continue
+            if mtime < cutoff:
+                shutil.rmtree(folder, ignore_errors=True)
+                removed += 1
+        return removed
+
     async def recover(self) -> None:
         """On startup: imports cut off by a restart are failed (their upload may be partial); old ones purged."""
-        cutoff = time.time() - self.keep_days * 86400
-        for folder in self.dir.iterdir():
+        for folder in list(self.dir.iterdir()):
+            if not folder.is_dir():
+                continue
             st = read_json(folder / "status.json", None)
             if not st:
                 shutil.rmtree(folder, ignore_errors=True)
@@ -147,8 +174,7 @@ class ImportManager:
                 else:
                     st.update(status="failed", error={"code": "interrupted", "message": "the server restarted"})
                     self._save(st)
-            elif folder.stat().st_mtime < cutoff:
-                shutil.rmtree(folder, ignore_errors=True)
+        await asyncio.to_thread(self.purge_old)
 
     async def stop(self) -> None:
         await asyncio.gather(*self._tasks, return_exceptions=True)

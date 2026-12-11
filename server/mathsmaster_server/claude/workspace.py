@@ -23,6 +23,7 @@ import hashlib
 import os
 import shutil
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,6 +32,9 @@ from ..util import BadPath, read_json, resolve_under, valid_id
 GUIDELINES_REL = "AI/card-guidelines.md"
 SKIP_DIRS = {"attempts", "threads", ".trash"}
 SKIP_SUFFIXES = {".drawing"}
+# Read-only binary assets (especially large scanned PDFs) are hardlinked into workspaces so they
+# cost 0 extra disk bytes; text/JSON files are atomically copied so stray edits never touch mirror/.
+HARDLINK_SUFFIXES = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".heic", ".gif"}
 MAX_ATTACHMENTS = 8
 MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 ATTACHMENT_TYPES = {
@@ -193,6 +197,24 @@ def _skip(rel_parts: tuple[str, ...]) -> bool:
     return Path(rel_parts[-1]).suffix.lower() in SKIP_SUFFIXES
 
 
+def _link_or_copy_atomic(src: Path, dst: Path, *, prefer_link: bool) -> None:
+    """Place src at dst atomically without truncating dst underneath concurrent readers."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.parent / f".tmp-sync-{os.getpid()}-{threading.get_ident()}-{time.monotonic_ns()}.part"
+    try:
+        if prefer_link:
+            try:
+                os.link(src, tmp)
+            except OSError:
+                shutil.copy2(src, tmp)
+        else:
+            shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def _sync_tree(src: Path, dst: Path) -> None:
     dst.mkdir(parents=True, exist_ok=True)
     wanted: set[str] = set()
@@ -206,14 +228,17 @@ def _sync_tree(src: Path, dst: Path) -> None:
             wanted.add(rel.as_posix())
             s, d = src / rel, dst / rel
             st = s.stat()
+            prefer_link = s.suffix.lower() in HARDLINK_SUFFIXES
             try:
                 dt = d.stat()
-                if dt.st_size == st.st_size and int(dt.st_mtime) == int(st.st_mtime):
+                if prefer_link:
+                    if dt.st_ino == st.st_ino and dt.st_dev == st.st_dev:
+                        continue
+                elif dt.st_size == st.st_size and int(dt.st_mtime) == int(st.st_mtime):
                     continue
             except FileNotFoundError:
                 pass
-            d.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(s, d)
+            _link_or_copy_atomic(s, d, prefer_link=prefer_link)
     # Remove what's gone from the mirror (and anything Claude wrote into course/).
     for dirpath, dirnames, filenames in os.walk(dst, topdown=False):
         for name in filenames:

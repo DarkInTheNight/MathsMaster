@@ -678,6 +678,9 @@ class LaneConfig:
     warm: bool = False
 
 
+FALLBACK_CODES = frozenset({"claude_limit", "claude_auth", "claude_missing"})
+
+
 class RunnerRouter:
     """Resolves the active runner, model, and effort for each lane (`jobs`, `threads`, `fast`)."""
 
@@ -688,18 +691,49 @@ class RunnerRouter:
         override: ClaudeRunner | None = None,
         claude: CliRunner | None = None,
         agy: AgyRunner | None = None,
+        agy_cooldown_s: float | None = None,
     ):
         self.settings = settings
         self.override = override
         self.claude = claude or CliRunner(settings.claude_bin)
         self.agy = agy or AgyRunner(settings.agy_bin, token_file=settings.agy_token_path, warm_idle_s=settings.agy_warm_idle_s)
+        self.agy_cooldown_s = float(settings.agy_cooldown_s if agy_cooldown_s is None else agy_cooldown_s)
+        self._agy_cooldown_until: float = 0.0
+
+    def _pref(self, lane: Lane) -> str:
+        s = self.settings
+        return {"jobs": s.jobs_runner, "threads": s.threads_runner, "fast": s.fast_runner}[lane]
+
+    def agy_in_cooldown(self) -> bool:
+        return time.monotonic() < self._agy_cooldown_until
+
+    def note_agy_failure(self, code: str) -> None:
+        if code in FALLBACK_CODES and self.agy_cooldown_s > 0:
+            self._agy_cooldown_until = time.monotonic() + self.agy_cooldown_s
 
     def _use_agy(self, pref: str) -> bool:
         if pref == "agy":
             return True
         if pref == "auto":
+            if self.agy_in_cooldown() and self.claude.available():
+                return False
             return self.agy.available()
         return False
+
+    def resolve_claude(self, lane: Lane) -> LaneConfig:
+        s = self.settings
+        model = {"jobs": s.claude_model, "threads": s.claude_model_threads, "fast": s.claude_model_fast}[lane]
+        effort = {"jobs": s.claude_effort_jobs, "threads": s.claude_effort_threads, "fast": s.claude_effort_fast}[lane]
+        tools = s.claude_tools_threads if lane == "threads" else s.claude_tools
+        return LaneConfig(
+            runner=self.claude,
+            provider="claude",
+            model=model,
+            effort=effort,
+            tools=tools,
+            extra_args=s.claude_extra_args,
+            warm=False,
+        )
 
     def resolve(self, lane: Lane) -> LaneConfig:
         s = self.settings
@@ -716,7 +750,7 @@ class RunnerRouter:
                 extra_args=s.claude_extra_args,
                 warm=False,
             )
-        pref = {"jobs": s.jobs_runner, "threads": s.threads_runner, "fast": s.fast_runner}[lane]
+        pref = self._pref(lane)
         if self._use_agy(pref):
             model = {"jobs": s.agy_model_jobs, "threads": s.agy_model_threads, "fast": s.agy_model_fast}[lane]
             effort = {"jobs": s.agy_effort_jobs, "threads": s.agy_effort_threads, "fast": s.agy_effort_fast}[lane]
@@ -729,22 +763,29 @@ class RunnerRouter:
                 extra_args=s.agy_extra_args,
                 warm=(lane == "threads"),
             )
-        model = {"jobs": s.claude_model, "threads": s.claude_model_threads, "fast": s.claude_model_fast}[lane]
-        effort = {"jobs": s.claude_effort_jobs, "threads": s.claude_effort_threads, "fast": s.claude_effort_fast}[lane]
-        tools = s.claude_tools_threads if lane == "threads" else s.claude_tools
-        return LaneConfig(
-            runner=self.claude,
-            provider="claude",
-            model=model,
-            effort=effort,
-            tools=tools,
-            extra_args=s.claude_extra_args,
-            warm=False,
-        )
+        return self.resolve_claude(lane)
+
+    def fallback_for(self, lane: Lane, failed_cfg: LaneConfig, error_code: str) -> LaneConfig | None:
+        """When lane preference is `auto` and `agy` fails with a quota/auth/missing error,
+        record a short cooldown and return the `claude` fallback LaneConfig if available."""
+        if self.override is not None:
+            return None
+        if failed_cfg.provider != "agy" or self._pref(lane) != "auto":
+            return None
+        if error_code not in FALLBACK_CODES:
+            return None
+        if not self.claude.available():
+            return None
+        self.note_agy_failure(error_code)
+        return self.resolve_claude(lane)
 
     def available_for(self, lane: Lane) -> bool:
         cfg = self.resolve(lane)
-        return bool(getattr(cfg.runner, "available", lambda: True)())
+        if getattr(cfg.runner, "available", lambda: True)():
+            return True
+        if self.override is None and cfg.provider == "agy" and self._pref(lane) == "auto":
+            return self.claude.available()
+        return False
 
     async def evict_warm(self) -> None:
         await self.agy.evict_warm()
@@ -752,8 +793,8 @@ class RunnerRouter:
     def status_summary(self) -> dict:
         jobs_cfg = self.resolve("jobs")
         fast_cfg = self.resolve("fast")
-        jobs_avail = bool(getattr(jobs_cfg.runner, "available", lambda: True)())
-        fast_avail = bool(getattr(fast_cfg.runner, "available", lambda: True)())
+        jobs_avail = self.available_for("jobs")
+        fast_avail = self.available_for("fast")
         return {
             "claude": {
                 "runner": jobs_cfg.runner.name,
@@ -764,6 +805,7 @@ class RunnerRouter:
                 "aiDetect": fast_avail,
                 "provider": fast_cfg.provider,
             },
+            "aiStudy": fast_avail,
         }
 
 

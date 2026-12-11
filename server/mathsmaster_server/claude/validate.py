@@ -16,13 +16,20 @@ from __future__ import annotations
 import difflib
 import re
 
-ALLOWED_TAGS = {"b", "i", "br", "ul", "li", "svg"}
-# Elements allowed inside an inline <svg> diagram.
+ALLOWED_TAGS = {
+    "b", "i", "u", "em", "strong", "br", "hr", "img",
+    "ul", "ol", "li", "div", "span", "p", "sub", "sup",
+    "code", "pre",
+    "table", "thead", "tbody", "tr", "th", "td",
+    "svg",
+}
+# Elements allowed inside an inline <svg> diagram (aligned with CardText.swift).
 SVG_TAGS = {
     "g", "path", "line", "polyline", "polygon", "rect", "circle", "ellipse", "text", "tspan",
-    "defs", "marker", "title", "desc", "use", "clippath", "lineargradient", "radialgradient", "stop",
+    "defs", "marker", "title", "desc", "use", "clippath", "foreignobject",
+    "lineargradient", "radialgradient", "stop",
 }
-VOID_TAGS = {"br"}
+VOID_TAGS = {"br", "hr", "img"}
 LABELS = {"Definition", "Theorem", "Practice", "Synthesis", "Other"}
 
 _TAG = re.compile(r"<(/?)([a-zA-Z][a-zA-Z0-9:-]*)((?:\s+[^<>]*?)?)\s*(/?)>")
@@ -35,12 +42,14 @@ _EQ_REF = re.compile(r"\b(?:equation|eq\.|eqn\.?)\s*\(\d+(?:\.\d+)*\)", re.I)
 _CROSS_CARD = re.compile(r"\b(?:previous|next|earlier|above|following|other|last)\s+card\b|\bsee card\b", re.I)
 
 
-def _math_segments(text: str) -> tuple[list[str], list[str]]:
-    """Split on \\( \\) and \\[ \\]; return (math segments, delimiter problems)."""
+def _math_segments(text: str) -> tuple[list[str], list[tuple[int, int]], list[str]]:
+    """Split on \\( \\) and \\[ \\]; return (math segments, full delimiter spans, delimiter problems)."""
     problems: list[str] = []
     segs: list[str] = []
+    spans: list[tuple[int, int]] = []
     i = 0
     open_kind: str | None = None
+    open_pos = 0
     start = 0
     while i < len(text):
         two = text[i : i + 2]
@@ -48,7 +57,7 @@ def _math_segments(text: str) -> tuple[list[str], list[str]]:
             if open_kind:
                 problems.append(f"{two} opened inside {open_kind}")
             else:
-                open_kind, start = two, i + 2
+                open_kind, open_pos, start = two, i, i + 2
             i += 2
             continue
         if two in ("\\)", "\\]"):
@@ -57,6 +66,7 @@ def _math_segments(text: str) -> tuple[list[str], list[str]]:
                 problems.append(f"unmatched {two}")
             else:
                 segs.append(text[start:i])
+                spans.append((open_pos, i + 2))
                 open_kind = None
             i += 2
             continue
@@ -66,7 +76,7 @@ def _math_segments(text: str) -> tuple[list[str], list[str]]:
         i += 1
     if open_kind:
         problems.append(f"unclosed {open_kind}")
-    return segs, problems
+    return segs, spans, problems
 
 
 def _brace_problems(math: str) -> list[str]:
@@ -108,25 +118,35 @@ def lint_html(text: str) -> list[str]:
     if "**" in text:
         issues.append("uses ** (use <b>…</b>)")
 
-    segs, delim = _math_segments(text)
+    segs, spans, delim = _math_segments(text)
     issues += delim
     for seg in segs:
         issues += _brace_problems(seg)
         issues += _env_problems(seg)
+
+    # Mask math spans when scanning HTML tags so `\( x < y \) ... \( z > 0 \)` is never mistaken
+    # for an HTML `<y>` tag, while preserving exact offsets so raw `<` is still caught.
+    if spans:
+        chars = list(text)
+        for s, e in spans:
+            chars[s:e] = [" "] * (e - s)
+        tag_scan_text = "".join(chars)
+    else:
+        tag_scan_text = text
 
     # Tags: allowed subset, balanced; any other `<` is a raw less-than.
     stack: list[str] = []
     pos = 0
     in_svg = 0
     raw_lt = False
-    for m in _TAG.finditer(text):
+    for m in _TAG.finditer(tag_scan_text):
         if "<" in text[pos : m.start()]:
             raw_lt = True
         pos = m.end()
         closing, name, self_closing = m.group(1) == "/", m.group(2).lower(), m.group(4) == "/"
         allowed = name in ALLOWED_TAGS or (in_svg and name in SVG_TAGS)
         if not allowed:
-            issues.append(f"tag <{name}> isn't allowed (only <b> <i> <br> <ul> <li> and inline <svg>)")
+            issues.append(f"tag <{name}> isn't allowed (not in the allowed card HTML subset)")
             continue
         if name == "svg" and not closing and not self_closing:
             in_svg += 1

@@ -17,12 +17,13 @@ import json
 import logging
 import re
 import shutil
+import time
 import uuid
 from pathlib import Path
 from typing import Callable
 
 from ..config import Settings
-from ..util import BadPath, atomic_write_json, new_id, now_iso, read_json, resolve_under
+from ..util import BadPath, atomic_write_json, new_id, now_iso, parse_json_payload, read_json, resolve_under
 from . import prompts
 from .runner import ClaudeRunner, Lane, RunEvent, RunRequest, RunnerRouter
 from .scan import PdfTools, PdfToolsMissing, PdfUnreadable, human_size, merge_results, plan_chunks, probe_pdf
@@ -107,6 +108,7 @@ class JobManager:
         self._tasks: dict[str, asyncio.Task] = {}
         self._workers: list[asyncio.Task] = []
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._stopping: bool = False
 
     @staticmethod
     def _is_fast(kind: str) -> bool:
@@ -121,6 +123,7 @@ class JobManager:
     # ------------------------------------------------------------- lifecycle
     async def start(self) -> None:
         self._loop = asyncio.get_running_loop()
+        self._stopping = False
         for path in sorted(self.dir.glob("*.json")):
             job = read_json(path, None)
             if not isinstance(job, dict) or "id" not in job:
@@ -142,11 +145,13 @@ class JobManager:
             self._workers.append(asyncio.create_task(self._worker(self._fast_queue)))
 
     async def stop(self) -> None:
+        self._stopping = True
         for t in self._workers:
             t.cancel()
         for t in list(self._tasks.values()):
             t.cancel()
         await asyncio.gather(*self._workers, *self._tasks.values(), return_exceptions=True)
+        self._workers.clear()
 
     # ------------------------------------------------------------- api
     def _enqueue(self, job: dict) -> None:
@@ -271,12 +276,34 @@ class JobManager:
         job["error"] = error
         self._progress(job, {"succeeded": "Done", "failed": "Failed", "cancelled": "Cancelled"}.get(status, status))
         self._save(job)
-        # Failed or cancelled scanned-PDF jobs keep their finished parts (units dir) for "Try again".
+        # Succeeded jobs no longer need their uploads or scan units.
+        # Failed/cancelled jobs keep uploads until daily housekeeping (7 days) so Retry works.
         if status == "succeeded":
             shutil.rmtree(self.units_dir(job["id"]), ignore_errors=True)
             shutil.rmtree(self.uploads / job["id"], ignore_errors=True)
-        elif not job.get("scan"):
-            shutil.rmtree(self.uploads / job["id"], ignore_errors=True)
+
+    def purge_uploads(self, max_age_days: int | None = None, now: float | None = None) -> int:
+        """Delete staged upload directories older than max_age_days (default: min(7, trash_days))."""
+        if not self.uploads.is_dir():
+            return 0
+        days = min(7, self.settings.trash_days) if max_age_days is None else max_age_days
+        cutoff = (now if now is not None else time.time()) - days * 86400
+        removed = 0
+        for entry in list(self.uploads.iterdir()):
+            owner = self._jobs.get(entry.name)
+            if owner and owner.get("status") in ACTIVE:
+                continue
+            try:
+                mtime = entry.stat().st_mtime
+            except OSError:
+                continue
+            if mtime < cutoff:
+                if entry.is_dir():
+                    shutil.rmtree(entry, ignore_errors=True)
+                else:
+                    entry.unlink(missing_ok=True)
+                removed += 1
+        return removed
 
     def units_dir(self, job_id: str) -> Path:
         return self.dir / f"{job_id}.units"
@@ -292,7 +319,7 @@ class JobManager:
             try:
                 await task
             except asyncio.CancelledError:
-                if job["status"] == "running":
+                if not self._stopping and job["status"] == "running":
                     self._finish(job, "cancelled")
                 if asyncio.current_task().cancelling():  # the worker itself is stopping
                     raise
@@ -317,39 +344,47 @@ class JobManager:
             self._finish(job, "failed", {"code": exc.code, "message": exc.message})
             return
         run_id = job["id"]
-        att_dir, out_dir = ws.run_dirs(run_id)
-        for f in out_dir.glob("*"):
-            f.unlink()
-        src = self.uploads / job["id"]
-        for name in job["attachments"]:
-            if (src / name).is_file():
-                shutil.copy2(src / name, att_dir / name)
+        run_dir = ws.root / "runs" / run_id
+        try:
+            att_dir, out_dir = ws.run_dirs(run_id)
+            for f in out_dir.glob("*"):
+                f.unlink()
+            src = self.uploads / job["id"]
+            for name in job["attachments"]:
+                if (src / name).is_file():
+                    shutil.copy2(src / name, att_dir / name)
 
-        if job["kind"] == "generate_cards":
+            if job["kind"] == "generate_cards":
+                try:
+                    scan = await asyncio.to_thread(self._plan_scan, job, ws)
+                except RunFailed as exc:
+                    self._finish(job, "failed", {"code": exc.code, "message": exc.message})
+                    return
+                if scan:
+                    await self._run_scan(job, ws, run_id, out_dir)
+                    return
+
+            prompt = prompts.job_prompt(job["kind"], job["params"], ws, run_id, job["attachments"])
             try:
-                scan = await asyncio.to_thread(self._plan_scan, job, ws)
+                data, errors, usage = await self._ask(job, ws, run_id, out_dir, prompt, self.settings.job_timeout_s)
             except RunFailed as exc:
                 self._finish(job, "failed", {"code": exc.code, "message": exc.message})
                 return
-            if scan:
-                await self._run_scan(job, ws, run_id, out_dir)
+            job["usage"] = usage
+            if data is None or not isinstance(data, dict):
+                self._finish(job, "failed", {"code": "bad_output", "message": "; ".join(errors[:5])})
                 return
-
-        prompt = prompts.job_prompt(job["kind"], job["params"], ws, run_id, job["attachments"])
-        try:
-            data, errors, usage = await self._ask(job, ws, run_id, out_dir, prompt, self.settings.job_timeout_s)
-        except RunFailed as exc:
-            self._finish(job, "failed", {"code": exc.code, "message": exc.message})
-            return
-        job["usage"] = usage
-        if data is None or not isinstance(data, dict):
-            self._finish(job, "failed", {"code": "bad_output", "message": "; ".join(errors[:5])})
-            return
-        job["result"] = decorate_result(job["kind"], data, ws, job["id"])
-        job["checks"] = {"passed": not errors, "problems": errors}
-        if errors:
-            self._progress(job, f"Delivered with {len(errors)} unresolved check problem(s)")
-        self._finish(job, "succeeded")
+            job["result"] = decorate_result(job["kind"], data, ws, job["id"])
+            job["checks"] = {"passed": not errors, "problems": errors}
+            if errors:
+                self._progress(job, f"Delivered with {len(errors)} unresolved check problem(s)")
+            self._finish(job, "succeeded")
+        finally:
+            try:
+                await asyncio.to_thread(shutil.rmtree, run_dir, True)
+            except asyncio.CancelledError:
+                shutil.rmtree(run_dir, ignore_errors=True)
+                raise
 
     async def _ask(
         self, job: dict, ws: Workspace, run_id: str, out_dir: Path, prompt: str, timeout_s: int, label: str = ""
@@ -359,9 +394,8 @@ class JobManager:
         Returns (data, remaining problems, usage). Raises RunFailed if the AI runner itself fails.
         """
         kind = job["kind"]
-        lane = self.router.resolve(self._lane_for(kind))
-        use_schema = lane.provider == "agy"
-        no_persist = lane.provider != "agy"
+        lane_name = self._lane_for(kind)
+        lane = self.router.resolve(lane_name)
         session_id = str(uuid.uuid4())
         job["sessionId"] = session_id
         last_saved = [0.0]
@@ -379,26 +413,42 @@ class JobManager:
         errors: list[str] = []
         data = None
         usage_total = {"costUsd": 0.0, "durationMs": 0, "numTurns": 0}
-        schema = prompts.job_output_schema(kind) if use_schema else None
         for round_ in range(self.settings.fix_rounds + 1):
-            self._progress(job, prefix + ("Asking AI" if round_ == 0 else f"Asking AI to fix {len(errors)} problem(s)"))
-            self._save(job)
-            req = RunRequest(
-                prompt=prompt,
-                cwd=ws.root,
-                session_id=session_id,
-                resume=resume,
-                model=lane.model,
-                tools=lane.tools,
-                effort=lane.effort,
-                timeout_s=timeout_s,
-                extra_args=lane.extra_args,
-                no_session_persistence=no_persist,
-                disable_auto_memory=True,
-                json_schema=schema,
-                warm=False,
-            )
-            result = await run_claude(lane.runner, req, on_event)
+            while True:
+                use_schema = lane.provider == "agy"
+                no_persist = lane.provider != "agy"
+                schema = prompts.job_output_schema(kind) if use_schema else None
+                self._progress(job, prefix + ("Asking AI" if round_ == 0 else f"Asking AI to fix {len(errors)} problem(s)"))
+                self._save(job)
+                req = RunRequest(
+                    prompt=prompt,
+                    cwd=ws.root,
+                    session_id=session_id,
+                    resume=resume,
+                    model=lane.model,
+                    tools=lane.tools,
+                    effort=lane.effort,
+                    timeout_s=timeout_s,
+                    extra_args=lane.extra_args,
+                    no_session_persistence=no_persist,
+                    disable_auto_memory=True,
+                    json_schema=schema,
+                    warm=False,
+                )
+                try:
+                    result = await run_claude(lane.runner, req, on_event)
+                    break
+                except RunFailed as exc:
+                    fb = self.router.fallback_for(lane_name, lane, exc.code)
+                    if fb is None:
+                        raise
+                    log.warning("job %s: %s failed (%s); falling back to %s", job["id"], lane.provider, exc.code, fb.provider)
+                    lane = fb
+                    session_id = str(uuid.uuid4())
+                    job["sessionId"] = session_id
+                    resume = False
+                    self._progress(job, prefix + "Antigravity unavailable; falling back to Claude")
+                    self._save(job)
             if result.get("sessionId"):
                 session_id = result["sessionId"]
                 job["sessionId"] = session_id
@@ -420,7 +470,13 @@ class JobManager:
                     data = json.loads(out_file.read_text("utf-8"))
                     errors = check_result(kind, data, ws.cards() if kind == "enhance_cards" else None)
                 except FileNotFoundError:
-                    data, errors = None, [f"runs/{run_id}/out/result.json was not written"]
+                    parsed = parse_json_payload(result)
+                    if isinstance(parsed, dict):
+                        out_file.write_text(json.dumps(parsed, ensure_ascii=False), "utf-8")
+                        data = parsed
+                        errors = check_result(kind, data, ws.cards() if kind == "enhance_cards" else None)
+                    else:
+                        data, errors = None, [f"runs/{run_id}/out/result.json was not written"]
                 except (json.JSONDecodeError, UnicodeDecodeError) as exc:
                     data, errors = None, [f"result.json is not valid JSON: {exc}"]
             if not errors:
