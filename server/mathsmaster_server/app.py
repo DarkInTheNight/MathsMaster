@@ -25,6 +25,7 @@ from .claude.threads import ThreadManager
 from .claude.workspace import GUIDELINES_REL, ClaudeRequestError, Workspaces
 from .coaching import CoachingAssistant, CoachingError
 from .config import Settings
+from .gcal import GcalError, GcalSync
 from .imports import ImportManager
 from .mirror import Mirror, MirrorError
 from .outline import (
@@ -359,6 +360,10 @@ class ScheduleFetchICalIn(BaseModel):
     url: str = Field(..., min_length=1, max_length=2048, description="Public https:// .ical or .ics feed URL")
 
 
+class GcalSyncIn(BaseModel):
+    supervisions: Optional[list[SupervisionEventIn]] = Field(None, max_length=2000, description="Full supervision list; omitted = read schedule.json from the VPS backup")
+
+
 class SupervisionsPutIn(BaseModel):
     events: Optional[list[SupervisionEventIn]] = Field(None, max_length=2000, description="Full list of supervision events (lectures excluded)")
     supervisions: Optional[list[SupervisionEventIn]] = Field(None, max_length=2000, description="Alias for events")
@@ -374,6 +379,20 @@ def make_router(settings: Settings, runner: ClaudeRunner | RunnerRouter | None =
     if settings.claude_runner == "fake":
         return RunnerRouter(settings, override=FakeRunner())
     return RunnerRouter(settings)
+
+
+def _backup_supervisions(settings: Settings) -> list[dict]:
+    """Supervision events from the mirrored schedule.json (fallback when the client sends none)."""
+    try:
+        data = json.loads((settings.mirror_dir / "schedule.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return []
+    events = data.get("events") if isinstance(data, dict) else None
+    return [
+        {**e, "id": str(e.get("id") or "")}
+        for e in (events or [])
+        if isinstance(e, dict) and e.get("kind") == "supervision"
+    ]
 
 
 def create_app(
@@ -447,6 +466,8 @@ def create_app(
     app.state.schedule = schedule
     app.state.supervisions = supervisions
     app.state.ical_fetcher = fetch_ical_url
+    gcal = GcalSync(settings)
+    app.state.gcal = gcal
     app.state.solutions = solutions
     app.state.imports = imports
     app.state.tokens = tokens
@@ -497,6 +518,10 @@ def create_app(
 
     @app.exception_handler(AudioError)
     async def _audio_error(_req, exc: AudioError):
+        return _err(exc.status, exc.code, exc.message)
+
+    @app.exception_handler(GcalError)
+    async def _gcal_error(_req, exc: GcalError):
         return _err(exc.status, exc.code, exc.message)
 
     @app.exception_handler(ScheduleError)
@@ -910,6 +935,20 @@ def create_app(
              summary="Get the secret feedPath and eventCount for subscribing in Google Calendar")
     async def calendar_supervisions_feed_info(dev: Device = Depends(device)):
         return await asyncio.to_thread(supervisions.feed_info)
+
+    @app.get("/v1/calendar/gcal-status", tags=["calendar"],
+             summary="Is instant Google Calendar push sync configured on the VPS?")
+    async def calendar_gcal_status(dev: Device = Depends(device)):
+        return gcal.status()
+
+    @app.post("/v1/calendar/gcal-sync", tags=["calendar"],
+              summary="Push supervisions to Google Calendar now (full reconcile; ~1s)")
+    async def calendar_gcal_sync(body: Optional[GcalSyncIn] = None, dev: Device = Depends(device)):
+        if body is not None and body.supervisions is not None:
+            raw = [e.model_dump() for e in body.supervisions]
+        else:
+            raw = await asyncio.to_thread(_backup_supervisions, settings)
+        return await gcal.sync(raw)
 
     @app.get(
         "/v1/calendar/supervisions.ics",

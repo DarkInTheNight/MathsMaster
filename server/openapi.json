@@ -1492,6 +1492,117 @@
     }
    }
   },
+  "/v1/calendar/gcal-status": {
+   "get": {
+    "tags": [
+     "calendar"
+    ],
+    "summary": "Is instant Google Calendar push sync configured on the VPS?",
+    "operationId": "calendar_gcal_status_v1_calendar_gcal_status_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/calendar/gcal-sync": {
+   "post": {
+    "tags": [
+     "calendar"
+    ],
+    "summary": "Push supervisions to Google Calendar now (full reconcile; ~1s)",
+    "operationId": "calendar_gcal_sync_v1_calendar_gcal_sync_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "anyOf": [
+         {
+          "$ref": "#/components/schemas/GcalSyncIn"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "title": "Body"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/v1/calendar/supervisions.ics": {
    "get": {
     "tags": [
@@ -2468,6 +2579,28 @@
      "questionMarkdown"
     ],
     "title": "EvaluatePracticeIn"
+   },
+   "GcalSyncIn": {
+    "properties": {
+     "supervisions": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/SupervisionEventIn"
+        },
+        "type": "array",
+        "maxItems": 2000
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Supervisions",
+      "description": "Full supervision list; omitted = read schedule.json from the VPS backup"
+     }
+    },
+    "type": "object",
+    "title": "GcalSyncIn"
    },
    "HTTPValidationError": {
     "properties": {
