@@ -1362,3 +1362,92 @@ struct VPSAudioTranscribeResponse: Codable, Hashable, Sendable {
         text = (try? c.decode(String.self, forKey: .text)) ?? ""
     }
 }
+
+// MARK: Instant ~1s Google Calendar Push Sync (`GET /v1/calendar/gcal-status`, `POST /v1/calendar/gcal-sync`)
+
+/// Response body from `GET /v1/calendar/gcal-status`.
+struct VPSGoogleCalendarStatus: Codable, Hashable, Sendable {
+    var configured: Bool
+    /// `"apps_script" | "service_account" | "none"`
+    var mode: String
+    var calendarName: String?
+
+    enum CodingKeys: String, CodingKey {
+        case configured, mode, calendarName
+    }
+
+    init(configured: Bool, mode: String = "none", calendarName: String? = nil) {
+        self.configured = configured
+        self.mode = mode
+        self.calendarName = calendarName
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        configured = (try? c.decode(Bool.self, forKey: .configured)) ?? false
+        mode = (try? c.decode(String.self, forKey: .mode)) ?? "none"
+        calendarName = try c.decodeIfPresent(String.self, forKey: .calendarName)
+    }
+}
+
+/// Request body for `POST /v1/calendar/gcal-sync`.
+struct VPSGoogleCalendarSyncRequest: Codable, Hashable, Sendable {
+    var supervisions: [VPSSupervisionWireEvent]
+}
+
+/// Response body from `POST /v1/calendar/gcal-sync`.
+struct VPSGoogleCalendarSyncResponse: Codable, Hashable, Sendable {
+    var ok: Bool
+    var configured: Bool
+    var mode: String
+    var created: Int
+    var updated: Int
+    var deleted: Int
+    var unchanged: Int
+    var syncedAt: Date?
+    var error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, configured, mode, created, updated, deleted, unchanged, syncedAt, error
+    }
+
+    init(
+        ok: Bool,
+        configured: Bool,
+        mode: String = "none",
+        created: Int = 0,
+        updated: Int = 0,
+        deleted: Int = 0,
+        unchanged: Int = 0,
+        syncedAt: Date? = nil,
+        error: String? = nil
+    ) {
+        self.ok = ok
+        self.configured = configured
+        self.mode = mode
+        self.created = created
+        self.updated = updated
+        self.deleted = deleted
+        self.unchanged = unchanged
+        self.syncedAt = syncedAt
+        self.error = error
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = (try? c.decode(Bool.self, forKey: .ok)) ?? false
+        configured = (try? c.decode(Bool.self, forKey: .configured)) ?? false
+        mode = (try? c.decode(String.self, forKey: .mode)) ?? "none"
+        created = (try? c.decode(Int.self, forKey: .created)) ?? 0
+        updated = (try? c.decode(Int.self, forKey: .updated)) ?? 0
+        deleted = (try? c.decode(Int.self, forKey: .deleted)) ?? 0
+        unchanged = (try? c.decode(Int.self, forKey: .unchanged)) ?? 0
+        syncedAt = try? c.decodeIfPresent(Date.self, forKey: .syncedAt)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+    }
+
+    /// Brief human-readable sync result, e.g. `"Synced: +1 / ~0 / -0"`.
+    var deltaSummary: String {
+        "Synced: +\(created) / ~\(updated) / -\(deleted)"
+    }
+}

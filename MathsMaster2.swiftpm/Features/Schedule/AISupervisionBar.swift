@@ -243,7 +243,14 @@ struct AISupervisionBar: View {
         if counts.updated > 0 { parts.append("\(counts.updated) updated") }
         if counts.deleted > 0 { parts.append("\(counts.deleted) removed") }
         let summary = parts.isEmpty ? "No changes applied" : parts.joined(separator: " · ")
-        appliedBanner = vpsConfigured ? "\(summary) · Syncing to Google Calendar" : summary
+        if vpsConfigured {
+            let syncLabel = scheduleStore.gcalStatus?.configured == true
+                ? "Pushing to Google Calendar"
+                : "Syncing to Google Calendar"
+            appliedBanner = "\(summary) · \(syncLabel)"
+        } else {
+            appliedBanner = summary
+        }
         proposal = nil
         instruction = ""
     }

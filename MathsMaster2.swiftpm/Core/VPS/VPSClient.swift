@@ -487,6 +487,26 @@ struct VPSClient: Sendable {
         try await json(VPSSupervisionsFeedInfo.self, "GET", "/v1/calendar/supervisions-feed-info", timeout: timeout)
     }
 
+    /// `GET /v1/calendar/gcal-status`: checks whether instant (~1 s) Google Calendar push sync is configured on the VPS.
+    func googleCalendarStatus(timeout: TimeInterval = 15) async throws -> VPSGoogleCalendarStatus {
+        try await json(VPSGoogleCalendarStatus.self, "GET", "/v1/calendar/gcal-status", timeout: timeout)
+    }
+
+    /// `POST /v1/calendar/gcal-sync`: reconciles supervisions immediately into Google Calendar (~1 s push).
+    @discardableResult
+    func syncGoogleCalendarSupervisions(
+        _ supervisions: [VPSSupervisionWireEvent],
+        timeout: TimeInterval = 25
+    ) async throws -> VPSGoogleCalendarSyncResponse {
+        let payload = VPSGoogleCalendarSyncRequest(supervisions: Array(supervisions.prefix(2_000)))
+        return try await json(
+            VPSGoogleCalendarSyncResponse.self, "POST", "/v1/calendar/gcal-sync",
+            body: .data(try JSONCoding.encode(payload, pretty: false)),
+            headers: ["Content-Type": "application/json"],
+            timeout: timeout
+        )
+    }
+
     /// `POST /v1/audio/transcribe`: transcribes recorded audio (`.m4a`/`.wav`/`.webm`) into clean text.
     func transcribeAudio(
         data: Data,

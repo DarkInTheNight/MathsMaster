@@ -1142,34 +1142,65 @@ struct PlannerView: View {
 
     private var googleCalendarSyncCard: some View {
         let configured = VPSConnection.shared.isConfigured
+        let gcalReady = scheduleStore.gcalStatus?.configured == true
+
         return Panel {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .center, spacing: 10) {
-                    Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: gcalReady ? "bolt.circle.fill" : "arrow.triangle.2.circlepath.circle.fill")
                         .font(.title2)
-                        .foregroundStyle(Theme.easy)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Sync Supervisions to Google Calendar")
-                            .font(.headline)
-                        Text(googleSyncSubtitle(configured: configured))
+                        .foregroundStyle(gcalReady ? Theme.good : Theme.easy)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text("Sync Supervisions to Google Calendar")
+                                .font(.headline)
+                            if configured {
+                                if gcalReady {
+                                    Text("Instant Google Calendar Sync (1s push)")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(Theme.good)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(Theme.good.opacity(0.14), in: Capsule())
+                                } else {
+                                    Text("Not set up yet — using .ics feed")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(Theme.ink2)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(Theme.surface2, in: Capsule())
+                                }
+                            }
+                        }
+                        Text(googleSyncSubtitle(configured: configured, gcalReady: gcalReady))
                             .font(.caption)
                             .foregroundStyle(Theme.ink2)
                     }
                     Spacer()
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("1. Open Google Calendar on the web")
-                    Text("2. Click Other calendars (+) → From URL")
-                    Text("3. Paste the feed URL and click Add calendar")
-                }
-                .font(.caption)
-                .foregroundStyle(Theme.ink2)
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-
+                // Primary instant push action + live delta summary
                 HStack(spacing: 10) {
+                    Button {
+                        Task {
+                            _ = await scheduleStore.syncSupervisionsNow()
+                            _ = await scheduleStore.pushSupervisionsToGoogleCalendar(silent: false)
+                        }
+                    } label: {
+                        if scheduleStore.isPushingGCal || scheduleStore.isSyncingSupervisions {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.mini)
+                                Text("Syncing…")
+                            }
+                        } else {
+                            Label("Sync to Google Calendar now", systemImage: gcalReady ? "bolt.fill" : "arrow.clockwise")
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(gcalReady ? Theme.good : Theme.accent)
+                    .controlSize(.small)
+                    .disabled(!configured || scheduleStore.isPushingGCal || scheduleStore.isSyncingSupervisions)
+
                     Button {
                         Task { await copyGoogleCalendarFeedURL() }
                     } label: {
@@ -1179,51 +1210,77 @@ struct PlannerView: View {
                                 Text("Fetching URL…")
                             }
                         } else if copiedFeedURL {
-                            Label("Copied Feed URL", systemImage: "checkmark")
+                            Label("Copied .ics URL", systemImage: "checkmark")
                         } else {
-                            Label("Copy Feed URL", systemImage: "doc.on.doc")
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(!configured || copyingFeedURL)
-
-                    Button {
-                        Task { _ = await scheduleStore.syncSupervisionsNow() }
-                    } label: {
-                        if scheduleStore.isSyncingSupervisions {
-                            HStack(spacing: 6) {
-                                ProgressView().controlSize(.mini)
-                                Text("Syncing…")
-                            }
-                        } else {
-                            Label("Sync now", systemImage: "arrow.clockwise")
+                            Label("Copy .ics Feed URL", systemImage: "doc.on.doc")
                         }
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .disabled(!configured || scheduleStore.isSyncingSupervisions)
+                    .disabled(!configured || copyingFeedURL)
                 }
 
-                if let err = feedError ?? scheduleStore.supervisionsSyncError {
+                if let delta = scheduleStore.lastGCalSyncSummary {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(Theme.good)
+                        Text(delta)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.good)
+                        if let at = scheduleStore.lastGCalSyncAt {
+                            Text("· \(at.formatted(.relative(presentation: .named)))")
+                                .font(.caption)
+                                .foregroundStyle(Theme.ink2)
+                        }
+                    }
+                }
+
+                if let err = feedError ?? scheduleStore.gcalSyncError ?? scheduleStore.supervisionsSyncError {
                     Text(err)
                         .font(.caption)
                         .foregroundStyle(Theme.again)
                 }
+
+                // .ics subscription fallback instructions
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(gcalReady ? "Fallback .ics feed (optional):" : "Subscribe via .ics feed:")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.ink)
+                    Text("1. Open Google Calendar on the web")
+                    Text("2. Click Other calendars (+) → From URL")
+                    Text("3. Paste the feed URL and click Add calendar")
+                }
+                .font(.caption)
+                .foregroundStyle(Theme.ink2)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
+        }
+        .task {
+            await scheduleStore.refreshGoogleCalendarStatus()
         }
     }
 
-    private func googleSyncSubtitle(configured: Bool) -> String {
+    private func googleSyncSubtitle(configured: Bool, gcalReady: Bool) -> String {
         guard configured else {
-            return "Connect your MathsMaster server in Settings to enable auto-syncing supervisions."
+            return "Connect your MathsMaster server in Settings to enable instant Google Calendar sync."
         }
         let count = scheduleStore.supervisionCount
+        let countLabel = "\(count) supervision\(count == 1 ? "" : "s")"
+        if gcalReady {
+            let calName = scheduleStore.gcalStatus?.calendarName.map { " → \($0)" } ?? ""
+            if let synced = scheduleStore.lastGCalSyncAt {
+                return "\(countLabel)\(calName) · Last pushed \(synced.formatted(.relative(presentation: .named)))"
+            }
+            return "\(countLabel)\(calName) · Auto-pushes in ~1 s whenever you add, move, or delete a supervision."
+        }
         if let synced = scheduleStore.lastSupervisionsSyncAt {
             let when = synced.formatted(.relative(presentation: .named))
-            return "\(count) supervision\(count == 1 ? "" : "s") · Last synced \(when)"
+            return "\(countLabel) · .ics feed updated \(when)"
         }
-        return "\(count) supervision\(count == 1 ? "" : "s") auto-sync whenever you add or edit one."
+        return "\(countLabel) auto-update the .ics feed whenever you add or edit one."
     }
 
     private func copyGoogleCalendarFeedURL() async {
