@@ -31,6 +31,7 @@ struct SidebarView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
                     navRow("Today", systemImage: "sun.max", item: .today)
+                    navRow("Planner", systemImage: "calendar", item: .planner)
                     navRow("Cards", systemImage: "rectangle.on.rectangle.angled", item: .cards)
                     navRow("Search", systemImage: "magnifyingglass", item: .search)
                     navRow("Inbox", systemImage: "tray", item: .inbox, badge: inbox.pendingCardCount)

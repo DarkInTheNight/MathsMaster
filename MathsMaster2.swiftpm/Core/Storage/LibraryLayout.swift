@@ -6,6 +6,7 @@ enum LibraryLayout {
     static let manifestFile = "library.json"
     static let settingsFile = "settings.json"
     static let devicesFile = "devices.json"
+    static let scheduleFile = "schedule.json"
     static let coursesDir = "Courses"
     static let reviewsDir = "Reviews"
     static let inboxDir = "Inbox"

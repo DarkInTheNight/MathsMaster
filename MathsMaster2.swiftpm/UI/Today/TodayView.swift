@@ -21,6 +21,8 @@ struct TodayView: View {
 
                 ReviewHeroCard()
 
+                TodayScheduleFocusCard(selection: $selection)
+
                 upNext
 
                 continueSection
