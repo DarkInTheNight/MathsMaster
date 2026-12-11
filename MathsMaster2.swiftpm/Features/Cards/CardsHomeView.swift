@@ -49,6 +49,13 @@ struct CardsHomeView: View {
         }
         .background(Theme.background)
         .navigationTitle("Cards")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { showingAnkiImport = true } label: {
+                    Label("Import from Anki", systemImage: "square.and.arrow.down")
+                }
+            }
+        }
         .sheet(isPresented: $showingAnkiImport) { AnkiImportView() }
     }
 }
@@ -60,6 +67,7 @@ struct CourseDeckSummaryView: View {
     @Environment(DeleteActions.self) private var actions
     @Environment(\.openRoute) private var openRoute
     @State private var newCard: Card?
+    @State private var showingAnkiImport = false
 
     var body: some View {
         Panel {
@@ -72,6 +80,8 @@ struct CourseDeckSummaryView: View {
                         .foregroundStyle(Theme.ink2)
                 }
                 Spacer()
+                Button { showingAnkiImport = true } label: { Label("Import Anki", systemImage: "square.and.arrow.down") }
+                    .buttonStyle(.bordered)
                 Button { newCard = Card.new(courseID: course.id, front: "", back: "") } label: { Label("New", systemImage: "plus") }
                     .buttonStyle(.bordered)
                 Button("Browse") { openRoute(.cardBrowser(courseID: course.id)) }.buttonStyle(.bordered)
@@ -79,6 +89,7 @@ struct CourseDeckSummaryView: View {
         }
         .longPressDelete(actions.request(deckOf: course))
         .sheet(item: $newCard) { card in CardEditorView(card: card) { _ in } }
+        .sheet(isPresented: $showingAnkiImport) { AnkiImportView(preferredCourseID: course.id) }
     }
 }
 

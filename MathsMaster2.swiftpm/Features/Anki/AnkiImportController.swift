@@ -7,7 +7,7 @@ import Observation
 final class AnkiImportController {
     enum Phase: Equatable {
         case idle
-        case uploading(filename: String, bytes: Int)
+        case uploading(filename: String, sent: Int64, total: Int64)
         case converting(filename: String, line: String)
         /// The converted decks are here; waiting for the owner's choices.
         case choosing
@@ -76,39 +76,71 @@ final class AnkiImportController {
         filename = name
         result = nil
         choices = [:]
-        phase = .uploading(filename: name, bytes: 0)
+        phase = .uploading(filename: name, sent: 0, total: 0)
         task = Task { [weak self] in
             let temp = FileManager.default.temporaryDirectory.appendingPathComponent("anki-import-\(UUID().uuidString).\(ext)")
             defer { try? FileManager.default.removeItem(at: temp) }
-            // Copy out of the picker's security scope off the main actor (packages can be hundreds of MB).
-            let copied: Result<Int, Error> = await Task.detached {
+            // Copy out of the picker's security scope off the main actor using NSFileCoordinator
+            // so iCloud Drive files that aren't materialized yet download cleanly.
+            let copied: Result<Int64, Error> = await Task.detached {
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                return Result {
-                    try FileManager.default.copyItem(at: url, to: temp)
-                    return (try temp.resourceValues(forKeys: [.fileSizeKey])).fileSize ?? 0
+                var coordError: NSError?
+                var innerResult: Result<Int64, Error>?
+                NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordError) { readableURL in
+                    innerResult = Result {
+                        try FileManager.default.copyItem(at: readableURL, to: temp)
+                        return Int64((try temp.resourceValues(forKeys: [.fileSizeKey])).fileSize ?? 0)
+                    }
                 }
+                if let coordError { return .failure(coordError) }
+                return innerResult ?? .failure(CocoaError(.fileReadUnknown))
             }.value
             switch copied {
             case .failure(let error):
                 self?.phase = .failed("Couldn't read “\(name)”: \(error.localizedDescription)")
             case .success(let size):
-                self?.phase = .uploading(filename: name, bytes: size)
-                await self?.upload(temp, as: name, connection: connection)
+                self?.phase = .uploading(filename: name, sent: 0, total: size)
+                await self?.upload(temp, as: name, totalBytes: size, connection: connection)
             }
         }
     }
 
-    private func upload(_ file: URL, as name: String, connection: VPSConnection) async {
+    private func upload(_ file: URL, as name: String, totalBytes: Int64, connection: VPSConnection) async {
         do {
             let client = try connection.makeClient()
             self.client = client
-            var status = try await client.startImport(package: file, filename: name)
+            let uploadBox = ProgressBox { [weak self] p in
+                let sent = Int64((p.fraction ?? 0) * Double(totalBytes))
+                Task { @MainActor in
+                    if case .uploading = self?.phase {
+                        self?.phase = .uploading(filename: name, sent: sent, total: totalBytes)
+                    }
+                }
+            }
+            var status = try await client.startImport(package: file, filename: name) { sent, total in
+                let denom = max(total, totalBytes, 1)
+                let frac = min(1, max(0, Double(sent) / Double(denom)))
+                uploadBox.report(AnkiImportProgress(stage: "Uploading", fraction: frac))
+            }
             importID = status.id
+            var transientFailures = 0
             while !status.status.isFinished {
                 phase = .converting(filename: name, line: status.status == .queued ? "Waiting in the server's queue…" : "Converting on the server…")
                 try await Task.sleep(nanoseconds: 1_000_000_000)
-                status = try await client.importStatus(id: status.id)
+                do {
+                    status = try await client.importStatus(id: status.id)
+                    transientFailures = 0
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    let vps = VPSError.from(error)
+                    if vps.isTransient && transientFailures < 5 {
+                        transientFailures += 1
+                    } else {
+                        throw error
+                    }
+                }
             }
             guard status.status == .succeeded else {
                 phase = .failed(status.error?.message ?? "The server couldn't convert “\(name)”.")
@@ -128,10 +160,16 @@ final class AnkiImportController {
     }
 
     /// Sets the default choice for every deck (called once the result is in, by the view).
-    func prepareChoices(courses: [Course]) {
+    func prepareChoices(courses: [Course], preferredCourseID: UUID? = nil) {
         guard let result else { return }
+        let deckCount = result.decks.count
         for deck in result.decks where choices[deck.id] == nil {
-            let suggestion = AnkiDeckMapping.suggest(deck: deck, courses: courses)
+            let suggestion = AnkiDeckMapping.suggest(
+                deck: deck,
+                courses: courses,
+                preferredCourseID: preferredCourseID,
+                deckCount: deckCount
+            )
             var newName = deck.shortName
             if case .new(let n) = suggestion { newName = n }
             choices[deck.id] = Choice(destination: suggestion, newName: newName)

@@ -220,6 +220,63 @@ private func readDeck(_ io: DirIO) async throws -> DeckFile {
         #expect(AnkiDeckMapping.suggest(deck: deck("Part IB::linear  algebra", nil), courses: [la, methods]) == .existing(la.id))
         #expect(AnkiDeckMapping.suggest(deck: deck("IB::Complex Methods", nil), courses: [la, methods]) == .new(name: "Complex Methods"))
         #expect(AnkiDeckMapping.suggest(deck: deck("Methods", nil), courses: [course("Methods", archived: true)]) == .new(name: "Methods"))
+
+        // Opening Anki import from a specific course page targets that course for single-deck or Default imports,
+        // while an explicit name match to another course still wins.
+        #expect(AnkiDeckMapping.suggest(deck: deck("My Revision Deck", nil), courses: [la, methods], preferredCourseID: methods.id, deckCount: 1) == .existing(methods.id))
+        #expect(AnkiDeckMapping.suggest(deck: deck("Default", nil), courses: [la, methods], preferredCourseID: methods.id, deckCount: 3) == .existing(methods.id))
+        #expect(AnkiDeckMapping.suggest(deck: deck("IB::Linear Algebra", nil), courses: [la, methods], preferredCourseID: methods.id, deckCount: 1) == .existing(la.id))
+        #expect(AnkiDeckMapping.suggest(deck: deck("Complex Methods", nil), courses: [la, methods], preferredCourseID: methods.id, deckCount: 2) == .new(name: "Complex Methods"))
+    }
+
+    @Test func sm2ReviewHistoryWithLapsesAndIntervalsReplaysWithoutClobbering() async throws {
+        let io = DirIO(root: tempDir())
+        let existingCard = Card.new(courseID: courseID, front: "Existing card", back: "Keep me")
+        try await io.write(try JSONCoding.encode(DeckFile(courseID: courseID, cards: [existingCard])), to: "Courses/Methods/cards.json")
+
+        let cardID = UUID(uuidString: "44444444-4444-5444-8444-444444444444")!
+        let json = #"""
+        {
+          "decks": [{"id": "42", "name": "SM2::Methods", "cardCount": 1, "reviewCount": 5}],
+          "cards": [{
+            "id": "\#(cardID.uuidString)",
+            "deck": "42",
+            "front": "State Fourier inversion for \\(f \\in L^1(\\mathbb{R})\\).",
+            "back": "\\[f(x) = \\frac{1}{2\\pi} \\int_{-\\infty}^{\\infty} \\hat{f}(k) e^{ikx}\\,dk\\]<br><img src=\"fourier%20plot.png\">",
+            "tags": ["fourier", "sm2"],
+            "anki": {"type": "review", "intervalDays": 18, "easeFactor": 2.35, "reps": 5, "lapses": 1}
+          }],
+          "reviews": [
+            {"id": "55555555-0000-5000-8000-000000000001", "card": "\#(cardID.uuidString)", "t": "2026-08-01T09:00:00Z", "rating": 3, "ms": 12000, "kind": "learn", "source": "anki", "anki": {"revlogId": 1, "intervalSeconds": 600}},
+            {"id": "55555555-0000-5000-8000-000000000002", "card": "\#(cardID.uuidString)", "t": "2026-08-01T09:15:00Z", "rating": 3, "ms": 9000, "kind": "learn", "source": "anki", "anki": {"revlogId": 2, "intervalDays": 1}},
+            {"id": "55555555-0000-5000-8000-000000000003", "card": "\#(cardID.uuidString)", "t": "2026-08-03T09:00:00Z", "rating": 3, "ms": 15000, "kind": "review", "source": "anki", "anki": {"revlogId": 3, "intervalDays": 6}},
+            {"id": "55555555-0000-5000-8000-000000000004", "card": "\#(cardID.uuidString)", "t": "2026-08-10T09:00:00Z", "rating": 1, "ms": 22000, "kind": "review", "source": "anki", "anki": {"revlogId": 4, "intervalSeconds": 600}},
+            {"id": "55555555-0000-5000-8000-000000000005", "card": "\#(cardID.uuidString)", "t": "2026-08-10T09:12:00Z", "rating": 3, "ms": 10000, "kind": "relearn", "source": "anki", "anki": {"revlogId": 5, "intervalDays": 4}}
+          ],
+          "media": [{"name": "fourier plot.png", "size": 8, "referencedBy": ["\#(cardID.uuidString)"]}]
+        }
+        """#
+
+        let result = try AnkiImportResult.decode(Data(json.utf8))
+        let summary = try await AnkiImporter.apply(result, targets: ["42": target], installID: "ipad0001", io: io, fetchMedia: { name in
+            #expect(name == "fourier plot.png")
+            return png
+        })
+        #expect(summary.cardsAdded == 1 && summary.reviewsAdded == 5 && summary.mediaStored == 1 && summary.mediaFailed == 0)
+
+        let deck = try await readDeck(io)
+        #expect(deck.cards.count == 2)
+        #expect(deck.cards.contains { $0.id == existingCard.id })
+        #expect(try await io.read("Courses/Methods/cards-media/fourier plot.png") == png)
+
+        let replayed = FSRS(FSRSParameters()).replay(try await allReviews(io))
+        let state = try #require(replayed[cardID])
+        #expect(state.reps == 5)
+        #expect(state.lapses == 1)
+        #expect(state.phase == .review)
+        #expect(state.intervalDays >= 1)
+        #expect((state.stability ?? 0) > 0)
+        #expect((state.due ?? .distantPast) > (state.lastReview ?? .distantFuture))
     }
 
     @Test func largeDeckImportsWithProgress() async throws {

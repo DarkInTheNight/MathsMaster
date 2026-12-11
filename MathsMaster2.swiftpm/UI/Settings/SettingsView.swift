@@ -4,6 +4,7 @@ struct SettingsView: View {
     @Environment(LibraryStore.self) private var library
     @State private var confirmForget = false
     @State private var showingDiagnostics = false
+    @State private var showingAnkiImport = false
 
     private struct TermYear { var startYear: Int; var title: String; var terms: [Term]; var estimated: Bool }
 
@@ -30,6 +31,11 @@ struct SettingsView: View {
                 LabeledContent("Documents", value: "\(library.allDocuments.count)")
                 NavigationLink { RecentlyDeletedView() } label: {
                     Label("Recently Deleted", systemImage: "trash")
+                }
+                Button {
+                    showingAnkiImport = true
+                } label: {
+                    Label("Import from Anki…", systemImage: "square.and.arrow.down")
                 }
                 Button("Rescan library") {
                     Task { await library.rescanAll() }
@@ -88,6 +94,9 @@ struct SettingsView: View {
         }
         .sheet(isPresented: $showingDiagnostics) {
             NavigationStack { DiagnosticsView() }
+        }
+        .sheet(isPresented: $showingAnkiImport) {
+            AnkiImportView()
         }
     }
 
