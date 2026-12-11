@@ -121,7 +121,8 @@ enum ScratchpadPencilTapAction: Equatable, Sendable {
 /// Pure, Foundation-only state for the flashcard attempt scratchpad.
 struct ScratchpadState: Equatable, Sendable {
     var tool: ScratchpadTool = .pen
-    var previousInkingTool: ScratchpadTool = .pen
+    var previousTool: ScratchpadTool = .eraser
+    var lastInkingTool: ScratchpadTool = .pen
     var colour: ScratchpadColour = .ink
     var width: ScratchpadWidth = .medium
     var inputMode: ScratchpadInputMode = .anyInput
@@ -134,12 +135,11 @@ struct ScratchpadState: Equatable, Sendable {
     }
 
     mutating func selectTool(_ newTool: ScratchpadTool) {
-        if tool.isInking && newTool != tool {
-            previousInkingTool = tool
-        }
+        guard newTool != tool else { return }
+        previousTool = tool
         tool = newTool
         if newTool.isInking {
-            previousInkingTool = newTool
+            lastInkingTool = newTool
         }
     }
 
@@ -147,14 +147,16 @@ struct ScratchpadState: Equatable, Sendable {
     mutating func selectColour(_ newColour: ScratchpadColour) {
         colour = newColour
         if tool == .eraser {
-            tool = previousInkingTool.isInking ? previousInkingTool : .pen
+            previousTool = .eraser
+            tool = lastInkingTool.isInking ? lastInkingTool : .pen
         }
     }
 
     mutating func selectWidth(_ newWidth: ScratchpadWidth) {
         width = newWidth
         if tool == .eraser {
-            tool = previousInkingTool.isInking ? previousInkingTool : .pen
+            previousTool = .eraser
+            tool = lastInkingTool.isInking ? lastInkingTool : .pen
         }
     }
 
@@ -167,21 +169,26 @@ struct ScratchpadState: Equatable, Sendable {
         switch action {
         case .switchEraser:
             if tool == .eraser {
-                tool = previousInkingTool.isInking ? previousInkingTool : .pen
+                previousTool = .eraser
+                tool = lastInkingTool.isInking ? lastInkingTool : .pen
             } else {
-                previousInkingTool = tool
+                previousTool = tool
+                lastInkingTool = tool
                 tool = .eraser
             }
         case .switchPrevious:
-            if tool == .eraser {
-                tool = previousInkingTool.isInking ? previousInkingTool : .pen
-            } else if previousInkingTool != tool && previousInkingTool.isInking {
-                let current = tool
-                tool = previousInkingTool
-                previousInkingTool = current
+            let target: ScratchpadTool
+            if previousTool != tool {
+                target = previousTool
+            } else if tool == .eraser {
+                target = lastInkingTool.isInking ? lastInkingTool : .pen
             } else {
-                previousInkingTool = tool
-                tool = .eraser
+                target = .eraser
+            }
+            previousTool = tool
+            tool = target
+            if target.isInking {
+                lastInkingTool = target
             }
         case .ignore:
             break
