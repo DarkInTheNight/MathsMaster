@@ -6,15 +6,17 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 from typing import Any, Literal, Optional, Union
 
 from fastapi import Depends, FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import __version__
 from .anki import AnkiImportError
+from .audio import AudioError, AudioTranscriber
 from .auth import Device, TokenStore
 from .claude.jobs import JobManager
 from .claude.runner import ClaudeRunner, FakeRunner, RunnerRouter
@@ -32,12 +34,39 @@ from .outline import (
     extract_outline_from_text,
     outline_available,
 )
+from .schedule import ScheduleAssistant, ScheduleError, SupervisionsStore, fetch_ical_url
 from .sheets import SheetDetectError, SheetDetector
 from .solutions import SolutionsError, SolutionsStore, normalize_sheet_hash
 from .study import StudyAssistant, StudyError
 from .util import BadPath, resolve_under, valid_id
 
 log = logging.getLogger("mathsmaster")
+
+
+class _RedactCalendarTokenFilter(logging.Filter):
+    _PAT = re.compile(r"([?&]token=)[^&\s\"']+")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str) and "token=" in record.msg:
+            record.msg = self._PAT.sub(r"\1[REDACTED]", record.msg)
+        if record.args:
+            if isinstance(record.args, tuple):
+                record.args = tuple(
+                    self._PAT.sub(r"\1[REDACTED]", a) if isinstance(a, str) and "token=" in a else a
+                    for a in record.args
+                )
+            elif isinstance(record.args, dict):
+                record.args = {
+                    k: (self._PAT.sub(r"\1[REDACTED]", v) if isinstance(v, str) and "token=" in v else v)
+                    for k, v in record.args.items()
+                }
+        return True
+
+
+def _install_access_log_redaction() -> None:
+    access_logger = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, _RedactCalendarTokenFilter) for f in access_logger.filters):
+        access_logger.addFilter(_RedactCalendarTokenFilter())
 
 
 class ApiError(Exception):
@@ -297,6 +326,44 @@ class DocExtractOutlineIn(BaseModel):
     outlineText: Optional[str] = Field(None, max_length=500000, description="Optional raw outline/TOC text to parse")
 
 
+class AudioTranscribeIn(BaseModel):
+    mediaType: str = Field(..., description="audio/m4a, audio/mp4, audio/wav, or audio/webm")
+    data: str = Field(..., description="Base64-encoded audio payload (≤ 15 MB decoded)")
+    contextHint: Optional[str] = Field(None, max_length=1000, description="Optional domain hint (e.g. course name, schedule, search)")
+
+
+class ScheduleCourseIn(BaseModel):
+    id: str = Field(..., min_length=1, max_length=128)
+    name: str = Field(..., min_length=1, max_length=200)
+
+
+class SupervisionEventIn(BaseModel):
+    id: str = Field(..., min_length=1, max_length=128, description="Stable supervision event ID")
+    title: str = Field(..., min_length=1, max_length=300, description="Supervision title")
+    courseId: Optional[str] = Field(None, max_length=128, description="Optional course ID")
+    start: str = Field(..., min_length=1, max_length=64, description="ISO 8601 start timestamp")
+    end: str = Field(..., min_length=1, max_length=64, description="ISO 8601 end timestamp")
+    location: Optional[str] = Field(None, max_length=300, description="Optional room / college location")
+    notes: Optional[str] = Field(None, max_length=2000, description="Optional supervision notes")
+
+
+class ScheduleApplyNaturalIn(BaseModel):
+    instruction: str = Field(..., min_length=1, max_length=4000, description="Natural-language instruction to add, move, swap, or cancel supervisions")
+    nowISO: Optional[str] = Field(None, max_length=64, description="Current ISO 8601 timestamp (defaults to server UTC now)")
+    timezone: str = Field("Europe/London", max_length=100, description="IANA timezone name for resolving relative dates")
+    courses: list[ScheduleCourseIn] = Field(default_factory=list, max_length=200)
+    existingSupervisions: list[SupervisionEventIn] = Field(default_factory=list, max_length=500)
+
+
+class ScheduleFetchICalIn(BaseModel):
+    url: str = Field(..., min_length=1, max_length=2048, description="Public https:// .ical or .ics feed URL")
+
+
+class SupervisionsPutIn(BaseModel):
+    events: Optional[list[SupervisionEventIn]] = Field(None, max_length=2000, description="Full list of supervision events (lectures excluded)")
+    supervisions: Optional[list[SupervisionEventIn]] = Field(None, max_length=2000, description="Alias for events")
+
+
 # ----------------------------------------------------------------------------- app
 
 def make_router(settings: Settings, runner: ClaudeRunner | RunnerRouter | None = None) -> RunnerRouter:
@@ -315,6 +382,7 @@ def create_app(
     pdf_tools: PdfTools | None = None,
 ) -> FastAPI:
     settings.data_dir.mkdir(parents=True, exist_ok=True)
+    _install_access_log_redaction()
     router = make_router(settings, runner)
     tokens = TokenStore(settings.tokens_path)
     mirror = Mirror(settings.mirror_dir, settings.data_dir / "mirror-index.json",
@@ -327,6 +395,9 @@ def create_app(
     sheets = SheetDetector(settings, router)
     study = StudyAssistant(settings, router, solutions=solutions)
     coaching = CoachingAssistant(settings, router)
+    audio = AudioTranscriber(settings, router)
+    schedule = ScheduleAssistant(settings, router)
+    supervisions = SupervisionsStore(settings.supervisions_path, settings.calendar_token_path)
 
     async def run_housekeeping() -> dict[str, int]:
         trash = await asyncio.to_thread(mirror.purge_trash)
@@ -361,8 +432,8 @@ def create_app(
     app = FastAPI(
         title="MathsMaster VPS API",
         version=__version__,
-        description="Backup mirror, Anki import and AI jobs/threads/sheets/study for the MathsMaster app. "
-        "All /v1 endpoints except /v1/health need `Authorization: Bearer <device token>`. See server/API.md.",
+        description="Backup mirror, Anki import, voice transcription, supervision scheduling, and AI jobs/threads/sheets/study for the MathsMaster app. "
+        "All /v1 endpoints except /v1/health and /v1/calendar/supervisions.ics (secret query token) need `Authorization: Bearer <device token>`. See server/API.md.",
         lifespan=lifespan,
     )
     app.state.settings = settings
@@ -372,6 +443,10 @@ def create_app(
     app.state.sheets = sheets
     app.state.study = study
     app.state.coaching = coaching
+    app.state.audio = audio
+    app.state.schedule = schedule
+    app.state.supervisions = supervisions
+    app.state.ical_fetcher = fetch_ical_url
     app.state.solutions = solutions
     app.state.imports = imports
     app.state.tokens = tokens
@@ -420,6 +495,14 @@ def create_app(
     async def _solutions_error(_req, exc: SolutionsError):
         return _err(exc.status, exc.code, exc.message)
 
+    @app.exception_handler(AudioError)
+    async def _audio_error(_req, exc: AudioError):
+        return _err(exc.status, exc.code, exc.message)
+
+    @app.exception_handler(ScheduleError)
+    async def _schedule_error(_req, exc: ScheduleError):
+        return _err(exc.status, exc.code, exc.message)
+
     @app.exception_handler(AnkiImportError)
     async def _anki_error(_req, exc: AnkiImportError):
         return _err(413 if exc.code == "too_large" else 400, exc.code, exc.message)
@@ -464,6 +547,9 @@ def create_app(
             "socraticHints": summary["socraticHints"],
             "coaching": summary["coaching"],
             "docOutline": outline_available(),
+            "voiceTranscribe": audio.available(),
+            "scheduleAI": summary["scheduleAI"],
+            "supervisionsFeed": True,
         }
 
     # ------------------------------------------------------------------ mirror
@@ -781,6 +867,68 @@ def create_app(
 
         entries = await asyncio.to_thread(extract_outline_from_text, body.outlineText or "")
         return {"entries": entries, "source": "outline_text" if entries else "none", "pageCount": 0}
+
+    # ------------------------------------------------------------------ audio
+    @app.post("/v1/audio/transcribe", tags=["audio"],
+              summary="Maths-aware voice transcription via Gemini REST API (when configured) or fast agy lane")
+    async def audio_transcribe(body: AudioTranscribeIn, dev: Device = Depends(device)):
+        return await audio.transcribe(
+            media_type=body.mediaType,
+            data=body.data,
+            context_hint=body.contextHint,
+        )
+
+    # ------------------------------------------------------------------ schedule & calendar
+    @app.post("/v1/schedule/apply-natural", tags=["schedule"],
+              summary="Parse a natural-language supervision schedule instruction into add/update/delete operations")
+    async def schedule_apply_natural(body: ScheduleApplyNaturalIn, dev: Device = Depends(device)):
+        return await schedule.apply_natural(
+            instruction=body.instruction,
+            now_iso_str=body.nowISO,
+            timezone_name=body.timezone,
+            courses=[c.model_dump() for c in body.courses],
+            existing_supervisions=[s.model_dump() for s in body.existingSupervisions],
+        )
+
+    @app.post("/v1/schedule/fetch-ical", tags=["schedule"],
+              summary="Fetch a public https:// .ical/.ics URL with SSRF protection (timeout 20s, max 5 MB)")
+    async def schedule_fetch_ical(body: ScheduleFetchICalIn, dev: Device = Depends(device)):
+        return await app.state.ical_fetcher(body.url)
+
+    @app.put("/v1/calendar/supervisions", tags=["calendar"],
+             summary="Save supervision events for the Google Calendar .ics feed (no lectures)")
+    async def calendar_put_supervisions(body: SupervisionsPutIn, dev: Device = Depends(device)):
+        if body.events is not None:
+            raw_events = [e.model_dump() for e in body.events]
+        elif body.supervisions is not None:
+            raw_events = [e.model_dump() for e in body.supervisions]
+        else:
+            raise ScheduleError(400, "bad_request", "provide an events array")
+        return await asyncio.to_thread(supervisions.save_events, raw_events)
+
+    @app.get("/v1/calendar/supervisions-feed-info", tags=["calendar"],
+             summary="Get the secret feedPath and eventCount for subscribing in Google Calendar")
+    async def calendar_supervisions_feed_info(dev: Device = Depends(device)):
+        return await asyncio.to_thread(supervisions.feed_info)
+
+    @app.get(
+        "/v1/calendar/supervisions.ics",
+        tags=["calendar"],
+        summary="Public RFC 5545 .ics feed of supervisions gated by secret query token",
+        responses={200: {"content": {"text/calendar": {}}, "description": "RFC 5545 iCalendar feed"}},
+    )
+    async def calendar_supervisions_ics(token: Optional[str] = Query(None, description="Secret calendar feed token")):
+        if not await asyncio.to_thread(supervisions.verify_token, token):
+            raise ApiError(401, "unauthorized", "missing or invalid calendar token")
+        ics = await asyncio.to_thread(supervisions.render_ics)
+        return Response(
+            content=ics,
+            media_type="text/calendar; charset=utf-8",
+            headers={
+                "Content-Disposition": 'inline; filename="supervisions.ics"',
+                "Cache-Control": "no-cache, no-store, must-revalidate",
+            },
+        )
 
     # ------------------------------------------------------------------ jobs
     def job_view(job: dict) -> dict:

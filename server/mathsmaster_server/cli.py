@@ -123,6 +123,10 @@ def _doctor(settings: Settings, live: bool) -> int:
     threads_lane = router.resolve("threads")
     fast_lane = router.resolve("fast")
     print(f"  info active lanes: jobs={jobs_lane.provider}({jobs_lane.model}), threads={threads_lane.provider}({threads_lane.model}), fast={fast_lane.provider}({fast_lane.model})")
+    if settings.gemini_api_key.strip():
+        print(f"  info voice transcription: Gemini REST API ({settings.gemini_transcribe_model})")
+    else:
+        print(f"  info voice transcription: fast runner ({fast_lane.provider}/{fast_lane.model}, $0-extra default)")
     active_avail = router.available_for("jobs")
     line(active_avail, f"active jobs runner ({jobs_lane.provider}) is available")
     if live and active_avail:
