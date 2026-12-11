@@ -66,6 +66,12 @@ class Settings:
     threads_runner: str = "claude"
     fast_runner: str = "claude"
 
+    # Optional direct Gemini REST API for ultra-fast voice transcription (~1-2s).
+    # When empty (default, $0-extra), voice transcription uses the fast `agy` runner.
+    gemini_api_key: str = ""
+    gemini_transcribe_model: str = "gemini-2.5-flash"
+    audio_timeout_s: int = 45
+
     job_timeout_s: int = 6 * 3600
     thread_timeout_s: int = 30 * 60
     sheets_timeout_s: int = 45
@@ -92,6 +98,14 @@ class Settings:
     @property
     def solutions_dir(self) -> Path:
         return self.data_dir / "solutions"
+
+    @property
+    def supervisions_path(self) -> Path:
+        return self.data_dir / "supervisions.json"
+
+    @property
+    def calendar_token_path(self) -> Path:
+        return self.data_dir / "calendar_token.txt"
 
     @property
     def tokens_path(self) -> Path:
@@ -146,6 +160,9 @@ class Settings:
             jobs_runner=_runner_choice("MM_JOBS_RUNNER", "auto"),
             threads_runner=_runner_choice("MM_THREADS_RUNNER", "auto"),
             fast_runner=_runner_choice("MM_FAST_RUNNER", "auto"),
+            gemini_api_key=_str("MM_GEMINI_API_KEY", ""),
+            gemini_transcribe_model=_str("MM_GEMINI_TRANSCRIBE_MODEL", "gemini-2.5-flash"),
+            audio_timeout_s=_int("MM_AUDIO_TIMEOUT_S", 45),
             job_timeout_s=_int("MM_JOB_TIMEOUT_S", 6 * 3600),
             thread_timeout_s=_int("MM_THREAD_TIMEOUT_S", 30 * 60),
             sheets_timeout_s=_int("MM_SHEETS_TIMEOUT_S", 45),

@@ -3,7 +3,7 @@
 This is the contract the iPad and iPhone apps code against. The machine-readable version is [`openapi.json`](openapi.json), generated from the code; a test keeps both in step. Design background: `docs/DESIGN.md` §4.8 (Anki import), §5 (Claude), §7.7 (VPS).
 
 - **Base URL:** whatever the owner sets up, e.g. `https://mathsmaster.example.ts.net` (Tailscale) or `https://mm.example.com` (Caddy). Every path starts with `/v1`.
-- **Auth:** `Authorization: Bearer mm_…`, one token per app install (see [Auth](#auth)). Only `GET /v1/health` is open.
+- **Auth:** `Authorization: Bearer mm_…`, one token per app install (see [Auth](#auth)). Only `GET /v1/health` is open; `GET /v1/calendar/supervisions.ics` uses a secret `?token=…` query parameter.
 - **Format:** JSON in UTF-8, except file bodies (raw bytes) and thread replies (server-sent events). Times are ISO 8601 UTC (`2026-11-22T09:14:03.120Z`).
 - **Errors** always look like `{"error": {"code": "guidelines_missing", "message": "…"}}` with a fitting HTTP status. Codes are listed in [Errors](#errors). The app should show the message and switch on the code.
 
@@ -17,11 +17,13 @@ This is the contract the iPad and iPhone apps code against. The machine-readable
 6. [AI study helpers](#ai-study-helpers)
 7. [AI coaching & blind practice](#ai-coaching--blind-practice)
 8. [Documents & PDF outlines](#documents--pdf-outlines)
-9. [Claude jobs](#claude-jobs)
-10. [Claude threads](#claude-threads)
-11. [Errors](#errors)
-12. [Limits](#limits)
-13. [Not yet](#not-yet)
+9. [Voice transcription](#voice-transcription)
+10. [Schedule & Google Calendar feed](#schedule--google-calendar-feed)
+11. [Claude jobs](#claude-jobs)
+12. [Claude threads](#claude-threads)
+13. [Errors](#errors)
+14. [Limits](#limits)
+15. [Not yet](#not-yet)
 
 ---
 
@@ -60,11 +62,14 @@ What the Settings → VPS screen shows.
   "solutionsCache": true,
   "socraticHints": true,
   "coaching": true,
-  "docOutline": true
+  "docOutline": true,
+  "voiceTranscribe": true,
+  "scheduleAI": true,
+  "supervisionsFeed": true
 }
 ```
 
-`library` / `guidelines`: whether `library.json` and `AI/card-guidelines.md` are in the mirror yet. Card generation needs both. `pdf.renderer`: poppler-utils is installed, so scanned PDFs can be read (below). `sheets.aiDetect`: whether fast vision-based example-sheet question detection (`POST /v1/sheets/detect-questions`) is available and which provider serves it (`agy` or `claude`). `aiStudy`: whether fast AI study endpoints (`POST /v1/cards/gather-topic`, `POST /v1/sheets/theory-cards`) are available. `solutionsCache`: whether hidden per-sheet `solutions.json` caching (`POST /v1/sheets/prepare-solutions`, `GET /v1/sheets/solutions-status`) is enabled. `socraticHints`: whether deeply Socratic multi-method hints (`POST /v1/sheets/hint`) are available. `coaching`: whether AI coaching & blind targeted practice endpoints (`POST /v1/coaching/blind-practice`, `POST /v1/coaching/evaluate-practice`) are available. `docOutline`: whether fast `pypdf` lecture outline extraction (`POST /v1/docs/extract-outline`) is available.
+`library` / `guidelines`: whether `library.json` and `AI/card-guidelines.md` are in the mirror yet. Card generation needs both. `pdf.renderer`: poppler-utils is installed, so scanned PDFs can be read (below). `sheets.aiDetect`: whether fast vision-based example-sheet question detection (`POST /v1/sheets/detect-questions`) is available and which provider serves it (`agy` or `claude`). `aiStudy`: whether fast AI study endpoints (`POST /v1/cards/gather-topic`, `POST /v1/sheets/theory-cards`) are available. `solutionsCache`: whether hidden per-sheet `solutions.json` caching (`POST /v1/sheets/prepare-solutions`, `GET /v1/sheets/solutions-status`) is enabled. `socraticHints`: whether deeply Socratic multi-method hints (`POST /v1/sheets/hint`) are available. `coaching`: whether AI coaching & blind targeted practice endpoints (`POST /v1/coaching/blind-practice`, `POST /v1/coaching/evaluate-practice`) are available. `docOutline`: whether fast `pypdf` lecture outline extraction (`POST /v1/docs/extract-outline`) is available. `voiceTranscribe`: whether maths-aware voice transcription (`POST /v1/audio/transcribe`) is available. `scheduleAI`: whether natural-language supervision scheduling (`POST /v1/schedule/apply-natural`) is available. `supervisionsFeed`: whether the Google Calendar supervision `.ics` feed endpoints (`/v1/calendar/supervisions*`) are enabled.
 
 ## Backup mirror
 
@@ -500,6 +505,164 @@ Response (`page` and `level` are 0-based):
 }
 ```
 
+## Voice transcription
+
+### `POST /v1/audio/transcribe`
+
+Maths-aware voice transcription recognising Cambridge Mathematical Tripos course names (*Topological Spaces*, *Markov Chains*, *Variational Principles*, *supo*, etc.) and mathematical terminology.
+
+- **Backend priority:**
+  1. If `MM_GEMINI_API_KEY` is configured on the VPS, calls the Gemini REST API (`MM_GEMINI_TRANSCRIBE_MODEL`, default `gemini-2.5-flash`) with inline audio for ~1–2 s transcription (falling back to the fast runner on transient/quota errors).
+  2. Otherwise (`$0-extra` default), stages the audio file in a temp dir and runs the fast `agy` lane (`gemini-4-hydrogen-low` reading the file via `read_file`).
+
+```json
+{
+  "mediaType": "audio/m4a",
+  "data": "<base64 audio, max 15 MB decoded>",
+  "contextHint": "supervision schedule"
+}
+```
+
+Supported `mediaType` values: `audio/m4a`, `audio/mp4`, `audio/wav`, `audio/webm`.
+
+Response:
+
+```json
+{
+  "provider": "agy",
+  "model": "gemini-4-hydrogen-low",
+  "durationMs": 1450,
+  "text": "Move my Probability supo from Tuesday 2pm to Thursday 4pm"
+}
+```
+
+## Schedule & Google Calendar feed
+
+### `POST /v1/schedule/apply-natural`
+
+Fast-lane (`agy` `gemini-4-hydrogen-low` + `--json-schema`, `auto` fallback to `claude`) parser that turns a natural-language supervision instruction (additions, reschedules, swaps, cancellations) into structured operations.
+
+```json
+{
+  "instruction": "move my Probability supo from Tuesday 2pm to Thursday 4pm and add Fluid Dynamics supo Monday 11am",
+  "nowISO": "2026-12-11T10:00:00Z",
+  "timezone": "Europe/London",
+  "courses": [
+    {"id": "c-prob", "name": "Probability"},
+    {"id": "c-fd", "name": "Fluid Dynamics"}
+  ],
+  "existingSupervisions": [
+    {
+      "id": "supo-1",
+      "title": "Probability Supervision",
+      "courseId": "c-prob",
+      "start": "2026-12-15T14:00:00Z",
+      "end": "2026-12-15T15:00:00Z",
+      "location": "CMS MR4"
+    }
+  ]
+}
+```
+
+Response:
+
+```json
+{
+  "provider": "agy",
+  "model": "gemini-4-hydrogen-low",
+  "durationMs": 980,
+  "summary": "Moved Probability Supervision to Thu 17 Dec 16:00 and added Fluid Dynamics Supervision Mon 14 Dec 11:00.",
+  "operations": [
+    {
+      "op": "update",
+      "eventId": "supo-1",
+      "title": "Probability Supervision",
+      "courseId": "c-prob",
+      "start": "2026-12-17T16:00:00Z",
+      "end": "2026-12-17T17:00:00Z",
+      "location": "CMS MR4",
+      "notes": null
+    },
+    {
+      "op": "add",
+      "eventId": null,
+      "title": "Fluid Dynamics Supervision",
+      "courseId": "c-fd",
+      "start": "2026-12-14T11:00:00Z",
+      "end": "2026-12-14T12:00:00Z",
+      "location": null,
+      "notes": null
+    }
+  ]
+}
+```
+
+### `POST /v1/schedule/fetch-ical`
+
+SSRF-safe helper that fetches a public `https://` `.ical`/`.ics` URL with `httpx` (20 s timeout, max 5 MB, up to 5 redirects; rejects non-HTTPS schemes and private/loopback/link-local/CGNAT IPs on the initial URL and every redirect hop).
+
+```json
+{
+  "url": "https://www.timetable.cam.ac.uk/ical/example.ics"
+}
+```
+
+Response:
+
+```json
+{
+  "ical": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n...",
+  "bytes": 18432
+}
+```
+
+### `PUT /v1/calendar/supervisions`
+
+Saves the owner's supervision events list (**supervisions only — no lectures**) to `/var/lib/mathsmaster/supervisions.json` and generates/persists a stable random `calendarToken` in `/var/lib/mathsmaster/calendar_token.txt` (chmod 600, never logged). Tracks per-event `SEQUENCE` numbers so moved/edited supervisions update cleanly in Google Calendar.
+
+```json
+{
+  "events": [
+    {
+      "id": "supo-1",
+      "title": "Probability Supervision",
+      "courseId": "c-prob",
+      "start": "2026-12-17T16:00:00Z",
+      "end": "2026-12-17T17:00:00Z",
+      "location": "CMS MR4",
+      "notes": "Sheet 3 Q1-Q6"
+    }
+  ]
+}
+```
+
+Response:
+
+```json
+{
+  "saved": 1,
+  "eventCount": 1,
+  "feedPath": "/v1/calendar/supervisions.ics?token=cal_…",
+  "updatedAt": "2026-12-11T22:50:00.000Z"
+}
+```
+
+### `GET /v1/calendar/supervisions-feed-info`
+
+Returns the stable subscription `feedPath` (generating `calendar_token.txt` on first call if needed) and current supervision `eventCount` so the iPad app can display a 1-tap copyable URL for Google Calendar (*Other calendars → From URL*).
+
+```json
+{
+  "feedPath": "/v1/calendar/supervisions.ics?token=cal_…",
+  "eventCount": 1,
+  "updatedAt": "2026-12-11T22:50:00.000Z"
+}
+```
+
+### `GET /v1/calendar/supervisions.ics`
+
+Public RFC 5545 `text/calendar; charset=utf-8` feed containing ONLY the user's supervisions (with stable `UID`s and incrementing `SEQUENCE`), gated by the secret `?token=<calendarToken>` query parameter verified in constant time (no Bearer header required; `401 unauthorized` if missing/invalid).
+
 ## Claude jobs
 
 Batch work (`generate_cards`, `enhance_cards`) and fast interactive helpers (`check_attempt`, `transcribe`, `explain`) run on separate queues so long PDF card-generation jobs never block attempt checking or handwriting transcription.
@@ -702,12 +865,12 @@ If a Claude Code session has been lost on the VPS (e.g. after moving servers), t
 | 400 | `bad_path` | path rejected (see Backup mirror) |
 | 400 | `hash_mismatch` | body doesn't match `X-Content-SHA256` |
 | 400 | `not_a_package`, `corrupt_package`, `empty_upload` | Anki upload problems (also appear as an import's `error`) |
-| 400 | `bad_attachment`, `too_many_attachments`, `attachment_required`, `card_required`, `empty_message`, `bad_intent`, `bad_thread_id`, `bad_course_id`, `bad_kind` | request problems |
+| 400 | `bad_attachment`, `bad_audio`, `bad_url`, `blocked_url`, `bad_event`, `bad_timestamp`, `too_many_events`, `too_many_attachments`, `attachment_required`, `card_required`, `empty_message`, `bad_intent`, `bad_thread_id`, `bad_course_id`, `bad_kind` | request problems |
 | 401 | `unauthorized` | missing/invalid/revoked token |
 | 404 | `not_found`, `not_ready`, `unknown_course` | |
 | 409 | `library_not_mirrored`, `course_not_mirrored`, `guidelines_missing` | sync first: Claude needs these files in the mirror |
 | 409 | `path_conflict`, `thread_busy`, `course_mismatch` | |
-| 413 | `too_large` | over `MM_MAX_UPLOAD_MB` (files/packages), `MM_MAX_JSON_BODY_MB` (40 MB JSON cap), 15 MB (sheet/theory pages), or 25 MB (attachments) |
+| 413 | `too_large` | over `MM_MAX_UPLOAD_MB` (files/packages), `MM_MAX_JSON_BODY_MB` (40 MB JSON cap), 15 MB (sheet/theory pages or voice audio), 5 MB (`.ical` fetch), or 25 MB (attachments) |
 | 422 | `invalid_request` | JSON body doesn't match the schema |
 
 Job/thread failure codes (in `job.error.code` or the `error` event): `claude_auth` (Claude Code isn't signed in on the VPS), `claude_limit` (subscription usage limit reached: try later), `claude_missing` (Claude Code not installed), `timeout`, `bad_output` (no valid result file after the fix rounds), `claude_error`, `pdf_renderer_missing`, `pdf_unreadable`, `cancelled`, `interrupted`, `internal_error`.
@@ -724,7 +887,8 @@ Job/thread failure codes (in `job.error.code` or the `error` event): `claude_aut
 | Concurrent thread replies | 2 | `MM_THREAD_CONCURRENCY` |
 | Job timeout | 6 h | `MM_JOB_TIMEOUT_S` |
 | Thread reply timeout | 30 min | `MM_THREAD_TIMEOUT_S` |
-| Sheet question-detection / study timeout | 45 s (120 s solve-first reasoning) | `MM_SHEETS_TIMEOUT_S`, `MM_STUDY_TIMEOUT_S`, `MM_REASONING_TIMEOUT_S` |
+| Sheet question-detection / study / audio timeout | 45 s (120 s solve-first reasoning) | `MM_SHEETS_TIMEOUT_S`, `MM_STUDY_TIMEOUT_S`, `MM_AUDIO_TIMEOUT_S`, `MM_REASONING_TIMEOUT_S` |
+| `.ical` URL fetch | 20 s timeout, 5 MB max, 5 redirects | — |
 | Runtime `agy` → `claude` fallback cooldown | 300 s | `MM_AGY_COOLDOWN_S` |
 | Fix rounds after failed checks | 2 | `MM_FIX_ROUNDS` |
 | Scanned PDFs: pages per AI chunk | 13 (Claude) / 18 (`agy`) | `MM_SCAN_CHUNK_PAGES`, `MM_SCAN_CHUNK_PAGES_AGY` |
