@@ -1,8 +1,8 @@
 import Foundation
 import Observation
 
-/// Manages `schedule.json` at the root of the library folder: imported `.ics` lectures,
-/// supervisions, exams, and planned study blocks.
+/// Manages `schedule.json` at the root of the library folder: imported `.ics` / `.ical` lectures,
+/// subscribed `.ical` URLs, supervisions, exams, and planned study blocks.
 ///
 /// iCloud safety: never overwrites an existing or evicted (`.schedule.json.icloud`) file
 /// that failed to read; merges any iCloud conflict copies before trashing them.
@@ -10,12 +10,19 @@ import Observation
 @Observable
 final class ScheduleStore {
     private(set) var events: [ScheduleEvent] = []
+    private(set) var icalURLs: [String] = []
     private(set) var loaded = false
+    private(set) var isRefreshingICal = false
+    private(set) var isSyncingSupervisions = false
+    private(set) var lastSupervisionsSyncAt: Date?
+    private(set) var cachedSupervisionsFeedURL: URL?
     var lastError: String?
     var lastImportSummary: ICSImportSummary?
+    var supervisionsSyncError: String?
 
     @ObservationIgnored private weak var library: LibraryStore?
     @ObservationIgnored private var unreadableSchedule = false
+    @ObservationIgnored private var backgroundSyncTask: Task<Void, Never>?
 
     // MARK: Loading & Persistence
 
@@ -53,6 +60,7 @@ final class ScheduleStore {
         }
 
         events = ScheduleMerge.sortEvents(file.events)
+        icalURLs = file.icalURLs
         loaded = true
         if mergedConflict {
             await persist()
@@ -81,6 +89,7 @@ final class ScheduleStore {
         let payload = ScheduleStoreFile(
             version: ScheduleStoreFile.currentVersion,
             events: ScheduleMerge.sortEvents(events),
+            icalURLs: icalURLs,
             updatedAt: Date()
         )
         do {
@@ -98,9 +107,13 @@ final class ScheduleStore {
         events.append(event)
         events = ScheduleMerge.sortEvents(events)
         await persist()
+        if event.kind == .supervision {
+            scheduleSupervisionsSyncInBackground()
+        }
     }
 
     func update(_ event: ScheduleEvent) async {
+        let wasSupervision = events.first(where: { $0.id == event.id })?.kind == .supervision
         if let index = events.firstIndex(where: { $0.id == event.id }) {
             events[index] = event
         } else {
@@ -108,11 +121,17 @@ final class ScheduleStore {
         }
         events = ScheduleMerge.sortEvents(events)
         await persist()
+        if event.kind == .supervision || wasSupervision {
+            scheduleSupervisionsSyncInBackground()
+        }
     }
 
     func delete(_ event: ScheduleEvent) async {
         events.removeAll { $0.id == event.id }
         await persist()
+        if event.kind == .supervision {
+            scheduleSupervisionsSyncInBackground()
+        }
     }
 
     func deleteImportedLectures() async {
@@ -120,7 +139,226 @@ final class ScheduleStore {
         await persist()
     }
 
-    // MARK: .ics Import
+    // MARK: Estimated Tripos Exam Dates
+
+    /// Adds estimated Cambridge Tripos Papers 1–4 for `part` and `examYear` without duplicating existing exams.
+    @discardableResult
+    func addEstimatedTriposExams(part: TriposPart, examYear: Int) async -> Int {
+        let generated = CambridgeExamEstimator.estimatedExams(part: part, examYear: examYear)
+        let merged = CambridgeExamEstimator.mergeEstimated(generated, into: events)
+        events = merged.events
+        await persist()
+        return merged.addedCount
+    }
+
+    // MARK: Live .ical URL Subscriptions
+
+    /// Validates, saves, and immediately fetches a new `.ical` subscription URL into `schedule.json`.
+    @discardableResult
+    func addICalURL(_ rawURL: String, courses: [Course]) async -> ICSImportSummary? {
+        lastError = nil
+        guard let normalized = ScheduleStoreFile.normalizedICalURL(rawURL) else {
+            lastError = "Enter a valid https:// or webcal:// .ical calendar URL."
+            return nil
+        }
+        if !icalURLs.contains(normalized) {
+            icalURLs = ScheduleStoreFile.deduplicatedURLs(icalURLs + [normalized])
+            await persist()
+        }
+        return await refreshICalFeeds(courses: courses)
+    }
+
+    func removeICalURL(_ urlString: String) async {
+        icalURLs.removeAll { $0 == urlString }
+        await persist()
+    }
+
+    /// Fetches all subscribed `.ical` URLs via direct `URLSession` (falling back to VPS `POST /v1/schedule/fetch-ical`)
+    /// and idempotently merges parsed lectures into `schedule.json`.
+    @discardableResult
+    func refreshICalFeeds(courses: [Course]) async -> ICSImportSummary? {
+        guard !icalURLs.isEmpty else {
+            lastError = "Add a Cambridge timetable .ical URL first."
+            return nil
+        }
+        guard !isRefreshingICal else { return nil }
+        isRefreshingICal = true
+        lastError = nil
+        defer { isRefreshingICal = false }
+
+        var allParsed: [ScheduleEvent] = []
+        var failedCount = 0
+        var lastFailureReason: String?
+
+        for urlString in icalURLs {
+            do {
+                let data = try await fetchICalPayload(urlString: urlString)
+                let parsed = ICSParser.parse(data: data, courses: courses)
+                allParsed.append(contentsOf: parsed)
+            } catch {
+                failedCount += 1
+                lastFailureReason = error.localizedDescription
+                AppLog.shared.error("Refreshing .ical feed failed: \(error.localizedDescription)")
+            }
+        }
+
+        if allParsed.isEmpty {
+            if failedCount > 0 {
+                lastError = "Couldn't refresh calendar feed\(icalURLs.count > 1 ? "s" : ""): \(lastFailureReason ?? "network error")"
+            } else {
+                lastError = "No calendar events were found in the subscribed .ical feed\(icalURLs.count > 1 ? "s" : "")."
+            }
+            return nil
+        }
+
+        let merged = ICSParser.mergeImported(allParsed, into: events)
+        events = merged.events
+        lastImportSummary = merged.summary
+        await persist()
+        if failedCount > 0 {
+            lastError = "Refreshed with \(failedCount) feed error(s): \(lastFailureReason ?? "check URL")"
+        }
+        AppLog.shared.info("Live .ical refresh: \(merged.summary.headline)")
+        return merged.summary
+    }
+
+    private func fetchICalPayload(urlString: String) async throws -> Data {
+        guard let url = URL(string: urlString) else {
+            throw URLError(.badURL)
+        }
+
+        // 1. Try direct URLSession fetch first.
+        var directError: Error?
+        do {
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+            req.setValue("text/calendar, text/plain, */*", forHTTPHeaderField: "Accept")
+            req.setValue("MathsMaster/0.16", forHTTPHeaderField: "User-Agent")
+            let (data, response) = try await URLSession.shared.data(for: req)
+            if let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+               let preview = String(data: data.prefix(2048), encoding: .utf8) ?? String(data: data.prefix(2048), encoding: .isoLatin1),
+               preview.uppercased().contains("BEGIN:VCALENDAR") {
+                return data
+            }
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            directError = NSError(
+                domain: "MathsMaster.ICal",
+                code: status,
+                userInfo: [NSLocalizedDescriptionKey: status > 0 ? "Calendar server returned HTTP \(status)." : "Response was not a valid .ical calendar."]
+            )
+        } catch {
+            directError = error
+        }
+
+        // 2. Fall back to VPS proxy (`POST /v1/schedule/fetch-ical`) when configured.
+        if VPSConnection.shared.isConfigured, urlString.lowercased().hasPrefix("https://") {
+            let client = try VPSConnection.shared.makeClient()
+            let proxyResp = try await client.fetchICal(url: urlString)
+            return Data(proxyResp.ical.utf8)
+        }
+
+        throw directError ?? URLError(.cannotLoadFromNetwork)
+    }
+
+    // MARK: AI Natural-Language Supervision Manager
+
+    /// Calls `POST /v1/schedule/apply-natural` to preview Add / Reschedule / Swap / Delete operations.
+    func proposeSupervisionChanges(
+        instruction: String,
+        courses: [Course]
+    ) async throws -> VPSScheduleApplyNaturalResponse {
+        let client = try VPSConnection.shared.makeClient()
+        let activeCourses = courses
+            .filter { !$0.archived }
+            .map { VPSScheduleCourseRef(course: $0) }
+        let supervisions = events
+            .filter { $0.kind == .supervision }
+            .map { VPSSupervisionWireEvent(event: $0) }
+        return try await client.applyNaturalSchedule(
+            instruction: instruction,
+            now: Date(),
+            timezone: TimeZone.current.identifier,
+            courses: activeCourses,
+            existingSupervisions: supervisions
+        )
+    }
+
+    /// Applies confirmed AI supervision operations, persists `schedule.json`, and syncs to Google Calendar feed.
+    @discardableResult
+    func applySupervisionChanges(
+        _ operations: [VPSScheduleOperation],
+        courses: [Course]
+    ) async -> (added: Int, updated: Int, deleted: Int) {
+        let result = ScheduleAIApplier.apply(operations: operations, to: events, courses: courses)
+        events = result.events
+        await persist()
+        if result.added > 0 || result.updated > 0 || result.deleted > 0 {
+            scheduleSupervisionsSyncInBackground()
+        }
+        return (result.added, result.updated, result.deleted)
+    }
+
+    // MARK: Auto-Sync Supervisions to Google Calendar (.ics Feed)
+
+    /// Automatically pushes supervisions to `PUT /v1/calendar/supervisions` in the background when VPS is configured.
+    func scheduleSupervisionsSyncInBackground() {
+        guard VPSConnection.shared.isConfigured else { return }
+        backgroundSyncTask?.cancel()
+        backgroundSyncTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await self.syncSupervisionsNow()
+        }
+    }
+
+    @discardableResult
+    func syncSupervisionsNow() async -> URL? {
+        guard VPSConnection.shared.isConfigured else { return nil }
+        isSyncingSupervisions = true
+        supervisionsSyncError = nil
+        defer { isSyncingSupervisions = false }
+
+        do {
+            let client = try VPSConnection.shared.makeClient()
+            let wire = events
+                .filter { $0.kind == .supervision }
+                .map { VPSSupervisionWireEvent(event: $0) }
+            let resp = try await client.syncSupervisions(wire)
+            lastSupervisionsSyncAt = resp.updatedAt ?? Date()
+            if let base = VPSConnection.shared.baseURL,
+               let url = resp.fullFeedURL(baseURL: base) {
+                cachedSupervisionsFeedURL = url
+                return url
+            }
+            return cachedSupervisionsFeedURL
+        } catch {
+            let msg = VPSError.from(error).userMessage
+            supervisionsSyncError = msg
+            AppLog.shared.error("Supervisions Google Calendar sync failed: \(msg)")
+            return nil
+        }
+    }
+
+    /// Fetches `/v1/calendar/supervisions-feed-info` (and syncs current supervisions if needed) to return the copyable feed URL.
+    func fetchSupervisionsFeedURL() async throws -> URL {
+        let client = try VPSConnection.shared.makeClient()
+        guard let baseURL = VPSConnection.shared.baseURL else {
+            throw VPSError.notConfigured
+        }
+        let info = try await client.supervisionsFeedInfo()
+        if let updated = info.updatedAt {
+            lastSupervisionsSyncAt = updated
+        }
+        let localSupos = events.filter { $0.kind == .supervision }
+        if info.eventCount == 0 && !localSupos.isEmpty {
+            _ = await syncSupervisionsNow()
+        }
+        guard let fullURL = info.fullFeedURL(baseURL: baseURL) else {
+            throw VPSError.badResponse("Missing supervisions feed URL.")
+        }
+        cachedSupervisionsFeedURL = fullURL
+        return fullURL
+    }
+
+    // MARK: .ics File Import
 
     /// Reads an `.ics` file picked by the user, parses its lectures, auto-matches courses,
     /// and idempotently merges them into the schedule without touching manual events.
@@ -181,6 +419,10 @@ final class ScheduleStore {
         events.filter { $0.isImported && $0.kind == .lecture }.count
     }
 
+    var supervisionCount: Int {
+        events.filter { $0.kind == .supervision }.count
+    }
+
     func studyPlan(library: LibraryStore, cardStore: CardStore, now: Date = Date(), calendar: Calendar = .current) -> StudyPlan {
         let sheets: [PlannerSheetSnapshot] = library.allDocuments.compactMap { doc in
             guard doc.kind == .exampleSheet else { return nil }
@@ -213,7 +455,7 @@ final class ScheduleStore {
         switch event.kind {
         case .lecture:
             message = event.isImported
-                ? "This removes this lecture from your planner. Re-importing the .ics file can bring it back."
+                ? "This removes this lecture from your planner. Refreshing your .ical feed can bring it back."
                 : "This removes this lecture from your planner."
         case .supervision:
             message = "This removes this supervision from your planner. Your example sheets and notes stay untouched."

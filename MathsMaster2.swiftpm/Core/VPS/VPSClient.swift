@@ -429,6 +429,84 @@ struct VPSClient: Sendable {
         )
     }
 
+    // MARK: v0.16 — Schedule .ical Fetch, AI Supervision Manager, Supervisions Feed & Voice Transcription
+
+    /// `POST /v1/schedule/fetch-ical`: server-side proxy for fetching an `https://` `.ical` timetable feed.
+    func fetchICal(url: String, timeout: TimeInterval = 25) async throws -> VPSFetchICalResponse {
+        let payload = VPSFetchICalRequest(url: url.trimmingCharacters(in: .whitespacesAndNewlines))
+        return try await json(
+            VPSFetchICalResponse.self, "POST", "/v1/schedule/fetch-ical",
+            body: .data(try JSONCoding.encode(payload, pretty: false)),
+            headers: ["Content-Type": "application/json"],
+            timeout: timeout
+        )
+    }
+
+    /// `POST /v1/schedule/apply-natural`: turns a natural-language supervision request into structured operations.
+    func applyNaturalSchedule(
+        instruction: String,
+        now: Date = Date(),
+        timezone: String = TimeZone.current.identifier,
+        courses: [VPSScheduleCourseRef],
+        existingSupervisions: [VPSSupervisionWireEvent],
+        timeout: TimeInterval = 45
+    ) async throws -> VPSScheduleApplyNaturalResponse {
+        let cleanInstruction = String(instruction.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4_000))
+        let payload = VPSScheduleApplyNaturalRequest(
+            instruction: cleanInstruction,
+            nowISO: now.ISO8601Format(),
+            timezone: timezone.isEmpty ? "Europe/London" : timezone,
+            courses: courses,
+            existingSupervisions: Array(existingSupervisions.prefix(500))
+        )
+        return try await json(
+            VPSScheduleApplyNaturalResponse.self, "POST", "/v1/schedule/apply-natural",
+            body: .data(try JSONCoding.encode(payload, pretty: false)),
+            headers: ["Content-Type": "application/json"],
+            timeout: timeout
+        )
+    }
+
+    /// `PUT /v1/calendar/supervisions`: syncs the student's supervisions to the live Google Calendar `.ics` feed.
+    @discardableResult
+    func syncSupervisions(
+        _ events: [VPSSupervisionWireEvent],
+        timeout: TimeInterval = 20
+    ) async throws -> VPSSupervisionsSyncResponse {
+        let payload = VPSSupervisionsSyncRequest(events: Array(events.prefix(2_000)))
+        return try await json(
+            VPSSupervisionsSyncResponse.self, "PUT", "/v1/calendar/supervisions",
+            body: .data(try JSONCoding.encode(payload, pretty: false)),
+            headers: ["Content-Type": "application/json"],
+            timeout: timeout
+        )
+    }
+
+    /// `GET /v1/calendar/supervisions-feed-info`: retrieves the private `.ics` subscription path and sync metadata.
+    func supervisionsFeedInfo(timeout: TimeInterval = 20) async throws -> VPSSupervisionsFeedInfo {
+        try await json(VPSSupervisionsFeedInfo.self, "GET", "/v1/calendar/supervisions-feed-info", timeout: timeout)
+    }
+
+    /// `POST /v1/audio/transcribe`: transcribes recorded audio (`.m4a`/`.wav`/`.webm`) into clean text.
+    func transcribeAudio(
+        data: Data,
+        mediaType: String = "audio/m4a",
+        contextHint: String? = nil,
+        timeout: TimeInterval = 45
+    ) async throws -> VPSAudioTranscribeResponse {
+        let payload = VPSAudioTranscribeRequest(
+            mediaType: mediaType,
+            data: data.base64EncodedString(),
+            contextHint: Self.cleanOptional(contextHint, maxLength: 1_000)
+        )
+        return try await json(
+            VPSAudioTranscribeResponse.self, "POST", "/v1/audio/transcribe",
+            body: .data(try JSONCoding.encode(payload, pretty: false)),
+            headers: ["Content-Type": "application/json"],
+            timeout: timeout
+        )
+    }
+
     private static func cleanOptional(_ value: String?, maxLength: Int) -> String? {
         guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
             return nil

@@ -83,9 +83,138 @@ struct UnifiedSearchResult: Identifiable, Hashable, Sendable {
     }
 }
 
-/// Fast (<50 ms) Unified Instant Search combining SQLite3 FTS5 hits with LaTeX-normalized
+/// Pre-normalized in-memory index built once off `@MainActor` so every keystroke runs pure
+/// substring/prefix matching with zero regex compilation and zero disk/PDF access.
+struct UnifiedSearchIndex: Sendable {
+    struct IndexedCard: Sendable {
+        var id: UUID
+        var courseID: UUID
+        var courseName: String
+        var label: CardLabel
+        var lecture: Int?
+        var starred: Bool
+        var rawFront: String
+        var rawBack: String
+        var frontNorm: String
+        var backNorm: String
+        var tagsNorm: String
+        var combined: String
+    }
+
+    struct IndexedOutline: Sendable {
+        var title: String
+        var page: Int
+        var headingNorm: String
+        var combined: String
+    }
+
+    struct IndexedDocument: Sendable {
+        var id: UUID
+        var courseID: UUID
+        var courseName: String
+        var kind: DocumentKind
+        var title: String
+        var pastPaperBadge: String?
+        var titleNorm: String
+        var metaNorm: String
+        var combined: String
+        var outlines: [IndexedOutline]
+    }
+
+    let cards: [IndexedCard]
+    let documents: [IndexedDocument]
+
+    static func build(
+        cards: [Card],
+        documents: [SearchableDocument],
+        courseNames: [UUID: String]
+    ) -> UnifiedSearchIndex {
+        let indexedCards: [IndexedCard] = cards.compactMap { card in
+            guard !card.isDeleted else { return nil }
+            let courseName = courseNames[card.courseID] ?? ""
+            let frontNorm = UnifiedSearch.normalizeForSearch(card.front)
+            let backNorm = UnifiedSearch.normalizeForSearch(card.back)
+            var tagParts = [card.label.displayName, courseName]
+            tagParts.append(contentsOf: card.tags)
+            if let lec = card.lecture { tagParts.append("lecture \(lec)") }
+            let tagsNorm = UnifiedSearch.normalizeForSearch(tagParts.joined(separator: " "))
+            let combined = "\(frontNorm) \(backNorm) \(tagsNorm)"
+            return IndexedCard(
+                id: card.id,
+                courseID: card.courseID,
+                courseName: courseName,
+                label: card.label,
+                lecture: card.lecture,
+                starred: card.starred,
+                rawFront: card.front,
+                rawBack: card.back,
+                frontNorm: frontNorm,
+                backNorm: backNorm,
+                tagsNorm: tagsNorm,
+                combined: combined
+            )
+        }
+
+        let indexedDocs: [IndexedDocument] = documents.map { doc in
+            let courseName = courseNames[doc.courseID] ?? ""
+            let courseLower = courseName.lowercased()
+            let titleNorm = UnifiedSearch.normalizeForSearch(doc.title)
+            let metaNorm = UnifiedSearch.normalizeForSearch(
+                [doc.kind.displayName, doc.pastPaperBadge ?? "", courseName].joined(separator: " ")
+            )
+            let combined = "\(titleNorm) \(metaNorm)"
+            let outlines: [IndexedOutline] = doc.outline.map { entry in
+                let headingNorm = UnifiedSearch.normalizeForSearch(entry.title)
+                return IndexedOutline(
+                    title: entry.title,
+                    page: entry.page,
+                    headingNorm: headingNorm,
+                    combined: "\(headingNorm) \(titleNorm) \(courseLower)"
+                )
+            }
+            return IndexedDocument(
+                id: doc.id,
+                courseID: doc.courseID,
+                courseName: courseName,
+                kind: doc.kind,
+                title: doc.title,
+                pastPaperBadge: doc.pastPaperBadge,
+                titleNorm: titleNorm,
+                metaNorm: metaNorm,
+                combined: combined,
+                outlines: outlines
+            )
+        }
+
+        return UnifiedSearchIndex(cards: indexedCards, documents: indexedDocs)
+    }
+}
+
+/// Output of one debounced off-main-thread search pass: capped top results plus per-filter totals.
+struct UnifiedSearchResponse: Hashable, Sendable {
+    var results: [UnifiedSearchResult]
+    var countsByFilter: [UnifiedSearchFilter: Int]
+
+    static let empty = UnifiedSearchResponse(results: [], countsByFilter: [:])
+}
+
+/// Fast (<20 ms) Unified Instant Search combining SQLite3 FTS5 hits with LaTeX-normalized
 /// in-memory matching across flashcards, documents, and cached PDF outline headings.
 enum UnifiedSearch {
+    /// Default UI cap so SwiftUI never renders hundreds of rows on a short query.
+    static let defaultRenderLimit = 40
+
+    // Pre-compiled static regexes (NSRegularExpression is thread-safe once constructed).
+    private static let svgRegex = try? NSRegularExpression(pattern: #"<svg\b[\s\S]*?</svg>"#, options: [.caseInsensitive])
+    private static let brRegex = try? NSRegularExpression(pattern: #"<br\s*/?>"#, options: [.caseInsensitive])
+    private static let tagRegex = try? NSRegularExpression(pattern: #"<[^>]+>"#, options: [])
+    private static let envRegex = try? NSRegularExpression(pattern: #"\\(?:begin|end)\{[^}]*\}"#, options: [])
+    private static let latexCmdRegex = try? NSRegularExpression(
+        pattern: #"\\(?:text|textrm|textit|textbf|mathrm|mathbf|mathit|mathbb|mathcal|mathsf|mathfrak|mathscr|operatorname|boldsymbol|bm|overline|underline|widehat|widetilde|hat|bar|tilde|vec|dot|ddot)\s*\{"#,
+        options: []
+    )
+    private static let posixLocale = Locale(identifier: "en_US_POSIX")
+
     /// Normalizes HTML + LaTeX into clean lowercase searchable text so queries like
     /// `"Cauchy"`, `"eigenvalue"`, `"rank nullity"`, or `"alpha"` match `Cauchy\(-\)Schwarz`,
     /// `\text{eigenvalue}`, `\mathbb{R}`, `\alpha`, and plain prose alike.
@@ -93,31 +222,50 @@ enum UnifiedSearch {
         guard !raw.isEmpty else { return "" }
         var s = raw
 
-        // 1. Strip inline SVGs and HTML tags.
-        s = s.replacingOccurrences(of: #"(?is)<svg\b[\s\S]*?</svg>"#, with: " ", options: .regularExpression)
-        s = s.replacingOccurrences(of: #"<br\s*/?>"#, with: " ", options: [.regularExpression, .caseInsensitive])
-        s = s.replacingOccurrences(of: #"<[^>]+>"#, with: " ", options: .regularExpression)
-        for (entity, rep) in [("&nbsp;", " "), ("&amp;", " "), ("&lt;", " "), ("&gt;", " "), ("&quot;", " "), ("&#39;", " "), ("&apos;", " ")] {
-            s = s.replacingOccurrences(of: entity, with: rep)
+        // 1. Strip inline SVGs and HTML tags (fast-path when no '<' is present).
+        if s.contains("<") {
+            if s.range(of: "<svg", options: .caseInsensitive) != nil, let svgRegex {
+                s = replaceAll(svgRegex, in: s, with: " ")
+            }
+            if let brRegex {
+                s = replaceAll(brRegex, in: s, with: " ")
+            }
+            if let tagRegex {
+                s = replaceAll(tagRegex, in: s, with: " ")
+            }
+        }
+        if s.contains("&") {
+            for (entity, rep) in [("&nbsp;", " "), ("&amp;", " "), ("&lt;", " "), ("&gt;", " "), ("&quot;", " "), ("&#39;", " "), ("&apos;", " ")] {
+                if s.contains(entity) {
+                    s = s.replacingOccurrences(of: entity, with: rep)
+                }
+            }
         }
 
         // 2. Strip math delimiters and LaTeX formatting commands while keeping their arguments and symbol names.
-        for delim in ["\\\\(", "\\\\)", "\\(", "\\)", "\\\\[", "\\\\]", "\\[", "\\]", "$$", "$"] {
-            s = s.replacingOccurrences(of: delim, with: " ")
+        if s.contains("\\") || s.contains("$") {
+            for delim in ["\\\\(", "\\\\)", "\\(", "\\)", "\\\\[", "\\\\]", "\\[", "\\]", "$$", "$"] {
+                if s.contains(delim) {
+                    s = s.replacingOccurrences(of: delim, with: " ")
+                }
+            }
+            if s.contains("\\") {
+                if let envRegex { s = replaceAll(envRegex, in: s, with: " ") }
+                if let latexCmdRegex { s = replaceAll(latexCmdRegex, in: s, with: " ") }
+                // Drop remaining backslashes so `\alpha` -> `alpha`, `\lambda` -> `lambda`, `\ker` -> `ker`.
+                s = s.replacingOccurrences(of: "\\", with: " ")
+            }
         }
-        s = s.replacingOccurrences(of: #"\\(?:begin|end)\{[^}]*\}"#, with: " ", options: .regularExpression)
-        s = s.replacingOccurrences(
-            of: #"\\(?:text|textrm|textit|textbf|mathrm|mathbf|mathit|mathbb|mathcal|mathsf|mathfrak|mathscr|operatorname|boldsymbol|bm|overline|underline|widehat|widetilde|hat|bar|tilde|vec|dot|ddot)\s*\{"#,
-            with: " ",
-            options: .regularExpression
-        )
-        // Drop remaining backslashes so `\alpha` -> `alpha`, `\lambda` -> `lambda`, `\ker` -> `ker`.
-        s = s.replacingOccurrences(of: "\\", with: " ")
 
         // 3. Fold case + diacritics and normalize separators/punctuation to single spaces.
-        s = s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+        s = s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: posixLocale)
         let tokens = s.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
         return tokens.joined(separator: " ")
+    }
+
+    private static func replaceAll(_ regex: NSRegularExpression, in text: String, with template: String) -> String {
+        let range = NSRange(location: 0, length: (text as NSString).length)
+        return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: template)
     }
 
     /// Splits a raw user query into normalized search tokens.
@@ -127,22 +275,19 @@ enum UnifiedSearch {
         return normalized.split(separator: " ").map(String.init)
     }
 
-    /// Executes a unified search combining FTS5 hits (if available) with live in-memory LaTeX-normalized
-    /// matching over cards, documents, and PDF outline headings.
+    /// Executes a unified search using a pre-built `UnifiedSearchIndex` (zero regex work during typing).
+    /// Defers expensive HTML/LaTeX preview formatting until AFTER ranking and slicing to `limit`.
     static func search(
         query: String,
         filter: UnifiedSearchFilter = .all,
-        cards: [Card],
-        documents: [SearchableDocument],
-        courseNames: [UUID: String],
+        index: UnifiedSearchIndex,
         ftsHits: [SearchIndexHit] = [],
-        limit: Int = 60
-    ) -> [UnifiedSearchResult] {
+        limit: Int = defaultRenderLimit
+    ) -> UnifiedSearchResponse {
         let tokens = queryTokens(from: query)
-        guard !tokens.isEmpty else { return [] }
+        guard !tokens.isEmpty else { return .empty }
         let normalizedQuery = tokens.joined(separator: " ")
 
-        // Map FTS5 BM25 hits by (entityType, entityID) for bonus ranking (BM25 is more negative when better).
         var ftsBonusByCard: [UUID: Double] = [:]
         var ftsBonusByDoc: [UUID: Double] = [:]
         for hit in ftsHits {
@@ -157,108 +302,157 @@ enum UnifiedSearch {
             }
         }
 
-        var results: [UnifiedSearchResult] = []
+        enum CandidatePayload {
+            case card(UnifiedSearchIndex.IndexedCard)
+            case document(UnifiedSearchIndex.IndexedDocument)
+            case outline(UnifiedSearchIndex.IndexedDocument, UnifiedSearchIndex.IndexedOutline)
+        }
+
+        struct Candidate {
+            var payload: CandidatePayload
+            var filterBucket: UnifiedSearchFilter
+            var sortTitle: String
+            var score: Double
+        }
+
+        var candidates: [Candidate] = []
+        var counts: [UnifiedSearchFilter: Int] = [
+            .all: 0,
+            .cards: 0,
+            .notesAndSheets: 0,
+            .pastPapers: 0,
+        ]
 
         // 1. Cards
-        if filter == .all || filter == .cards {
-            for card in cards where !card.isDeleted {
-                let courseName = courseNames[card.courseID] ?? ""
-                let frontNorm = normalizeForSearch(card.front)
-                let backNorm = normalizeForSearch(card.back)
-                let tagsNorm = normalizeForSearch(([card.label.displayName, courseName] + card.tags + (card.lecture.map { ["lecture \($0)"] } ?? [])).joined(separator: " "))
-                let combined = "\(frontNorm) \(backNorm) \(tagsNorm)"
-                let ftsBonus = ftsBonusByCard[card.id] ?? 0
+        for card in index.cards {
+            let ftsBonus = ftsBonusByCard[card.id] ?? 0
+            guard ftsBonus > 0 || matchesAllTokens(tokens, in: card.combined) else { continue }
 
-                guard ftsBonus > 0 || matchesAllTokens(tokens, in: combined) else { continue }
+            counts[.all, default: 0] += 1
+            counts[.cards, default: 0] += 1
+            guard filter == .all || filter == .cards else { continue }
 
-                var score = ftsBonus
-                score += fieldScore(normalizedQuery: normalizedQuery, tokens: tokens, field: frontNorm, exactWeight: 120, prefixWeight: 85, tokenWeight: 26)
-                score += fieldScore(normalizedQuery: normalizedQuery, tokens: tokens, field: tagsNorm, exactWeight: 55, prefixWeight: 35, tokenWeight: 14)
-                score += fieldScore(normalizedQuery: normalizedQuery, tokens: tokens, field: backNorm, exactWeight: 40, prefixWeight: 25, tokenWeight: 10)
-                if card.starred { score += 4 }
+            var score = ftsBonus
+            score += fieldScore(normalizedQuery: normalizedQuery, tokens: tokens, field: card.frontNorm, exactWeight: 120, prefixWeight: 85, tokenWeight: 26)
+            score += fieldScore(normalizedQuery: normalizedQuery, tokens: tokens, field: card.tagsNorm, exactWeight: 55, prefixWeight: 35, tokenWeight: 14)
+            score += fieldScore(normalizedQuery: normalizedQuery, tokens: tokens, field: card.backNorm, exactWeight: 40, prefixWeight: 25, tokenWeight: 10)
+            if card.starred { score += 4 }
 
-                var subtitleParts = [card.label.displayName]
-                if !courseName.isEmpty { subtitleParts.append(courseName) }
-                if let lec = card.lecture { subtitleParts.append("Lecture \(lec)") }
-
-                results.append(UnifiedSearchResult(
-                    id: "card-\(card.id.uuidString)",
-                    kind: .card(cardID: card.id, label: card.label, lecture: card.lecture),
-                    courseID: card.courseID,
-                    courseName: courseName,
-                    title: CardText.plainPreview(card.front, limit: 120),
-                    subtitle: subtitleParts.joined(separator: " · "),
-                    snippet: CardText.plainPreview(card.back, limit: 140),
-                    score: score
-                ))
-            }
+            candidates.append(Candidate(
+                payload: .card(card),
+                filterBucket: .cards,
+                sortTitle: card.frontNorm,
+                score: score
+            ))
         }
 
-        // 2. Documents + PDF outline headings
-        if filter != .cards {
-            for doc in documents {
-                let includeDoc: Bool
-                switch filter {
-                case .all: includeDoc = true
-                case .cards: includeDoc = false
-                case .notesAndSheets: includeDoc = (doc.kind == .lectureNotes || doc.kind == .exampleSheet || doc.kind == .notebook)
-                case .pastPapers: includeDoc = (doc.kind == .pastPaper)
-                }
-                guard includeDoc else { continue }
+        // 2. Documents + cached PDF outline headings
+        for doc in index.documents {
+            let bucket: UnifiedSearchFilter = (doc.kind == .pastPaper) ? .pastPapers : .notesAndSheets
+            let includeInFilter = (filter == .all || filter == bucket)
+            let ftsBonus = ftsBonusByDoc[doc.id] ?? 0
 
-                let courseName = courseNames[doc.courseID] ?? ""
-                let titleNorm = normalizeForSearch(doc.title)
-                let metaNorm = normalizeForSearch([doc.kind.displayName, doc.pastPaperBadge ?? "", courseName].joined(separator: " "))
-                let combined = "\(titleNorm) \(metaNorm)"
-                let ftsBonus = ftsBonusByDoc[doc.id] ?? 0
-
-                if ftsBonus > 0 || matchesAllTokens(tokens, in: combined) {
+            if ftsBonus > 0 || matchesAllTokens(tokens, in: doc.combined) {
+                counts[.all, default: 0] += 1
+                counts[bucket, default: 0] += 1
+                if includeInFilter {
                     var score = ftsBonus
-                    score += fieldScore(normalizedQuery: normalizedQuery, tokens: tokens, field: titleNorm, exactWeight: 130, prefixWeight: 90, tokenWeight: 28)
-                    score += fieldScore(normalizedQuery: normalizedQuery, tokens: tokens, field: metaNorm, exactWeight: 45, prefixWeight: 30, tokenWeight: 12)
-
-                    let subtitleParts = [doc.kind.displayName, courseName, doc.pastPaperBadge].compactMap { $0 }.filter { !$0.isEmpty }
-                    results.append(UnifiedSearchResult(
-                        id: "doc-\(doc.id.uuidString)",
-                        kind: .document(documentID: doc.id, documentKind: doc.kind, pageIndex: nil, badge: doc.pastPaperBadge),
-                        courseID: doc.courseID,
-                        courseName: courseName,
-                        title: doc.title,
-                        subtitle: subtitleParts.joined(separator: " · "),
-                        snippet: doc.pastPaperBadge ?? doc.kind.displayName,
+                    score += fieldScore(normalizedQuery: normalizedQuery, tokens: tokens, field: doc.titleNorm, exactWeight: 130, prefixWeight: 90, tokenWeight: 28)
+                    score += fieldScore(normalizedQuery: normalizedQuery, tokens: tokens, field: doc.metaNorm, exactWeight: 45, prefixWeight: 30, tokenWeight: 12)
+                    candidates.append(Candidate(
+                        payload: .document(doc),
+                        filterBucket: bucket,
+                        sortTitle: doc.title,
                         score: score
                     ))
                 }
+            }
 
-                // Match cached outline entries so "Lecture 12" or "Sylow" jumps straight to that PDF page.
-                for entry in doc.outline {
-                    let headingNorm = normalizeForSearch(entry.title)
-                    let entryCombined = "\(headingNorm) \(titleNorm) \(courseName.lowercased())"
-                    guard matchesAllTokens(tokens, in: entryCombined),
-                          tokens.contains(where: { headingNorm.contains($0) }) else { continue }
-
-                    let score = 20.0 + fieldScore(normalizedQuery: normalizedQuery, tokens: tokens, field: headingNorm, exactWeight: 110, prefixWeight: 75, tokenWeight: 24)
-                    results.append(UnifiedSearchResult(
-                        id: "outline-\(doc.id.uuidString)-\(entry.page)-\(entry.title)",
-                        kind: .document(documentID: doc.id, documentKind: doc.kind, pageIndex: entry.page, badge: "p. \(entry.page + 1)"),
-                        courseID: doc.courseID,
-                        courseName: courseName,
-                        title: entry.title,
-                        subtitle: "\(doc.title) · p. \(entry.page + 1)" + (courseName.isEmpty ? "" : " · \(courseName)"),
-                        snippet: "Jump directly to page \(entry.page + 1) in \(doc.title)",
+            for entry in doc.outlines {
+                guard matchesAllTokens(tokens, in: entry.combined),
+                      tokens.contains(where: { entry.headingNorm.contains($0) }) else { continue }
+                counts[.all, default: 0] += 1
+                counts[bucket, default: 0] += 1
+                if includeInFilter {
+                    let score = 20.0 + fieldScore(normalizedQuery: normalizedQuery, tokens: tokens, field: entry.headingNorm, exactWeight: 110, prefixWeight: 75, tokenWeight: 24)
+                    candidates.append(Candidate(
+                        payload: .outline(doc, entry),
+                        filterBucket: bucket,
+                        sortTitle: entry.title,
                         score: score
                     ))
                 }
             }
         }
 
-        results.sort { lhs, rhs in
+        candidates.sort { lhs, rhs in
             if abs(lhs.score - rhs.score) > 0.001 {
                 return lhs.score > rhs.score
             }
-            return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+            return lhs.sortTitle.localizedStandardCompare(rhs.sortTitle) == .orderedAscending
         }
-        return Array(results.prefix(max(1, limit)))
+
+        let topSlice = candidates.prefix(max(1, limit))
+        let rendered: [UnifiedSearchResult] = topSlice.map { cand in
+            switch cand.payload {
+            case .card(let card):
+                var subtitleParts = [card.label.displayName]
+                if !card.courseName.isEmpty { subtitleParts.append(card.courseName) }
+                if let lec = card.lecture { subtitleParts.append("Lecture \(lec)") }
+                return UnifiedSearchResult(
+                    id: "card-\(card.id.uuidString)",
+                    kind: .card(cardID: card.id, label: card.label, lecture: card.lecture),
+                    courseID: card.courseID,
+                    courseName: card.courseName,
+                    title: CardText.plainPreview(card.rawFront, limit: 120),
+                    subtitle: subtitleParts.joined(separator: " · "),
+                    snippet: CardText.plainPreview(card.rawBack, limit: 140),
+                    score: cand.score
+                )
+            case .document(let doc):
+                let subtitleParts = [doc.kind.displayName, doc.courseName, doc.pastPaperBadge]
+                    .compactMap { $0 }
+                    .filter { !$0.isEmpty }
+                return UnifiedSearchResult(
+                    id: "doc-\(doc.id.uuidString)",
+                    kind: .document(documentID: doc.id, documentKind: doc.kind, pageIndex: nil, badge: doc.pastPaperBadge),
+                    courseID: doc.courseID,
+                    courseName: doc.courseName,
+                    title: doc.title,
+                    subtitle: subtitleParts.joined(separator: " · "),
+                    snippet: doc.pastPaperBadge ?? doc.kind.displayName,
+                    score: cand.score
+                )
+            case .outline(let doc, let entry):
+                return UnifiedSearchResult(
+                    id: "outline-\(doc.id.uuidString)-\(entry.page)-\(entry.title)",
+                    kind: .document(documentID: doc.id, documentKind: doc.kind, pageIndex: entry.page, badge: "p. \(entry.page + 1)"),
+                    courseID: doc.courseID,
+                    courseName: doc.courseName,
+                    title: entry.title,
+                    subtitle: "\(doc.title) · p. \(entry.page + 1)" + (doc.courseName.isEmpty ? "" : " · \(doc.courseName)"),
+                    snippet: "Jump directly to page \(entry.page + 1) in \(doc.title)",
+                    score: cand.score
+                )
+            }
+        }
+
+        return UnifiedSearchResponse(results: rendered, countsByFilter: counts)
+    }
+
+    /// Executes a unified search combining FTS5 hits (if available) with live in-memory LaTeX-normalized
+    /// matching over cards, documents, and PDF outline headings.
+    static func search(
+        query: String,
+        filter: UnifiedSearchFilter = .all,
+        cards: [Card],
+        documents: [SearchableDocument],
+        courseNames: [UUID: String],
+        ftsHits: [SearchIndexHit] = [],
+        limit: Int = 60
+    ) -> [UnifiedSearchResult] {
+        let index = UnifiedSearchIndex.build(cards: cards, documents: documents, courseNames: courseNames)
+        return search(query: query, filter: filter, index: index, ftsHits: ftsHits, limit: limit).results
     }
 
     private static func matchesAllTokens(_ tokens: [String], in text: String) -> Bool {
@@ -286,9 +480,9 @@ enum UnifiedSearch {
             score += prefixWeight * 0.72
         }
 
-        let fieldWords = field.split(separator: " ").map(String.init)
+        let fieldWords = field.split(separator: " ")
         for token in tokens {
-            if fieldWords.contains(token) {
+            if fieldWords.contains(where: { $0 == token }) {
                 score += tokenWeight
             } else if fieldWords.contains(where: { $0.hasPrefix(token) }) {
                 score += tokenWeight * 0.75
