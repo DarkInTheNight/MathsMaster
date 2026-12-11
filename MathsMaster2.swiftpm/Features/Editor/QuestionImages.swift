@@ -75,6 +75,68 @@ enum QuestionImageRenderer {
         return out
     }
 
+    /// Maximum pages sent in one `/v1/sheets/theory-cards` call (matches server limit of 8).
+    nonisolated static let maxTheoryPages = 8
+    /// Safety cap on total decoded JPEG bytes for theory-cards requests (server limit is 15 MB).
+    nonisolated static let maxTheoryTotalBytes = 12 * 1024 * 1024
+
+    /// Renders up to `maxTheoryPages` pages of an example sheet as JPEGs for `/v1/sheets/theory-cards`.
+    nonisolated static func renderPagesForTheory(pdfData: Data, maxPages: Int = maxTheoryPages) -> [VPSSheetTheoryPage] {
+        guard let document = PDFDocument(data: pdfData) else { return [] }
+        let count = min(document.pageCount, max(1, min(maxPages, maxTheoryPages)))
+        var out: [VPSSheetTheoryPage] = []
+        out.reserveCapacity(count)
+        var totalBytes = 0
+        for index in 0..<count {
+            guard let page = document.page(at: index), let cgPage = page.pageRef else { continue }
+            let media = page.bounds(for: .mediaBox)
+            guard media.width > 0, media.height > 0 else { continue }
+            let longSide = max(media.width, media.height)
+            let scale = min(2.0, 1150 / longSide)
+            let pixelSize = CGSize(width: max(1, (media.width * scale).rounded()),
+                                   height: max(1, (media.height * scale).rounded()))
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            format.opaque = true
+            let image = UIGraphicsImageRenderer(size: pixelSize, format: format).image { context in
+                let cg = context.cgContext
+                UIColor.white.setFill()
+                cg.fill(CGRect(origin: .zero, size: pixelSize))
+                cg.scaleBy(x: pixelSize.width / media.width, y: pixelSize.height / media.height)
+                PageRenderer.drawPDFPage(cgPage, in: cg, size: media.size)
+            }
+            guard let jpeg = image.jpegData(compressionQuality: 0.72) else { continue }
+            if totalBytes + jpeg.count > maxTheoryTotalBytes { break }
+            totalBytes += jpeg.count
+            out.append(VPSSheetTheoryPage(pageIndex: index, jpegData: jpeg))
+        }
+        return out
+    }
+
+    /// Converts a cropped question image into a compact JPEG `VPSSheetTheoryPage`.
+    static func jpegTheoryPage(from image: UIImage, maxLongEdge: CGFloat = 1400) -> VPSSheetTheoryPage? {
+        let pxW = image.size.width * image.scale
+        let pxH = image.size.height * image.scale
+        let longEdge = max(pxW, pxH)
+        let targetImage: UIImage
+        if longEdge > maxLongEdge && longEdge > 0 {
+            let ratio = maxLongEdge / longEdge
+            let size = CGSize(width: max(1, (pxW * ratio).rounded()), height: max(1, (pxH * ratio).rounded()))
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            format.opaque = true
+            targetImage = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                UIColor.white.setFill()
+                UIRectFill(CGRect(origin: .zero, size: size))
+                image.draw(in: CGRect(origin: .zero, size: size))
+            }
+        } else {
+            targetImage = image
+        }
+        guard let jpeg = targetImage.jpegData(compressionQuality: 0.78) else { return nil }
+        return VPSSheetTheoryPage(pageIndex: 0, jpegData: jpeg)
+    }
+
     private static func renderPiece(_ rect: Rect, page: PDFPage, cgPage: CGPDFPage) -> UIImage? {
         let media = page.bounds(for: .mediaBox)
         let crop = CGRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height)

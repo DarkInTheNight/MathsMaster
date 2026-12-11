@@ -59,8 +59,9 @@ struct ReviewQueue {
     /// - Parameters:
     ///   - newLimit: how many new cards may still be introduced today.
     ///   - allowsNew: whether a card's course may introduce new cards (current-term courses only, §4.2).
-    func build(cards: [Card], states: [UUID: CardSchedule], newLimit: Int, allowsNew: (Card) -> Bool) -> [Card] {
-        let live = cards.filter(ReviewQueue.isStudyable)
+    func build(cards: [Card], states: [UUID: CardSchedule], newLimit: Int, buried: Set<UUID> = [],
+               allowsNew: (Card) -> Bool) -> [Card] {
+        let live = cards.filter { ReviewQueue.isStudyable($0) && !buried.contains($0.id) }
         let learning = live
             .filter { isDueLearning(states[$0.id] ?? .new) }
             .sorted { (states[$0.id]?.due ?? now) < (states[$1.id]?.due ?? now) }
@@ -78,10 +79,11 @@ struct ReviewQueue {
         return learning + ReviewQueue.spread(newCards, into: reviews)
     }
 
-    func counts(cards: [Card], states: [UUID: CardSchedule], newLimit: Int, allowsNew: (Card) -> Bool) -> Counts {
+    func counts(cards: [Card], states: [UUID: CardSchedule], newLimit: Int, buried: Set<UUID> = [],
+                allowsNew: (Card) -> Bool) -> Counts {
         var c = Counts()
         var newAvailable = 0
-        for card in cards where ReviewQueue.isStudyable(card) {
+        for card in cards where ReviewQueue.isStudyable(card) && !buried.contains(card.id) {
             let s = states[card.id] ?? .new
             if isDueLearning(s) { c.learning += 1 }
             else if isDueReview(s) { c.review += 1 }

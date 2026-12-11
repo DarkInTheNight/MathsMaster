@@ -50,7 +50,6 @@ struct MainSplitView: View {
             await inbox.load(library: library, cardStore: cardStore)
             await applySmokeScreen()
         }
-        .onChange(of: path.isEmpty) { if path.isEmpty { Task { await cardStore.load(from: library) } } }
         .modifier(ThreadSmokeHook())
     }
 

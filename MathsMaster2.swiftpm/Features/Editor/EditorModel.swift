@@ -884,6 +884,41 @@ final class EditorModel {
         }
     }
 
+    // MARK: Theory flashcards payload
+
+    /// Prepares cropped question image (for one question) or up to 8 sheet pages (for the whole sheet)
+    /// plus extracted text fallback for `POST /v1/sheets/theory-cards` and offline matching.
+    func theoryRequestPayload(forQuestion questionNumber: Int?) async -> (pages: [VPSSheetTheoryPage], extractedText: String?) {
+        let fallbackText: String? = {
+            guard let pdf = questionsPDF else { return nil }
+            if let q = questionNumber,
+               let regions = manifest.sheet?.questions.first(where: { $0.number == q })?.regions,
+               !regions.isEmpty {
+                let pageIndices = Array(Set(regions.map(\.page))).sorted()
+                let joined = pageIndices.compactMap { pdf.page(at: $0)?.string }.joined(separator: "\n")
+                let trimmed = joined.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : String(trimmed.prefix(4000))
+            }
+            let maxPages = min(pdf.pageCount, QuestionImageRenderer.maxTheoryPages)
+            let joined = (0..<maxPages).compactMap { pdf.page(at: $0)?.string }.joined(separator: "\n")
+            let trimmed = joined.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : String(trimmed.prefix(8000))
+        }()
+
+        if let q = questionNumber, let crop = questionImage(for: q),
+           let page = QuestionImageRenderer.jpegTheoryPage(from: crop) {
+            return ([page], fallbackText)
+        }
+
+        if let pdfData = questionsPDFData {
+            let pages = await Task.detached(priority: .userInitiated) {
+                QuestionImageRenderer.renderPagesForTheory(pdfData: pdfData)
+            }.value
+            return (pages, fallbackText)
+        }
+        return ([], fallbackText)
+    }
+
     // MARK: Reference pane
 
     /// PDFs in the same course that can be shown beside the canvas.

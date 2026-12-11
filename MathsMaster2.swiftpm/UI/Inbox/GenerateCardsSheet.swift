@@ -17,10 +17,11 @@ struct GenerateCardsSheet: View {
 
     enum Scope: Hashable { case whole, lectures, documents }
 
-    init(course: Course, preselectedDocumentPath: String? = nil) {
+    init(course: Course, preselectedDocumentPath: String? = nil, initialInstructions: String = "") {
         self.course = course
         _scope = State(initialValue: preselectedDocumentPath == nil ? .whole : .documents)
         _chosen = State(initialValue: preselectedDocumentPath.map { [$0] } ?? [])
+        _instructions = State(initialValue: initialInstructions)
     }
 
     private struct Choice: Identifiable {

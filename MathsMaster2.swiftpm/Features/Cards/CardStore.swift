@@ -7,9 +7,17 @@ import Observation
 @MainActor
 @Observable
 final class CardStore {
+    private static let buriedDefaultsKey = "cards.buriedToday"
+
     private(set) var cards: [Card] = []
     private(set) var states: [UUID: CardSchedule] = [:]
     private(set) var entries: [ReviewEntry] = []
+    /// Cached graded reviews that count (no undone, cram or non-review lines), updated on change rather than in `View.body`.
+    private(set) var effectiveReviews: [ReviewEntry] = []
+    /// Cached consecutive study-day streak, updated on change rather than in `View.body`.
+    private(set) var streak: Int = 0
+    /// Cards skipped ("buried") for the current study day (auto-resets at 4 AM).
+    private(set) var buried: BuriedCards = CardStore.loadBuried()
     private(set) var loaded = false
     private(set) var newPerDay = 15
     private(set) var desiredRetention = 0.9
@@ -17,9 +25,39 @@ final class CardStore {
     @ObservationIgnored private var deckFiles: [UUID: DeckFile] = [:]
     /// Courses whose existing/evicted `cards.json` failed to read during `load`: never overwrite them on disk.
     @ObservationIgnored private var unreadableDecks: Set<UUID> = []
+    @ObservationIgnored private var reviewedStudyDays: Set<CalendarDate> = []
+    @ObservationIgnored private var effectiveIDs: Set<UUID> = []
+    @ObservationIgnored private var latestEffectiveTime: Date = .distantPast
     @ObservationIgnored private weak var library: LibraryStore?
 
     var fsrs: FSRS { FSRS(FSRSParameters(desiredRetention: desiredRetention)) }
+
+    /// Scheduler for a specific card, honouring its course's imported Anki FSRS weights if present.
+    func fsrs(for card: Card) -> FSRS {
+        fsrs(forCourse: card.courseID)
+    }
+
+    func fsrs(forCourse courseID: UUID) -> FSRS {
+        if let params = fsrsParameters(forCourse: courseID) {
+            return FSRS(params)
+        }
+        return fsrs
+    }
+
+    func fsrsParameters(forCourse courseID: UUID) -> FSRSParameters? {
+        guard let s = schedulers[courseID], let w = s.fsrsParams else { return nil }
+        return FSRSParameters(weights: w, desiredRetention: s.desiredRetention ?? desiredRetention)
+    }
+
+    /// Snapshot of all per-course custom FSRS parameters (safe to pass off `@MainActor`, e.g. to `Stats.computeSnapshot`).
+    func allDeckParameters() -> [UUID: FSRSParameters] {
+        var result: [UUID: FSRSParameters] = [:]
+        for (courseID, s) in schedulers {
+            guard let w = s.fsrsParams else { continue }
+            result[courseID] = FSRSParameters(weights: w, desiredRetention: s.desiredRetention ?? desiredRetention)
+        }
+        return result
+    }
 
     // MARK: Loading
 
@@ -64,6 +102,8 @@ final class CardStore {
             all += deck.cards
         }
         cards = all
+        buried.prune()
+        saveBuried()
         await loadReviews(store)
         loaded = true
     }
@@ -87,6 +127,14 @@ final class CardStore {
         let base = fsrs
         let deckParams = schedulers
         let retention = desiredRetention
+        let allEffective = FSRS.effective(entries)
+        let graded = allEffective.filter { $0.rating != nil && $0.kind != .cram }
+        effectiveReviews = graded
+        effectiveIDs = Set(allEffective.map(\.id))
+        latestEffectiveTime = allEffective.last?.t ?? .distantPast
+        reviewedStudyDays = Set(graded.map { StudyDay.day(of: $0.t) })
+        streak = Stats.streak(studyDays: reviewedStudyDays)
+
         states = base.replay(entries, parameters: { cardID in
             guard let course = courseOf[cardID], let s = deckParams[course], let w = s.fsrsParams else { return nil }
             return FSRSParameters(weights: w, desiredRetention: s.desiredRetention ?? retention)
@@ -95,10 +143,53 @@ final class CardStore {
 
     func state(of card: Card) -> CardSchedule { states[card.id] ?? .new }
 
+    func card(id: UUID) -> Card? {
+        cards.first(where: { $0.id == id && !$0.isDeleted })
+    }
+
     func cards(in courseID: UUID?) -> [Card] {
         let live = cards.filter { !$0.isDeleted }
         guard let courseID else { return live }
         return live.filter { $0.courseID == courseID }
+    }
+
+    func starredCount(scope: ReviewScope) -> Int {
+        cards.filter { card in
+            guard ReviewQueue.isStudyable(card), card.starred else { return false }
+            if case .course(let id) = scope { return card.courseID == id }
+            return true
+        }.count
+    }
+
+    func strugglingCount(scope: ReviewScope) -> Int {
+        cards.filter { card in
+            guard ReviewQueue.isStudyable(card) else { return false }
+            if case .course(let id) = scope, card.courseID != id { return false }
+            return FreeStudyBuilder.isStruggling(states[card.id] ?? .new)
+        }.count
+    }
+
+    // MARK: Settings (A23)
+
+    func updateSettings(newCardsPerDay: Int, desiredRetention: Double) async {
+        let clampedNew = min(max(newCardsPerDay, 0), 200)
+        let clampedRetention = min(max(desiredRetention, 0.80), 0.97)
+        let retentionChanged = abs(self.desiredRetention - clampedRetention) > 0.0001
+        self.newPerDay = clampedNew
+        self.desiredRetention = clampedRetention
+        if retentionChanged {
+            recompute()
+        }
+        guard let library, let store = library.fileStore else { return }
+        let url = store.url(LibraryLayout.settingsFile)
+        var settings = (try? await store.readJSON(LibrarySettings.self, at: url)) ?? LibrarySettings()
+        settings.newCardsPerDay = clampedNew
+        settings.desiredRetention = clampedRetention
+        do {
+            try await store.writeJSON(settings, to: url)
+        } catch {
+            AppLog.shared.error("Saving flashcard settings failed: \(error)")
+        }
     }
 
     // MARK: Editing
@@ -106,8 +197,18 @@ final class CardStore {
     func save(_ card: Card) async {
         var card = card
         card.updatedAt = Date()
-        if let i = cards.firstIndex(where: { $0.id == card.id }) { cards[i] = card } else { cards.append(card) }
+        let previousCourseID: UUID?
+        if let i = cards.firstIndex(where: { $0.id == card.id }) {
+            previousCourseID = cards[i].courseID
+            cards[i] = card
+        } else {
+            previousCourseID = nil
+            cards.append(card)
+        }
         await writeDeck(card.courseID)
+        if let previousCourseID, previousCourseID != card.courseID {
+            await writeDeck(previousCourseID)
+        }
     }
 
     /// Adds or replaces several cards (Inbox: accept all) and writes each affected deck once.
@@ -115,7 +216,13 @@ final class CardStore {
         var courses = Set<UUID>()
         for var card in newCards {
             card.updatedAt = Date()
-            if let i = cards.firstIndex(where: { $0.id == card.id }) { cards[i] = card } else { cards.append(card) }
+            if let i = cards.firstIndex(where: { $0.id == card.id }) {
+                let previousCourseID = cards[i].courseID
+                cards[i] = card
+                if previousCourseID != card.courseID { courses.insert(previousCourseID) }
+            } else {
+                cards.append(card)
+            }
             courses.insert(card.courseID)
         }
         for course in courses { await writeDeck(course) }
@@ -177,6 +284,37 @@ final class CardStore {
         }
     }
 
+    // MARK: Buried (Skip for today)
+
+    func buryForToday(_ cardID: UUID, at now: Date = Date()) {
+        buried.bury(cardID, at: now)
+        saveBuried()
+    }
+
+    func unbury(_ cardID: UUID) {
+        buried.unbury(cardID)
+        saveBuried()
+    }
+
+    func buriedTodayIDs(at now: Date = Date()) -> Set<UUID> {
+        buried.activeIDs(at: now)
+    }
+
+    private static func loadBuried() -> BuriedCards {
+        guard let data = UserDefaults.standard.data(forKey: buriedDefaultsKey),
+              var decoded = try? JSONCoding.decode(BuriedCards.self, from: data) else {
+            return BuriedCards()
+        }
+        decoded.prune()
+        return decoded
+    }
+
+    private func saveBuried() {
+        if let data = try? JSONCoding.encode(buried, pretty: false) {
+            UserDefaults.standard.set(data, forKey: Self.buriedDefaultsKey)
+        }
+    }
+
     // MARK: Reviewing
 
     func queue(scope: ReviewScope, now: Date = Date()) -> [Card] {
@@ -185,10 +323,14 @@ final class CardStore {
         let pool = scope == .all ? cards : cards.filter { if case .course(let id) = scope { return $0.courseID == id } else { return true } }
         let q = ReviewQueue(fsrs: fsrs, now: now)
         let remaining = newPerDay - q.newIntroducedToday(states)
-        return q.build(cards: pool, states: states, newLimit: remaining, allowsNew: { [library] card in
+        return q.build(cards: pool, states: states, newLimit: remaining, buried: buriedTodayIDs(at: now), allowsNew: { [library] card in
             if case .course = scope { return true }
             return library.manifest.course(card.courseID)?.term == term
         })
+    }
+
+    func freeStudyQueue(scope: ReviewScope, filter: FreeStudyFilter, shuffled: Bool = false) -> [Card] {
+        FreeStudyBuilder.build(cards: cards, states: states, scope: scope, filter: filter, shuffled: shuffled)
     }
 
     func counts(scope: ReviewScope, now: Date = Date()) -> ReviewQueue.Counts {
@@ -196,7 +338,7 @@ final class CardStore {
         let term = library.currentTerm
         let pool = cards.filter { if case .course(let id) = scope { return $0.courseID == id } else { return true } }
         let q = ReviewQueue(fsrs: fsrs, now: now)
-        return q.counts(cards: pool, states: states, newLimit: newPerDay - q.newIntroducedToday(states), allowsNew: { [library] card in
+        return q.counts(cards: pool, states: states, newLimit: newPerDay - q.newIntroducedToday(states), buried: buriedTodayIDs(at: now), allowsNew: { [library] card in
             if case .course = scope { return true }
             return library.manifest.course(card.courseID)?.term == term
         })
@@ -206,23 +348,45 @@ final class CardStore {
         ReviewQueue(fsrs: fsrs, now: now).nextDue(cards: cards, states: states)
     }
 
-    /// Grades a card: appends one line to this install's log and updates the derived state.
+    /// Grades a card: appends one line to this install's log and updates the derived state in O(1).
     @discardableResult
     func grade(_ card: Card, rating: Rating, ms: Int, session: UUID, at now: Date = Date()) async -> ReviewEntry {
+        let phase = state(of: card).phase
+        let kind: ReviewKind
+        switch phase {
+        case .new, .learning: kind = .learn
+        case .review: kind = .review
+        case .relearning: kind = .relearn
+        }
         let entry = ReviewEntry(card: card.id, t: now, rating: rating, ms: ms, session: session,
-                                kind: state(of: card).isNew ? .learn : (state(of: card).phase == .review ? .review : .relearn),
-                                source: "app")
-        await append(entry)
+                                kind: kind, source: "app")
+        await append(entry, cardForIncremental: card)
         return entry
     }
 
     func undo(_ entry: ReviewEntry) async {
-        await append(.undo(of: entry))
+        await append(.undo(of: entry), cardForIncremental: nil)
     }
 
-    private func append(_ entry: ReviewEntry) async {
+    private func append(_ entry: ReviewEntry, cardForIncremental: Card?) async {
         entries.append(entry)
-        recompute()
+        // O(1) incremental update for normal chronological grades; full replay for undo or out-of-order entries.
+        if let card = cardForIncremental,
+           entry.kind != .undo,
+           entry.kind != .cram,
+           entry.t >= latestEffectiveTime,
+           effectiveIDs.insert(entry.id).inserted {
+            let before = states[entry.card] ?? .new
+            states[entry.card] = fsrs(for: card).apply(entry, to: before)
+            latestEffectiveTime = entry.t
+            if entry.rating != nil {
+                effectiveReviews.append(entry)
+                reviewedStudyDays.insert(StudyDay.day(of: entry.t))
+                streak = Stats.streak(studyDays: reviewedStudyDays)
+            }
+        } else {
+            recompute()
+        }
         guard let library, let store = library.fileStore, let url = library.reviewLogURL(for: entry.t) else { return }
         do {
             try await store.append(JSONCoding.encodeLine(entry), to: url)
@@ -236,12 +400,5 @@ final class CardStore {
     func mediaFolder(for courseID: UUID) -> URL? {
         guard let library, let course = library.manifest.course(courseID) else { return nil }
         return library.courseFolderURL(course)?.appendingPathComponent(LibraryLayout.cardsMediaDir)
-    }
-
-    // MARK: Stats
-
-    /// Graded reviews that count (no undone, cram or non-review lines).
-    var effectiveReviews: [ReviewEntry] {
-        FSRS.effective(entries).filter { $0.rating != nil && $0.kind != .cram }
     }
 }

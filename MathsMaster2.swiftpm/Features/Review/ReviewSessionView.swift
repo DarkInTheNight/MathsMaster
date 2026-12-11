@@ -1,14 +1,30 @@
 import SwiftUI
 import PencilKit
 
-/// Full-screen review (design plan §4.3): front, a writing area, reveal with the attempt beside
-/// the answer, then the grade buttons.
+/// Full-screen review (design plan §4.3): supports both Scheduled (Anki / FSRS-6) and
+/// Quizlet-style Free Study (FSRS paused), with persistent Apple Pencil/finger scratchpad,
+/// Star, Skip (bury for today), Undo, and Suspend controls.
 struct ReviewSessionView: View {
-    let scope: ReviewScope
+    let request: ReviewSessionRequest
+
+    init(request: ReviewSessionRequest) {
+        self.request = request
+    }
+
+    init(scope: ReviewScope) {
+        self.request = .scheduled(scope)
+    }
 
     @Environment(CardStore.self) private var store
     @Environment(LibraryStore.self) private var library
     @Environment(\.dismiss) private var dismiss
+
+    private enum UndoAction {
+        case graded(card: Card, entry: ReviewEntry, index: Int, requeued: Bool)
+        case skipped(card: Card, index: Int, buriedInStore: Bool, previousFreeMark: FreeStudyProgress.Mark?)
+        case freeMarked(card: Card, previousMark: FreeStudyProgress.Mark?, index: Int)
+        case suspended(card: Card, index: Int)
+    }
 
     @State private var queue: [Card] = []
     @State private var index = 0
@@ -22,14 +38,16 @@ struct ReviewSessionView: View {
     @State private var shownAt = Date()
     @State private var session = UUID()
     @State private var done: [ReviewEntry] = []
-    @State private var graded: [(Card, ReviewEntry, Int)] = []   // for undo: card, entry, queue index
+    @State private var skippedCount = 0
+    @State private var freeProgress = FreeStudyProgress()
+    @State private var undoStack: [UndoAction] = []
     @State private var sideBySide = true
     @State private var section: Int?
     @State private var editing: Card?
-    @State private var showEndConfirm = false
     @State private var thread: ThreadRequest?
     @State private var checker = AttemptChecker()
 
+    private var isFreeStudy: Bool { request.mode == .freeStudy }
     private var current: Card? { index < queue.count ? queue[index] : nil }
 
     var body: some View {
@@ -57,7 +75,7 @@ struct ReviewSessionView: View {
                 scratchpad.handlePencilDoubleTap(action)
             }
             guard !started else { return }
-            queue = store.queue(scope: scope)
+            buildInitialQueue()
             started = true
             shownAt = Date()
             if ProcessInfo.processInfo.environment["MM_SMOKE_SCREEN"] == "math-card" {
@@ -65,43 +83,151 @@ struct ReviewSessionView: View {
             }
         }
         .sheet(item: $editing) { card in
-            CardEditorView(card: card) { _ in }
+            CardEditorView(card: card) { updated in
+                replace(updated)
+            }
         }
-        .fullScreenCover(item: $thread) { CardThreadView(request: $0) }
+        .fullScreenCover(item: $thread, onDismiss: {
+            refreshCurrentFromStore()
+        }) {
+            CardThreadView(request: $0)
+        }
+    }
+
+    private func buildInitialQueue() {
+        switch request.mode {
+        case .scheduled:
+            queue = store.queue(scope: request.scope)
+        case .freeStudy:
+            queue = store.freeStudyQueue(scope: request.scope, filter: request.filter, shuffled: request.shuffled)
+        }
     }
 
     // MARK: Top bar
 
     private var topBar: some View {
         VStack(spacing: 8) {
-            HStack(spacing: 16) {
+            HStack(spacing: 12) {
                 Button { dismiss() } label: { Label("End", systemImage: "xmark") }
-                Text(scopeName).font(.headline)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        Text(sessionTitle).font(.headline).lineLimit(1)
+                        if isFreeStudy {
+                            Label("Free Study · FSRS paused", systemImage: "pause.circle.fill")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 3)
+                                .background(Theme.hard.opacity(0.16), in: Capsule())
+                                .foregroundStyle(Theme.hard)
+                        }
+                    }
+                }
+
                 Spacer()
+
                 countsLabel
-                Button { Task { await undoLast() } } label: { Image(systemName: "arrow.uturn.backward") }
-                    .disabled(graded.isEmpty)
+
+                if let card = current {
+                    Button {
+                        Task { await toggleStar(card) }
+                    } label: {
+                        Image(systemName: card.starred ? "star.fill" : "star")
+                            .foregroundStyle(card.starred ? Theme.hard : Theme.ink2)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel(card.starred ? "Remove star" : "Star card")
+
+                    Button {
+                        skipCurrent(card)
+                    } label: {
+                        Label("Skip", systemImage: "forward.end")
+                            .labelStyle(.titleAndIcon)
+                            .font(.subheadline)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel(isFreeStudy ? "Skip card" : "Skip and bury for today")
+                }
+
+                Button { Task { await undoLast() } } label: {
+                    Image(systemName: "arrow.uturn.backward")
+                }
+                .buttonStyle(.bordered)
+                .disabled(undoStack.isEmpty)
+                .accessibilityLabel("Undo last action")
+
+                if let card = current {
+                    cardMoreMenu(card)
+                }
             }
             ProgressView(value: Double(min(index, queue.count)), total: Double(max(queue.count, 1)))
-                .tint(Theme.accent)
+                .tint(isFreeStudy ? Theme.hard : Theme.accent)
         }
         .padding(.horizontal, 20).padding(.vertical, 12)
         .background(.bar)
     }
 
-    private var scopeName: String {
-        switch scope {
-        case .all: return "All courses"
-        case .course(let id): return library.manifest.course(id)?.name ?? "Course"
+    private func cardMoreMenu(_ card: Card) -> some View {
+        Menu {
+            Button { editing = card } label: { Label("Edit card", systemImage: "pencil") }
+            Button {
+                Task {
+                    var c = card
+                    c.flagged.toggle()
+                    await store.save(c)
+                    replace(c)
+                }
+            } label: {
+                Label(card.flagged ? "Remove flag" : "Flag card", systemImage: card.flagged ? "flag.slash" : "flag")
+            }
+            Button {
+                Task { await toggleSuspend(card) }
+            } label: {
+                Label(card.suspended ? "Unsuspend card" : "Suspend card", systemImage: card.suspended ? "play.circle" : "pause.circle")
+            }
+            if isFreeStudy && queue.count - index > 1 {
+                Divider()
+                Button {
+                    shuffleRemaining()
+                } label: {
+                    Label("Shuffle remaining", systemImage: "shuffle")
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
         }
+        .buttonStyle(.bordered)
+        .accessibilityLabel("Card options")
     }
 
+    private var sessionTitle: String {
+        if let custom = request.title, !custom.isEmpty { return custom }
+        let base: String
+        switch request.scope {
+        case .all: base = "All courses"
+        case .course(let id): base = library.manifest.course(id)?.name ?? "Course"
+        }
+        if isFreeStudy {
+            return "\(base) · \(request.filter.shortTitle)"
+        }
+        return base
+    }
+
+    @ViewBuilder
     private var countsLabel: some View {
-        let rest = queue.dropFirst(index)
-        let n = rest.filter { store.state(of: $0).isNew }.count
-        let l = rest.filter { store.state(of: $0).isLearning }.count
-        return Text("New \(n) · Learning \(l) · Review \(rest.count - n - l)")
-            .font(.subheadline.monospacedDigit()).foregroundStyle(Theme.ink2)
+        if isFreeStudy {
+            let pos = min(index + 1, max(queue.count, 1))
+            Text("\(queue.isEmpty ? 0 : pos) / \(queue.count) · ✓ \(freeProgress.gotItCount) · ↻ \(freeProgress.stillLearningCount)")
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(Theme.ink2)
+        } else {
+            let rest = queue.dropFirst(index)
+            let n = rest.filter { store.state(of: $0).isNew }.count
+            let l = rest.filter { store.state(of: $0).isLearning }.count
+            Text("New \(n) · Learning \(l) · Review \(rest.count - n - l)")
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(Theme.ink2)
+        }
     }
 
     // MARK: Card
@@ -142,12 +268,25 @@ struct ReviewSessionView: View {
 
     private func frontPane(_ card: Card, media: URL?) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
+            HStack(spacing: 8) {
                 Text(card.label.displayName)
                     .font(.caption.weight(.semibold))
                     .padding(.horizontal, 10).padding(.vertical, 4)
                     .background(Theme.accentSoft, in: Capsule())
                     .foregroundStyle(Theme.accent)
+                if card.starred {
+                    Image(systemName: "star.fill").font(.caption).foregroundStyle(Theme.hard)
+                }
+                if card.flagged {
+                    Image(systemName: "flag.fill").font(.caption).foregroundStyle(Theme.hard)
+                }
+                if isFreeStudy, let mark = freeProgress.mark(for: card.id) {
+                    Text(mark == .gotIt ? "Got it" : (mark == .stillLearning ? "Still learning" : "Skipped"))
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background((mark == .gotIt ? Theme.good : Theme.hard).opacity(0.15), in: Capsule())
+                        .foregroundStyle(mark == .gotIt ? Theme.good : Theme.hard)
+                }
                 Spacer()
                 if !revealed {
                     Text("Tap to reveal").font(.caption).foregroundStyle(Theme.ink2)
@@ -211,7 +350,7 @@ struct ReviewSessionView: View {
     }
 
     private func mainBar(_ card: Card, portrait: Bool) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             if !revealed {
                 Button { canvasController.clear() } label: { Image(systemName: "trash") }
                     .buttonStyle(.bordered)
@@ -219,9 +358,32 @@ struct ReviewSessionView: View {
                 Button { canvasController.undo() } label: { Image(systemName: "arrow.uturn.backward.circle") }
                     .buttonStyle(.bordered)
                     .disabled(!canUndoInk)
+                if isFreeStudy {
+                    Button { stepFreeStudy(by: -1) } label: { Image(systemName: "chevron.left") }
+                        .buttonStyle(.bordered)
+                        .disabled(index == 0)
+                        .accessibilityLabel("Previous card")
+                    Button { stepFreeStudy(by: 1) } label: { Image(systemName: "chevron.right") }
+                        .buttonStyle(.bordered)
+                        .disabled(index >= queue.count - 1)
+                        .accessibilityLabel("Next card")
+                }
                 Spacer()
                 Button { reveal() } label: { Label("Show answer", systemImage: "eye").padding(.horizontal, 12) }
                     .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.space, modifiers: [])
+            } else if isFreeStudy {
+                Button { stepFreeStudy(by: -1) } label: { Image(systemName: "chevron.left") }
+                    .buttonStyle(.bordered)
+                    .disabled(index == 0)
+                    .accessibilityLabel("Previous card")
+                if portrait {
+                    Button { sideBySide.toggle() } label: { Image(systemName: "rectangle.split.2x1") }.buttonStyle(.bordered)
+                }
+                Spacer()
+                freeStudyButtons(card)
+                Button { stepFreeStudy(by: 1) } label: { Image(systemName: "chevron.right") }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("Next card")
             } else {
                 Button { editing = card } label: { Image(systemName: "pencil") }.buttonStyle(.bordered)
                 Button { Task { var c = card; c.flagged.toggle(); await store.save(c); replace(c) } } label: {
@@ -236,8 +398,36 @@ struct ReviewSessionView: View {
         }
     }
 
+    private func freeStudyButtons(_ card: Card) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                markFreeStudy(card, mark: .stillLearning)
+            } label: {
+                Label("Still learning", systemImage: "arrow.counterclockwise")
+                    .font(.headline)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Theme.hard)
+            .keyboardShortcut("1", modifiers: [])
+
+            Button {
+                markFreeStudy(card, mark: .gotIt)
+            } label: {
+                Label("Got it", systemImage: "checkmark")
+                    .font(.headline)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Theme.good)
+            .keyboardShortcut("2", modifiers: [])
+        }
+    }
+
     private func gradeButtons(_ card: Card) -> some View {
-        let outcomes = store.fsrs.outcomes(for: store.state(of: card), at: Date())
+        let outcomes = store.fsrs(for: card).outcomes(for: store.state(of: card), at: Date())
         return HStack(spacing: 8) {
             ForEach(Rating.allCases, id: \.self) { rating in
                 Button { Task { await grade(card, rating) } } label: {
@@ -277,19 +467,91 @@ struct ReviewSessionView: View {
     }
 
     private func replace(_ card: Card) {
-        if let i = queue.firstIndex(where: { $0.id == card.id }) { queue[i] = card }
+        for i in queue.indices where queue[i].id == card.id {
+            queue[i] = card
+        }
+    }
+
+    private func refreshCurrentFromStore() {
+        guard index < queue.count else { return }
+        let id = queue[index].id
+        if let updated = store.card(id: id) {
+            replace(updated)
+        }
+    }
+
+    private func toggleStar(_ card: Card) async {
+        var updated = card
+        updated.starred.toggle()
+        await store.save(updated)
+        replace(updated)
+    }
+
+    private func toggleSuspend(_ card: Card) async {
+        var updated = card
+        updated.suspended.toggle()
+        await store.save(updated)
+        replace(updated)
+        if updated.suspended {
+            undoStack.append(.suspended(card: updated, index: index))
+            advance()
+        }
+    }
+
+    private func skipCurrent(_ card: Card) {
+        if isFreeStudy {
+            let prev = freeProgress.mark(for: card.id)
+            freeProgress.set(.skipped, for: card.id)
+            undoStack.append(.skipped(card: card, index: index, buriedInStore: false, previousFreeMark: prev))
+        } else {
+            store.buryForToday(card.id)
+            skippedCount += 1
+            undoStack.append(.skipped(card: card, index: index, buriedInStore: true, previousFreeMark: nil))
+        }
+        advance()
+    }
+
+    private func markFreeStudy(_ card: Card, mark: FreeStudyProgress.Mark) {
+        let prev = freeProgress.mark(for: card.id)
+        freeProgress.set(mark, for: card.id)
+        undoStack.append(.freeMarked(card: card, previousMark: prev, index: index))
+        advance()
+    }
+
+    private func stepFreeStudy(by delta: Int) {
+        let target = index + delta
+        guard target >= 0 && target <= queue.count else { return }
+        checker.reset()
+        index = target
+        revealed = false
+        canvasController.clear()
+        shownAt = Date()
+        section = nil
+    }
+
+    private func shuffleRemaining() {
+        guard index < queue.count else { return }
+        let head = Array(queue[..<index])
+        var tail = Array(queue[index...])
+        tail.shuffle()
+        queue = head + tail
+        revealed = false
+        canvasController.clear()
+        section = nil
     }
 
     private func grade(_ card: Card, _ rating: Rating) async {
         let ms = Int(Date().timeIntervalSince(shownAt) * 1000)
         let entry = await store.grade(card, rating: rating, ms: ms, session: session)
         done.append(entry)
-        graded.append((card, entry, index))
         // A card still in a learning step comes back later in this session.
         let s = store.state(of: card)
+        var requeued = false
         if s.isLearning, let due = s.due, due < Date().addingTimeInterval(ReviewQueue.learnAhead) {
             queue.append(card)
+            requeued = true
         }
+        undoStack.append(.graded(card: card, entry: entry, index: index, requeued: requeued))
         advance()
     }
 
@@ -303,35 +565,134 @@ struct ReviewSessionView: View {
     }
 
     private func undoLast() async {
-        guard let last = graded.popLast() else { return }
-        await store.undo(last.1)
-        done.removeAll { $0.id == last.1.id }
-        // Remove the re-queued copy, if any, and go back.
-        if queue.count > index, queue.last?.id == last.0.id, last.2 != queue.count - 1 { queue.removeLast() }
+        guard let last = undoStack.popLast() else { return }
         checker.reset()
-        index = last.2
         revealed = false
         canvasController.clear()
         shownAt = Date()
+        section = nil
+
+        switch last {
+        case .graded(let card, let entry, let idx, let requeued):
+            await store.undo(entry)
+            done.removeAll { $0.id == entry.id }
+            if requeued, queue.count > idx + 1, queue.last?.id == card.id {
+                queue.removeLast()
+            }
+            index = idx
+
+        case .skipped(let card, let idx, let buriedInStore, let previousFreeMark):
+            if buriedInStore {
+                store.unbury(card.id)
+                skippedCount = max(0, skippedCount - 1)
+            } else {
+                freeProgress.set(previousFreeMark, for: card.id)
+            }
+            index = idx
+
+        case .freeMarked(let card, let previousMark, let idx):
+            freeProgress.set(previousMark, for: card.id)
+            index = idx
+
+        case .suspended(let card, let idx):
+            var restored = card
+            restored.suspended = false
+            await store.save(restored)
+            replace(restored)
+            index = idx
+        }
+    }
+
+    private func restartFreeStudy(cards newCards: [Card], shuffled: Bool) {
+        var next = newCards
+        if shuffled && next.count > 1 { next.shuffle() }
+        queue = next
+        index = 0
+        revealed = false
+        freeProgress = FreeStudyProgress()
+        undoStack = []
+        checker.reset()
+        canvasController.clear()
+        shownAt = Date()
+        section = nil
     }
 
     // MARK: End card
 
+    @ViewBuilder
     private var summary: some View {
+        if isFreeStudy {
+            freeStudySummary
+        } else {
+            scheduledSummary
+        }
+    }
+
+    private var freeStudySummary: some View {
+        let stillIDs = freeProgress.stillLearningIDs(from: queue)
+        let stillCards = stillIDs.compactMap { id in queue.first(where: { $0.id == id }) }
+        return VStack(spacing: 18) {
+            Image(systemName: queue.isEmpty ? "tray" : "checkmark.circle.fill")
+                .font(.system(size: 64))
+                .foregroundStyle(queue.isEmpty ? Theme.ink2 : Theme.good)
+            Text(queue.isEmpty ? "No matching cards" : "Free Study complete").font(.largeTitle.bold())
+            Label("FSRS schedule unchanged", systemImage: "pause.circle")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Theme.hard)
+            if !queue.isEmpty {
+                Text("Got it: \(freeProgress.gotItCount) · Still learning: \(freeProgress.stillLearningCount) · Skipped: \(freeProgress.skippedCount)")
+                    .font(.title3)
+                    .foregroundStyle(Theme.ink2)
+            }
+            HStack(spacing: 12) {
+                if !stillCards.isEmpty {
+                    Button {
+                        restartFreeStudy(cards: stillCards, shuffled: false)
+                    } label: {
+                        Label("Review \(stillCards.count) still learning", systemImage: "arrow.counterclockwise")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Theme.hard)
+                    .controlSize(.large)
+                }
+                if !queue.isEmpty {
+                    Button {
+                        restartFreeStudy(cards: queue, shuffled: true)
+                    } label: {
+                        Label("Shuffle & study again", systemImage: "shuffle")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                }
+                Button("Done") { dismiss() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var scheduledSummary: some View {
         let seconds = done.reduce(0) { $0 + $1.ms } / 1000
         let again = done.filter { $0.rating == .again }.count
         let retained = done.isEmpty ? 0 : Int((Double(done.count - again) / Double(done.count) * 100).rounded())
         return VStack(spacing: 18) {
             Image(systemName: "checkmark.circle.fill").font(.system(size: 64)).foregroundStyle(Theme.good)
-            Text(done.isEmpty ? "Nothing due" : "Session complete").font(.largeTitle.bold())
+            Text(done.isEmpty && skippedCount == 0 ? "Nothing due" : "Session complete").font(.largeTitle.bold())
             if !done.isEmpty {
                 Text("\(done.count) cards · \(seconds / 60) min \(seconds % 60) s · \(retained)% remembered")
                     .font(.title3).foregroundStyle(Theme.ink2)
             }
-            let tomorrow = store.counts(scope: scope, now: Date().addingTimeInterval(86_400))
+            if skippedCount > 0 {
+                Text("\(skippedCount) card\(skippedCount == 1 ? "" : "s") buried until tomorrow")
+                    .font(.subheadline).foregroundStyle(Theme.ink2)
+            }
+            let tomorrow = store.counts(scope: request.scope, now: Date().addingTimeInterval(86_400))
             Text("Due tomorrow: \(tomorrow.review + tomorrow.learning)").foregroundStyle(Theme.ink2)
             Button("Done") { dismiss() }.buttonStyle(.borderedProminent).controlSize(.large)
         }
+        .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

@@ -126,9 +126,14 @@ struct RichMathWebView: UIViewRepresentable {
             c.wasStreaming = isStreaming
             c.scheduleFlush(immediate: !isStreaming || becameFinal || !c.hasFlushedOnce)
         }
-        if let n = scrollToSection, n != c.lastSection {
-            c.lastSection = n
-            web.evaluateJavaScript("scrollToSection(\(n))")
+        if let n = scrollToSection {
+            if n != c.lastSection {
+                c.lastSection = n
+                c.scheduleScroll(to: n)
+            }
+        } else {
+            c.lastSection = nil
+            c.pendingScrollSection = nil
         }
     }
 
@@ -141,6 +146,7 @@ struct RichMathWebView: UIViewRepresentable {
         var wasStreaming = false
         var hasFlushedOnce = false
         var lastSection: Int?
+        var pendingScrollSection: Int?
         var onHeight: (CGFloat) -> Void = { _ in }
         var onSelect: (String) -> Void = { _ in }
 
@@ -151,6 +157,15 @@ struct RichMathWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             ready = true
             flushNow()
+        }
+
+        func scheduleScroll(to section: Int) {
+            if ready, hasFlushedOnce, let web {
+                pendingScrollSection = nil
+                web.evaluateJavaScript("scrollToSection(\(section))")
+            } else {
+                pendingScrollSection = section
+            }
         }
 
         func scheduleFlush(immediate: Bool) {
@@ -176,6 +191,10 @@ struct RichMathWebView: UIViewRepresentable {
             let payload = (try? JSONSerialization.data(withJSONObject: [pending], options: []))
                 .flatMap { String(data: $0, encoding: .utf8) } ?? "[\"\"]"
             web.evaluateJavaScript("setContent(\(payload)[0], \(Int(fontSize)), \(selectable ? "true" : "false"), \(wasStreaming ? "true" : "false"))")
+            if let section = pendingScrollSection {
+                pendingScrollSection = nil
+                web.evaluateJavaScript("scrollToSection(\(section))")
+            }
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {

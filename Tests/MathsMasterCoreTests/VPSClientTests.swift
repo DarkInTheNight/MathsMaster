@@ -304,4 +304,64 @@ private func urlSessionClient(_ server: MockVPSServer?, token: String? = "mm_tes
             else { Issue.record("expected .server(404), got \(error)") }
         }
     }
+
+    @Test func gatherTopicAndSheetTheoryDecodeAndRespectServerSchema() async throws {
+        let server = MockVPSServer()
+        let client = makeClient(server)
+
+        let status = try await client.status()
+        #expect(status.aiStudy == true)
+
+        let c1 = VPSStudyCardSummary(id: "card-1", courseId: "c-mc", front: "Definition of hitting time", tags: ["hitting-times"])
+        let c2 = VPSStudyCardSummary(id: "card-2", courseId: "c-mc", front: "Minimal non-negative solution theorem", tags: ["hitting-times"])
+
+        server.topicGatherResponse = VPSStudyCardsResponse(
+            provider: "agy",
+            model: "gemini-4-hydrogen-low",
+            durationMs: 420,
+            cardIds: ["card-1", "card-2"],
+            summary: "Covers hitting time definition and minimal non-negative solution theorem.",
+            missingConcepts: ["Expected hitting times recurrence"]
+        )
+        let topicResp = try await client.gatherTopicCards(topic: "Markov chains hitting times", courseName: "Markov Chains", cards: [c1, c2])
+        #expect(server.requests.last == "POST /v1/cards/gather-topic")
+        #expect(topicResp.provider == "agy")
+        #expect(topicResp.cardIds == ["card-1", "card-2"])
+        #expect(topicResp.missingConcepts == ["Expected hitting times recurrence"])
+
+        server.sheetTheoryResponse = VPSStudyCardsResponse(
+            provider: "agy",
+            model: "gemini-4-hydrogen-low",
+            durationMs: 650,
+            cardIds: ["card-2"],
+            summary: "Use the minimal non-negative solution theorem for hitting probabilities.",
+            missingConcepts: ["Strong Markov property"]
+        )
+        let page = VPSSheetTheoryPage(pageIndex: 0, jpegData: Data([0xFF, 0xD8, 0xFF]))
+        let theoryResp = try await client.sheetTheoryCards(
+            filename: "MC ES2.pdf",
+            questionNumber: 3,
+            questionText: "Find the hitting probability h_i.",
+            pages: [page],
+            cards: [c1, c2]
+        )
+        #expect(server.requests.last == "POST /v1/sheets/theory-cards")
+        #expect(theoryResp.cardIds == ["card-2"])
+        #expect(theoryResp.summary.contains("minimal non-negative"))
+        #expect(theoryResp.missingConcepts == ["Strong Markov property"])
+
+        // Server rejects empty topic with 422 and empty sheet input with 400.
+        do {
+            _ = try await client.gatherTopicCards(topic: "   ", courseName: nil, cards: [c1])
+            Issue.record("expected 422")
+        } catch let error as VPSError {
+            #expect(error.code == "invalid_request")
+        }
+        do {
+            _ = try await client.sheetTheoryCards(filename: "MC ES2.pdf", questionNumber: 1, questionText: nil, pages: [], cards: [c1])
+            Issue.record("expected 400")
+        } catch let error as VPSError {
+            #expect(error.code == "empty_input")
+        }
+    }
 }

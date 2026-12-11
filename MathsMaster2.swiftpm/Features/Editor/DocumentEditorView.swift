@@ -45,6 +45,7 @@ private struct EditorScreen: View {
     @State private var showingExport = false
     @State private var exportHandIn = false
     @State private var showingQuestionEditor = false
+    @State private var theoryTarget: SheetTheoryTarget?
     @State private var confirmCopyAnswers = false
     @State private var pendingDelete: DeleteRequest?
     @State private var referenceFraction: CGFloat = 0.4
@@ -63,6 +64,9 @@ private struct EditorScreen: View {
             }
             .sheet(isPresented: $showingQuestionEditor, onDismiss: { model.canvasController.activateToolPicker() }) {
                 QuestionEditorSheet(model: model)
+            }
+            .sheet(item: $theoryTarget, onDismiss: { model.canvasController.activateToolPicker() }) { target in
+                SheetTheorySheet(model: model, target: target)
             }
             .confirmationDialog("Copy your per-question answers into the Print pages?", isPresented: $confirmCopyAnswers, titleVisibility: .visible) {
                 Button("Copy them across") { model.copyAnswersToPrint() }
@@ -96,7 +100,7 @@ private struct EditorScreen: View {
         case .ready:
             VStack(spacing: 0) {
                 if showsQuestionPanel {
-                    QuestionStrip(model: model) { showingQuestionEditor = true }
+                    QuestionStrip(model: model, onEdit: { showingQuestionEditor = true }, onTheory: { theoryTarget = $0 })
                     Divider()
                 }
                 GeometryReader { geo in
@@ -240,6 +244,16 @@ private struct EditorScreen: View {
             }
             if model.sheetFormat == .print, model.canCopyAnswersToPrint {
                 Button("Copy my per-question answers into these pages…", systemImage: "doc.on.doc") { confirmCopyAnswers = true }
+            }
+            Divider()
+            Section("Theory flashcards") {
+                Button("For this question", systemImage: "sparkles") {
+                    if let q = model.currentQuestion { theoryTarget = .question(q) }
+                }
+                .disabled(model.currentQuestion == nil)
+                Button("For whole sheet", systemImage: "rectangle.stack") {
+                    theoryTarget = .wholeSheet
+                }
             }
             Divider()
             Button("Select or edit questions…", systemImage: "scissors") { showingQuestionEditor = true }

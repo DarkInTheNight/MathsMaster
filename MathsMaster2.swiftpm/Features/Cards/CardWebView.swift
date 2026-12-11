@@ -18,7 +18,16 @@ final class CardSchemeHandler: NSObject, WKURLSchemeHandler {
                 AppLog.shared.error("Offline MathJax bundle failed to decompress")
                 return urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
             }
-            let response = URLResponse(
+            let response: URLResponse = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: [
+                    "Content-Type": "text/javascript; charset=utf-8",
+                    "Content-Length": "\(data.count)",
+                    "Cache-Control": "max-age=31536000, immutable",
+                ]
+            ) ?? URLResponse(
                 url: url,
                 mimeType: "text/javascript",
                 expectedContentLength: data.count,
@@ -34,6 +43,17 @@ final class CardSchemeHandler: NSObject, WKURLSchemeHandler {
             let name = String(path.dropFirst("/media/".count))
             if !name.contains("..") && !name.contains("/") {
                 let file = folder.appendingPathComponent(name)
+                if !FileManager.default.fileExists(atPath: file.path) {
+                    let placeholder = folder.appendingPathComponent(".\(name).icloud")
+                    if FileManager.default.fileExists(atPath: placeholder.path) {
+                        do {
+                            try FileManager.default.startDownloadingUbiquitousItem(at: file)
+                            AppLog.shared.info("Triggered iCloud download for evicted card media: \(name)")
+                        } catch {
+                            AppLog.shared.error("Failed to start iCloud download for card media \(name): \(error)")
+                        }
+                    }
+                }
                 if let data = try? Data(contentsOf: file) {
                     let mime: String
                     switch (name as NSString).pathExtension.lowercased() {

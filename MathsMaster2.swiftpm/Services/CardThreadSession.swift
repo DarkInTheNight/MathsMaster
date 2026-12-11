@@ -283,7 +283,10 @@ final class CardThreadSession {
     /// Applies an edit (never a destructive one unless `confirmed`). Returns false when it was refused.
     @discardableResult
     func apply(_ proposal: CardProposal, confirmed: Bool) async -> Bool {
-        guard let card, let updated = ProposalPolicy.apply(proposal, to: card, confirmed: confirmed) else { return false }
+        guard let card, var updated = ProposalPolicy.apply(proposal, to: card, confirmed: confirmed) else { return false }
+        if !updated.revisions.isEmpty {
+            updated.revisions[updated.revisions.count - 1].note = ProposalPolicy.revisionNote(for: proposal)
+        }
         await cardStore.save(updated)
         await record(.applied, for: proposal)
         return true
@@ -299,10 +302,10 @@ final class CardThreadSession {
         await record(.dismissed, for: proposal)
     }
 
-    /// Puts the card back to how it was before Claude's applied change (from the card's revisions).
+    /// Puts the card back to how it was before Claude's applied change (matching the exact proposal revision).
     func undoApplied(_ proposal: CardProposal) async {
-        guard var card, let revision = card.revisions.last(where: { $0.by == .claude }) else { return }
-        card.edit(front: revision.front, back: revision.back, by: .you, note: "Undid a change from Claude")
+        guard var card, let revision = ProposalPolicy.revision(for: proposal, in: card.revisions) else { return }
+        card.edit(front: revision.front, back: revision.back, by: .you, note: "Undid proposal \(proposal.id)")
         await cardStore.save(card)
         await record(.dismissed, for: proposal)
     }

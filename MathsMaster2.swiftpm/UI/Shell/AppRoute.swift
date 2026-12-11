@@ -9,12 +9,8 @@ import SwiftUI
 enum AppRoute: Hashable {
     case document(DocumentSummary)
     case review(ReviewScope)
+    case study(ReviewSessionRequest)
     case cardBrowser(courseID: UUID?)
-}
-
-enum ReviewScope: Hashable {
-    case all
-    case course(UUID)
 }
 
 struct RouteDestination: View {
@@ -25,7 +21,9 @@ struct RouteDestination: View {
         case .document(let document):
             DocumentEditorView(document: document)
         case .review(let scope):
-            ReviewSessionView(scope: scope)
+            ReviewSessionView(request: .scheduled(scope))
+        case .study(let request):
+            ReviewSessionView(request: request)
         case .cardBrowser(let courseID):
             CardBrowserView(courseID: courseID)
         }

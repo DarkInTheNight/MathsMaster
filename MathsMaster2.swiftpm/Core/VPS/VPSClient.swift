@@ -193,6 +193,56 @@ struct VPSClient: Sendable {
         )
     }
 
+    // MARK: AI study helpers
+
+    /// `POST /v1/cards/gather-topic`: selects flashcards matching a topic in study order and lists missing concepts (45 s timeout).
+    func gatherTopicCards(
+        topic: String,
+        courseName: String? = nil,
+        cards: [VPSStudyCardSummary],
+        timeout: TimeInterval = 45
+    ) async throws -> VPSStudyCardsResponse {
+        let trimmedTopic = String(topic.trimmingCharacters(in: .whitespacesAndNewlines).prefix(500))
+        let trimmedCourse = courseName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let payload = VPSTopicGatherRequest(
+            topic: trimmedTopic,
+            courseName: trimmedCourse?.isEmpty == false ? String(trimmedCourse!.prefix(200)) : nil,
+            cards: Array(cards.prefix(1000))
+        )
+        return try await json(
+            VPSStudyCardsResponse.self, "POST", "/v1/cards/gather-topic",
+            body: .data(try JSONCoding.encode(payload, pretty: false)),
+            headers: ["Content-Type": "application/json"],
+            timeout: timeout
+        )
+    }
+
+    /// `POST /v1/sheets/theory-cards`: identifies theory flashcards needed for an example-sheet question or whole sheet (45 s timeout).
+    func sheetTheoryCards(
+        filename: String,
+        questionNumber: Int? = nil,
+        questionText: String? = nil,
+        pages: [VPSSheetTheoryPage],
+        cards: [VPSStudyCardSummary],
+        timeout: TimeInterval = 45
+    ) async throws -> VPSStudyCardsResponse {
+        let cleanFilename = String(filename.trimmingCharacters(in: .whitespacesAndNewlines).prefix(255))
+        let cleanText = questionText?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let payload = VPSSheetTheoryRequest(
+            filename: cleanFilename.isEmpty ? "sheet.pdf" : cleanFilename,
+            questionNumber: questionNumber.flatMap { $0 >= 1 ? $0 : nil },
+            questionText: cleanText?.isEmpty == false ? String(cleanText!.prefix(20_000)) : nil,
+            pages: Array(pages.prefix(8)),
+            cards: Array(cards.prefix(1000))
+        )
+        return try await json(
+            VPSStudyCardsResponse.self, "POST", "/v1/sheets/theory-cards",
+            body: .data(try JSONCoding.encode(payload, pretty: false)),
+            headers: ["Content-Type": "application/json"],
+            timeout: timeout
+        )
+    }
+
     // MARK: Plumbing
 
     private func request(_ method: String, _ pathAndQuery: String, authorised: Bool = true,

@@ -55,6 +55,24 @@ enum ProposalPolicy {
         return updated
     }
 
+    /// Encodes `proposal.id` into a revision note so `undoApplied` can locate the exact applied proposal.
+    static func revisionNote(for proposal: CardProposal) -> String {
+        let tag = "[proposal:\(proposal.id)]"
+        guard let summary = proposal.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty else {
+            return tag
+        }
+        return "\(tag) \(summary)"
+    }
+
+    /// Finds the revision created when `proposal` was applied, falling back to the latest Claude revision for older cards.
+    static func revision(for proposal: CardProposal, in revisions: [CardRevision]) -> CardRevision? {
+        let tag = "[proposal:\(proposal.id)]"
+        if let exact = revisions.last(where: { $0.by == .claude && ($0.note?.contains(tag) == true || $0.note == proposal.id) }) {
+            return exact
+        }
+        return revisions.last(where: { $0.by == .claude })
+    }
+
     /// A new card from a proposal with no `cardId`.
     static func newCard(from proposal: CardProposal, courseID: UUID, threadID: String, now: Date = Date()) -> Card? {
         guard let front = proposal.front, !front.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
