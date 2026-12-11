@@ -504,4 +504,64 @@ private func phase4UTC(_ y: Int, _ m: Int, _ d: Int, _ h: Int = 0, _ min: Int = 
         #expect(t.durationMs == 3200)
         #expect(t.text == "Move my Probability supo from Tuesday 2pm to Thursday 4pm")
     }
+
+    @Test func googleCalendarPushStatusAndSyncRoundTripConfiguredAndUnconfigured() async throws {
+        let server = MockVPSServer()
+        let client = makeClient(server)
+
+        // 1. Configured instant push
+        let status = try await client.googleCalendarStatus()
+        #expect(status.configured == true)
+        #expect(status.mode == "apps_script")
+        #expect(status.calendarName == "MathsMaster Supervisions")
+
+        let wire = VPSSupervisionWireEvent(
+            id: "supo-1",
+            title: "Probability Supervision",
+            courseId: "c-prob",
+            start: "2026-12-17T16:00:00Z",
+            end: "2026-12-17T17:00:00Z",
+            location: "CMS MR4",
+            notes: "Sheet 3"
+        )
+        let sync = try await client.syncGoogleCalendarSupervisions([wire])
+        #expect(sync.ok == true)
+        #expect(sync.configured == true)
+        #expect(sync.mode == "apps_script")
+        #expect(sync.created == 1)
+        #expect(sync.updated == 0)
+        #expect(sync.deleted == 0)
+        #expect(sync.deltaSummary == "Synced: +1 / ~0 / -0")
+        #expect(sync.syncedAt != nil)
+        #expect(server.lastGCalSyncSupervisions.count == 1)
+        #expect(server.requests.contains("GET /v1/calendar/gcal-status"))
+        #expect(server.requests.contains("POST /v1/calendar/gcal-sync"))
+
+        // 2. Unconfigured server returns HTTP 200 with ok=false, configured=false
+        server.gcalConfigured = false
+        let unconfStatus = try await client.googleCalendarStatus()
+        #expect(unconfStatus.configured == false)
+        #expect(unconfStatus.mode == "none")
+        #expect(unconfStatus.calendarName == nil)
+
+        let unconfSync = try await client.syncGoogleCalendarSupervisions([wire])
+        #expect(unconfSync.ok == false)
+        #expect(unconfSync.configured == false)
+        #expect(unconfSync.mode == "none")
+        #expect(unconfSync.error != nil)
+
+        // 3. Exact server contract JSON decoding
+        let rawStatus = Data(#"{"configured": true, "mode": "service_account", "calendarName": "MathsMaster Supervisions"}"#.utf8)
+        let decodedStatus = try JSONCoding.decode(VPSGoogleCalendarStatus.self, from: rawStatus)
+        #expect(decodedStatus.configured == true)
+        #expect(decodedStatus.mode == "service_account")
+        #expect(decodedStatus.calendarName == "MathsMaster Supervisions")
+
+        let rawSync = Data(#"{"ok": true, "configured": true, "mode": "apps_script", "created": 1, "updated": 2, "deleted": 1, "unchanged": 4, "syncedAt": "2026-12-11T23:10:00Z"}"#.utf8)
+        let decodedSync = try JSONCoding.decode(VPSGoogleCalendarSyncResponse.self, from: rawSync)
+        #expect(decodedSync.ok == true)
+        #expect(decodedSync.deltaSummary == "Synced: +1 / ~2 / -1")
+        #expect(decodedSync.unchanged == 4)
+        #expect(decodedSync.syncedAt == phase4UTC(2026, 12, 11, 23, 10))
+    }
 }

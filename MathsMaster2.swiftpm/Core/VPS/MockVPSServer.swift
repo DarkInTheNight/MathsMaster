@@ -81,6 +81,12 @@ final class MockVPSServer: @unchecked Sendable {
     private(set) var syncedSupervisions: [VPSSupervisionWireEvent] = []
     private(set) var lastTranscribeRequest: VPSAudioTranscribeRequest?
     private(set) var lastApplyNaturalRequest: VPSScheduleApplyNaturalRequest?
+    /// Instant Google Calendar push sync mock state (`GET /v1/calendar/gcal-status`, `POST /v1/calendar/gcal-sync`).
+    var gcalConfigured = true
+    var gcalMode = "apps_script"
+    var gcalCalendarName: String? = "MathsMaster Supervisions"
+    var gcalSyncResponse: VPSGoogleCalendarSyncResponse?
+    private(set) var lastGCalSyncSupervisions: [VPSSupervisionWireEvent] = []
 
     init(token: String = "mm_test_token") { self.token = token }
 
@@ -171,6 +177,10 @@ final class MockVPSServer: @unchecked Sendable {
             return calendarPutSupervisions(body)
         case ("GET", ["v1", "calendar", "supervisions-feed-info"]):
             return calendarSupervisionsFeedInfo()
+        case ("GET", ["v1", "calendar", "gcal-status"]):
+            return calendarGCalStatus()
+        case ("POST", ["v1", "calendar", "gcal-sync"]):
+            return calendarGCalSync(body)
         case ("POST", ["v1", "audio", "transcribe"]):
             return audioTranscribe(body)
         default: return error(404, "not_found", "No such endpoint.")
@@ -516,6 +526,49 @@ final class MockVPSServer: @unchecked Sendable {
             eventCount: syncedSupervisions.count,
             updatedAt: syncedSupervisions.isEmpty ? nil : JSONCoding.parseISODate("2026-12-11T22:50:00.000Z")
         )
+        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        return Reply(status: 200, body: data)
+    }
+
+    private func calendarGCalStatus() -> Reply {
+        let response = VPSGoogleCalendarStatus(
+            configured: gcalConfigured,
+            mode: gcalConfigured ? gcalMode : "none",
+            calendarName: gcalConfigured ? gcalCalendarName : nil
+        )
+        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        return Reply(status: 200, body: data)
+    }
+
+    private func calendarGCalSync(_ body: Data?) -> Reply {
+        if let body, let req = try? JSONCoding.decode(VPSGoogleCalendarSyncRequest.self, from: body) {
+            lastGCalSyncSupervisions = req.supervisions
+        }
+        if let custom = gcalSyncResponse {
+            let data = (try? JSONCoding.encode(custom, pretty: false)) ?? Data("{}".utf8)
+            return Reply(status: 200, body: data)
+        }
+        let response: VPSGoogleCalendarSyncResponse
+        if gcalConfigured {
+            response = VPSGoogleCalendarSyncResponse(
+                ok: true,
+                configured: true,
+                mode: gcalMode,
+                created: lastGCalSyncSupervisions.count,
+                updated: 0,
+                deleted: 0,
+                unchanged: 0,
+                syncedAt: JSONCoding.parseISODate("2026-12-11T23:10:00Z"),
+                error: nil
+            )
+        } else {
+            response = VPSGoogleCalendarSyncResponse(
+                ok: false,
+                configured: false,
+                mode: "none",
+                error: "Google Calendar push sync is not configured yet."
+            )
+        }
         let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
         return Reply(status: 200, body: data)
     }

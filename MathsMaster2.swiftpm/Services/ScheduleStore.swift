@@ -16,9 +16,16 @@ final class ScheduleStore {
     private(set) var isSyncingSupervisions = false
     private(set) var lastSupervisionsSyncAt: Date?
     private(set) var cachedSupervisionsFeedURL: URL?
+    /// Instant ~1s Google Calendar push status & last push result (`GET /v1/calendar/gcal-status`, `POST /v1/calendar/gcal-sync`).
+    private(set) var gcalStatus: VPSGoogleCalendarStatus?
+    private(set) var isCheckingGCalStatus = false
+    private(set) var isPushingGCal = false
+    private(set) var lastGCalSyncSummary: String?
+    private(set) var lastGCalSyncAt: Date?
     var lastError: String?
     var lastImportSummary: ICSImportSummary?
     var supervisionsSyncError: String?
+    var gcalSyncError: String?
 
     @ObservationIgnored private weak var library: LibraryStore?
     @ObservationIgnored private var unreadableSchedule = false
@@ -297,15 +304,81 @@ final class ScheduleStore {
         return (result.added, result.updated, result.deleted)
     }
 
-    // MARK: Auto-Sync Supervisions to Google Calendar (.ics Feed)
+    // MARK: Auto-Sync Supervisions to Google Calendar (Instant Push + .ics Feed Fallback)
 
-    /// Automatically pushes supervisions to `PUT /v1/calendar/supervisions` in the background when VPS is configured.
+    /// Automatically pushes supervisions to `POST /v1/calendar/gcal-sync` (instant ~1s push, silent no-op if
+    /// unconfigured or offline) AND `PUT /v1/calendar/supervisions` (`.ics` fallback) in the background.
     func scheduleSupervisionsSyncInBackground() {
         guard VPSConnection.shared.isConfigured else { return }
         backgroundSyncTask?.cancel()
         backgroundSyncTask = Task { @MainActor [weak self] in
             guard let self else { return }
             _ = await self.syncSupervisionsNow()
+            _ = await self.pushSupervisionsToGoogleCalendar(silent: true)
+        }
+    }
+
+    /// Queries `GET /v1/calendar/gcal-status` to check whether instant Google Calendar push is enabled on the VPS.
+    func refreshGoogleCalendarStatus() async {
+        guard VPSConnection.shared.isConfigured else {
+            gcalStatus = nil
+            return
+        }
+        guard !isCheckingGCalStatus else { return }
+        isCheckingGCalStatus = true
+        defer { isCheckingGCalStatus = false }
+
+        do {
+            let client = try VPSConnection.shared.makeClient()
+            gcalStatus = try await client.googleCalendarStatus()
+        } catch {
+            // Silently ignore if offline or talking to an older server without /gcal-status.
+            AppLog.shared.info("Google Calendar status check skipped: \(VPSError.from(error).userMessage)")
+        }
+    }
+
+    /// Calls `POST /v1/calendar/gcal-sync` to immediately reconcile supervisions into Google Calendar (~1s).
+    /// When `silent == true` (background fire-and-forget), unconfigured/offline responses are silent no-ops.
+    @discardableResult
+    func pushSupervisionsToGoogleCalendar(silent: Bool = false) async -> VPSGoogleCalendarSyncResponse? {
+        guard VPSConnection.shared.isConfigured else { return nil }
+        isPushingGCal = true
+        if !silent { gcalSyncError = nil }
+        defer { isPushingGCal = false }
+
+        do {
+            let client = try VPSConnection.shared.makeClient()
+            let wire = events
+                .filter { $0.kind == .supervision }
+                .map { VPSSupervisionWireEvent(event: $0) }
+            let resp = try await client.syncGoogleCalendarSupervisions(wire)
+            if resp.configured && resp.ok {
+                lastGCalSyncSummary = resp.deltaSummary
+                lastGCalSyncAt = resp.syncedAt ?? Date()
+                gcalSyncError = nil
+                if gcalStatus == nil || gcalStatus?.configured == false {
+                    gcalStatus = VPSGoogleCalendarStatus(
+                        configured: true,
+                        mode: resp.mode,
+                        calendarName: gcalStatus?.calendarName
+                    )
+                }
+            } else if !resp.configured {
+                gcalStatus = VPSGoogleCalendarStatus(configured: false, mode: resp.mode, calendarName: nil)
+                if !silent {
+                    gcalSyncError = resp.error ?? "Instant Google Calendar sync isn't configured on the server yet — using .ics feed."
+                }
+            } else if !silent {
+                gcalSyncError = resp.error ?? "Google Calendar sync didn't complete."
+            }
+            return resp
+        } catch {
+            if !silent {
+                let msg = VPSError.from(error).userMessage
+                gcalSyncError = msg
+                AppLog.shared.error("Instant Google Calendar push failed: \(msg)")
+            }
+            return nil
         }
     }
 
