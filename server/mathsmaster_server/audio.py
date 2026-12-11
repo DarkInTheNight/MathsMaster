@@ -162,6 +162,28 @@ def runner_transcribe_prompt(audio_filename: str, context_hint: str | None = Non
     return "\n\n".join(parts)
 
 
+def _extract_transcript_text(result: dict) -> str:
+    """Extract clean transcript text from runner output, unwrapping JSON (including double-encoded)."""
+    payload = parse_json_payload(result)
+    if payload is not None and isinstance(payload.get("text"), str):
+        text = payload["text"].strip()
+    else:
+        raw_text = result.get("text")
+        if not isinstance(raw_text, str):
+            raise AudioError(502, "bad_output", "AI runner did not return transcribed text")
+        text = raw_text.strip()
+
+    # Unwrap if the model or schema wrapper nested `{"text": "..."}` as a JSON string.
+    for _ in range(2):
+        if text.startswith("{") and text.endswith("}"):
+            nested = parse_json_payload({"text": text})
+            if nested is not None and isinstance(nested.get("text"), str):
+                text = nested["text"].strip()
+                continue
+        break
+    return text
+
+
 class AudioTranscriber:
     """Maths-aware voice transcription via Gemini REST API (when configured) or fast `agy` lane."""
 
@@ -281,7 +303,7 @@ class AudioTranscriber:
                         extra_args=lane.extra_args,
                         no_session_persistence=True,
                         disable_auto_memory=True,
-                        json_schema=TRANSCRIBE_SCHEMA,
+                        json_schema=None,
                         warm=False,
                     )
                     try:
@@ -306,14 +328,7 @@ class AudioTranscriber:
                         }.get(exc.code, 502)
                         raise AudioError(status, exc.code, exc.message) from exc
 
-        payload = parse_json_payload(result)
-        if payload is not None and isinstance(payload.get("text"), str):
-            text = payload["text"].strip()
-        else:
-            raw_text = result.get("text")
-            if not isinstance(raw_text, str):
-                raise AudioError(502, "bad_output", "AI runner did not return transcribed text")
-            text = raw_text.strip()
+        text = _extract_transcript_text(result)
         return lane.provider, lane.model, text
 
     async def transcribe(
