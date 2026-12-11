@@ -70,6 +70,7 @@ class Settings:
     thread_timeout_s: int = 30 * 60
     sheets_timeout_s: int = 45
     study_timeout_s: int = 45
+    reasoning_timeout_s: int = 120
     job_concurrency: int = 1
     fast_concurrency: int = 2
     thread_concurrency: int = 2
@@ -86,6 +87,10 @@ class Settings:
     @property
     def mirror_dir(self) -> Path:
         return self.data_dir / "mirror"
+
+    @property
+    def solutions_dir(self) -> Path:
+        return self.data_dir / "solutions"
 
     @property
     def tokens_path(self) -> Path:
@@ -144,6 +149,7 @@ class Settings:
             thread_timeout_s=_int("MM_THREAD_TIMEOUT_S", 30 * 60),
             sheets_timeout_s=_int("MM_SHEETS_TIMEOUT_S", 45),
             study_timeout_s=_int("MM_STUDY_TIMEOUT_S", 45),
+            reasoning_timeout_s=_int("MM_REASONING_TIMEOUT_S", 120),
             job_concurrency=max(1, _int("MM_JOB_CONCURRENCY", 1)),
             fast_concurrency=max(1, _int("MM_FAST_CONCURRENCY", 2)),
             thread_concurrency=max(1, _int("MM_THREAD_CONCURRENCY", 2)),

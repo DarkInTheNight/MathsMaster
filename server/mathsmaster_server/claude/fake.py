@@ -43,6 +43,21 @@ def canned_output(kind: str) -> tuple[str, dict | list | None, str]:
         return "result.json", {"verdict": "minor_issues", "summary": "Demo check.", "html": "Mostly right.", "issues": []}, "Checked."
     if kind == "transcribe":
         return "result.json", {"html": "\\(x^2 + y^2 = 1\\)", "unclear": []}, "Transcribed."
+    if kind == "prepare_solutions":
+        return "result.json", {
+            "questions": [
+                {
+                    "questionNumber": 1,
+                    "solution": "Apply the rank-nullity theorem to \\(T: V \\to W\\).",
+                    "keyTheorems": ["Rank-nullity theorem", "Dimension of kernel and image"],
+                    "hints": [
+                        "Level 1: What relates the dimensions of the kernel and image of a linear map?",
+                        "Level 2: Choose a basis of \\(\\ker T\\) and think about extending it to \\(V\\).",
+                        "Level 3: Show that the images of the remaining basis vectors form a basis of \\(\\operatorname{im} T\\).",
+                    ],
+                }
+            ]
+        }, "Prepared solutions."
     return "proposals.json", [], "Demo reply: \\(e^{i\\pi} + 1 = 0\\)."
 
 

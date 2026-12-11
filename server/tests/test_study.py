@@ -27,6 +27,8 @@ SAMPLE_CARDS = [
 def test_status_advertises_ai_study(client, auth):
     st = client.get("/v1/status", headers=auth).json()
     assert st["aiStudy"] is True
+    assert st["solutionsCache"] is True
+    assert st["socraticHints"] is True
 
 
 def test_gather_topic_endpoint_with_fake_runner(client, auth, fake_runner):
@@ -173,6 +175,8 @@ def test_study_endpoints_end_to_end_with_agy_and_runtime_claude_fallback(tmp_pat
         claude_bin=str(FAKE_CLAUDE),
         agy_bin=str(FAKE_AGY),
         agy_token_file=tok,
+        jobs_runner="auto",
+        threads_runner="auto",
         fast_runner="auto",
         agy_cooldown_s=0,
     )
@@ -180,6 +184,8 @@ def test_study_endpoints_end_to_end_with_agy_and_runtime_claude_fallback(tmp_pat
     with TestClient(create_app(settings)) as c:
         st = c.get("/v1/status", headers=auth).json()
         assert st["aiStudy"] is True
+        assert st["solutionsCache"] is True
+        assert st["socraticHints"] is True
 
         # Primary fast lane: agy (gemini-4-hydrogen-low)
         r1 = c.post(
@@ -193,6 +199,7 @@ def test_study_endpoints_end_to_end_with_agy_and_runtime_claude_fallback(tmp_pat
         assert d1["cardIds"] == ["c-1", "c-2"]  # hallucinated-id filtered out
         assert d1["missingConcepts"] == ["Absorption probabilities"]
 
+        # Uncached sheet theory-cards runs solve-first on the jobs/reasoning lane (gemini-4-neon-medium).
         r2 = c.post(
             "/v1/sheets/theory-cards",
             json={
@@ -205,8 +212,37 @@ def test_study_endpoints_end_to_end_with_agy_and_runtime_claude_fallback(tmp_pat
         )
         assert r2.status_code == 200, r2.text
         d2 = r2.json()
-        assert d2["provider"] == "agy" and d2["model"] == "gemini-4-hydrogen-low"
+        assert d2["provider"] == "agy" and d2["model"] == "gemini-4-neon-medium"
+        assert d2["usedCachedSolutions"] is False
         assert d2["cardIds"] == ["c-1"]
+
+        # Once cached solutions.json exists for the sheet, theory-cards switches to fast lane (gemini-4-hydrogen-low)!
+        c.app.state.solutions.save(
+            sheet_hash="deadbeef12345678",
+            filename="V+M ES1.pdf",
+            questions=[{
+                "questionNumber": 1,
+                "solution": "Hidden solution",
+                "keyTheorems": ["Rank-nullity theorem"],
+                "hints": ["Level 1: Consider ker T."],
+            }],
+            model="gemini-4-neon-medium",
+            provider="agy",
+        )
+        r2_cached = c.post(
+            "/v1/sheets/theory-cards",
+            json={
+                "filename": "V+M ES1.pdf",
+                "questionNumber": 1,
+                "cards": SAMPLE_CARDS,
+            },
+            headers=auth,
+        )
+        assert r2_cached.status_code == 200, r2_cached.text
+        d2c = r2_cached.json()
+        assert d2c["provider"] == "agy" and d2c["model"] == "gemini-4-hydrogen-low"
+        assert d2c["usedCachedSolutions"] is True
+        assert d2c["cardIds"] == ["c-1"]
 
         # Runtime auto fallback when agy hits quota limit -> transparently served by claude!
         monkeypatch.setenv("FAKE_AGY_MODE", "limit")
@@ -220,10 +256,11 @@ def test_study_endpoints_end_to_end_with_agy_and_runtime_claude_fallback(tmp_pat
         assert d3["provider"] == "claude" and d3["model"] == "claude-sonnet-5-5"
         assert d3["cardIds"] == ["c-1"]
 
+        # Uncached sheet falls back from agy neon-medium -> claude opus-5-5.
         r4 = c.post(
             "/v1/sheets/theory-cards",
             json={
-                "filename": "V+M ES1.pdf",
+                "filename": "Uncached Sheet.pdf",
                 "questionText": "Show that dim ker T + dim im T = dim V.",
                 "cards": SAMPLE_CARDS,
             },
@@ -231,5 +268,6 @@ def test_study_endpoints_end_to_end_with_agy_and_runtime_claude_fallback(tmp_pat
         )
         assert r4.status_code == 200, r4.text
         d4 = r4.json()
-        assert d4["provider"] == "claude" and d4["model"] == "claude-sonnet-5-5"
+        assert d4["provider"] == "claude" and d4["model"] == "claude-opus-5-5"
+        assert d4["usedCachedSolutions"] is False
         assert d4["cardIds"] == ["c-1"]

@@ -54,11 +54,13 @@ What the Settings → VPS screen shows.
   "jobs": {"queued": 1, "running": 1},
   "pdf": {"renderer": true},
   "sheets": {"aiDetect": true, "provider": "agy"},
-  "aiStudy": true
+  "aiStudy": true,
+  "solutionsCache": true,
+  "socraticHints": true
 }
 ```
 
-`library` / `guidelines`: whether `library.json` and `AI/card-guidelines.md` are in the mirror yet. Card generation needs both. `pdf.renderer`: poppler-utils is installed, so scanned PDFs can be read (below). `sheets.aiDetect`: whether fast vision-based example-sheet question detection (`POST /v1/sheets/detect-questions`) is available and which provider serves it (`agy` or `claude`). `aiStudy`: whether fast AI study endpoints (`POST /v1/cards/gather-topic`, `POST /v1/sheets/theory-cards`) are available.
+`library` / `guidelines`: whether `library.json` and `AI/card-guidelines.md` are in the mirror yet. Card generation needs both. `pdf.renderer`: poppler-utils is installed, so scanned PDFs can be read (below). `sheets.aiDetect`: whether fast vision-based example-sheet question detection (`POST /v1/sheets/detect-questions`) is available and which provider serves it (`agy` or `claude`). `aiStudy`: whether fast AI study endpoints (`POST /v1/cards/gather-topic`, `POST /v1/sheets/theory-cards`) are available. `solutionsCache`: whether hidden per-sheet `solutions.json` caching (`POST /v1/sheets/prepare-solutions`, `GET /v1/sheets/solutions-status`) is enabled. `socraticHints`: whether deeply Socratic multi-method hints (`POST /v1/sheets/hint`) are available.
 
 ## Backup mirror
 
@@ -248,12 +250,17 @@ Response:
 
 ### `POST /v1/sheets/theory-cards`
 
-Identifies the definitions, theorems, lemmas and techniques needed for an example-sheet question and matches them against the student's flashcards. Runs on the fast AI lane (`agy` `gemini-4-hydrogen-low` + `--json-schema`, with automatic runtime fallback to `claude` in `auto` mode).
+Identifies the definitions, theorems, lemmas and mid-proof techniques needed for an example-sheet or past-paper question and matches them against the student's flashcards.
+
+- **Cached fast path:** if a hidden `solutions/<sheetHash>.json` sidecar already exists for the sheet/question, its `keyTheorems` are matched on the fast lane (`agy` `gemini-4-hydrogen-low` + `--json-schema`, with automatic runtime fallback to `claude` in `auto` mode) in ~2 s (`usedCachedSolutions: true`).
+- **Uncached solve-first path:** if not cached yet, runs on the reasoning/jobs lane (`agy` `gemini-4-neon-medium`, with `auto` fallback to `claude`) and instructs the model to internally work out a complete solution / proof outline in private reasoning first (without spoiling it in `summary`) so every non-obvious mid-proof lemma, theorem, and trick is caught (`usedCachedSolutions: false`).
 
 ```json
 {
   "filename": "V+M ES1.pdf",
   "questionNumber": 3,
+  "sheetHash": "optional-stable-hash",
+  "courseId": "optional-course-id",
   "questionText": "optional extracted question text",
   "pages": [
     {"pageIndex": 0, "mediaType": "image/jpeg", "data": "<base64>"}
@@ -264,7 +271,7 @@ Identifies the definitions, theorems, lemmas and techniques needed for an exampl
 }
 ```
 
-Limits: at least one page image or non-empty `questionText`; at most 8 pages (≤ 15 MB total decoded image bytes, `image/jpeg`, `image/png`, `image/webp`); up to 1,000 compact card summaries.
+Limits: at least one page image, non-empty `questionText`, or cached solution entry; at most 8 pages (≤ 15 MB total decoded image bytes, `image/jpeg`, `image/png`, `image/webp`); up to 1,000 compact card summaries.
 
 Response:
 
@@ -275,11 +282,92 @@ Response:
   "durationMs": 1800,
   "cardIds": ["57a4c06b-…"],
   "summary": "Key theory needed: rank-nullity theorem and kernel/image dimensions.",
-  "missingConcepts": ["Matrix representation of linear maps"]
+  "missingConcepts": ["Matrix representation of linear maps"],
+  "usedCachedSolutions": true
 }
 ```
 
 `cardIds` contains only valid IDs present in the request's `cards` list (deduplicated, ordered most relevant first).
+
+### `POST /v1/sheets/prepare-solutions`
+
+Queues a background `prepare_solutions` job on the reasoning/jobs lane (`agy` `gemini-4-neon-medium`, with `auto` fallback to `claude`) to solve an example sheet or past paper **once** and store a hidden structured sidecar at `<data>/solutions/<sheetHash>.json` (never exposed in `/v1/manifest`). Returns `200` if already cached (unless `force: true`), or `202` with the queued/running job.
+
+```json
+{
+  "filename": "V+M ES1.pdf",
+  "sheetHash": "optional-stable-hash",
+  "courseId": "optional-course-id",
+  "documentPath": "Example sheets/V+M ES1.pdf",
+  "questionText": "optional extracted sheet text",
+  "pages": [
+    {"pageIndex": 0, "mediaType": "image/jpeg", "data": "<base64>"}
+  ],
+  "force": false
+}
+```
+
+### `GET /v1/sheets/solutions-status`
+
+Checks whether hidden cached solutions exist (or are being prepared) for a sheet, keyed by `sheetHash` and/or `filename` (plus optional `courseId`, `questionNumber`). **Never exposes raw `solution` text unless `includeSolution=true` is explicitly passed.**
+
+```json
+{
+  "ready": true,
+  "status": "ready",
+  "sheetHash": "a1b2c3d4e5f60718",
+  "filename": "V+M ES1.pdf",
+  "courseId": "c-vm",
+  "provider": "agy",
+  "model": "gemini-4-neon-medium",
+  "generatedAt": "2026-12-11T11:30:00.000Z",
+  "jobId": null,
+  "questionCount": 8,
+  "questions": [
+    {
+      "questionNumber": 1,
+      "keyTheorems": ["Rank-nullity theorem"],
+      "hintCount": 3,
+      "isAIReference": true,
+      "model": "gemini-4-neon-medium",
+      "generatedAt": "2026-12-11T11:30:00.000Z"
+    }
+  ]
+}
+```
+
+### `POST /v1/sheets/hint`
+
+Returns a deeply Socratic, multi-method hint (`hintLevel`: `1`, `2`, or `3`) for an example-sheet or past-paper question. Always inspects the student's partial working (`attemptImage` and/or `studentMessage`) first and guides them along *their* method when valid or salvageable; any cached AI solution is treated strictly as a sanity-check reference, never a rigid script. Never spoils the full solution.
+
+```json
+{
+  "filename": "V+M ES1.pdf",
+  "questionNumber": 3,
+  "hintLevel": 1,
+  "questionPages": [
+    {"pageIndex": 0, "mediaType": "image/jpeg", "data": "<base64>"}
+  ],
+  "attemptImage": "<optional base64 PNG/JPEG/WebP of handwritten partial working>",
+  "questionText": "optional question text",
+  "studentMessage": "optional note on what you have tried so far",
+  "sheetHash": "optional-stable-hash",
+  "courseId": "optional-course-id"
+}
+```
+
+Response:
+
+```json
+{
+  "provider": "agy",
+  "model": "gemini-4-neon-low",
+  "durationMs": 2100,
+  "hint": "Look at the kernel of \\(T\\): what happens if you pick a basis for \\(\\ker T\\) first?",
+  "hintLevel": 1,
+  "referencedCachedSolution": true
+}
+```
 
 ## AI study helpers
 
@@ -337,8 +425,9 @@ Prerequisites: `library.json`, the course folder and `AI/card-guidelines.md` mus
 | `generate_cards` | `lectures?` ("13-16"), `documents?` (paths under the course folder), `instructions?` | optional | `{cards[], report}` |
 | `enhance_cards` | `cardIds?` (default: whole deck), `instructions?` | optional | `{changes[], report}` |
 | `explain` | `cardId` or `card`, `question?` | optional | `{html}` |
-| `check_attempt` | `cardId` or `card`, `instructions?` | **required**: the attempt as an image | `{verdict, summary, html, issues[]}` |
+| `check_attempt` | `cardId` or `card` (or `filename`, `questionNumber?`, `sheetHash?`), `instructions?` | **required**: the attempt as an image | `{verdict, summary, html, issues[]}` (multi-method Socratic check; consults cached `solutions.json` when available as sanity check only) |
 | `transcribe` | `mode?`: `card` (default) \| `math` \| `text` | **required**: the handwriting image | `{html, unclear[]}` |
+| `prepare_solutions` | `filename`, `sheetHash?`, `documentPath?`, `questionText?`, `questionNumbers?` | optional (up to 12 sheet pages) | `{sheetHash, filename, provider, model, generatedAt, questionCount, questionNumbers[]}` (writes hidden `solutions/<sheetHash>.json`; never exposes raw solutions in job result) |
 
 `card` is a card object (`{id, front, back, …}`) for cards not yet in the mirror. **Attachments** are `{"name": "attempt.png", "mediaType": "image/png", "data": "<base64>"}`; types `image/png`, `image/jpeg`, `image/heic`, `image/webp`, `application/pdf`, `text/plain`; at most 8, 25 MB each.
 
@@ -535,7 +624,7 @@ Job/thread failure codes (in `job.error.code` or the `error` event): `claude_aut
 | Concurrent thread replies | 2 | `MM_THREAD_CONCURRENCY` |
 | Job timeout | 6 h | `MM_JOB_TIMEOUT_S` |
 | Thread reply timeout | 30 min | `MM_THREAD_TIMEOUT_S` |
-| Sheet question-detection / study timeout | 45 s | `MM_SHEETS_TIMEOUT_S`, `MM_STUDY_TIMEOUT_S` |
+| Sheet question-detection / study timeout | 45 s (120 s solve-first reasoning) | `MM_SHEETS_TIMEOUT_S`, `MM_STUDY_TIMEOUT_S`, `MM_REASONING_TIMEOUT_S` |
 | Runtime `agy` → `claude` fallback cooldown | 300 s | `MM_AGY_COOLDOWN_S` |
 | Fix rounds after failed checks | 2 | `MM_FIX_ROUNDS` |
 | Scanned PDFs: pages per AI chunk | 13 | `MM_SCAN_CHUNK_PAGES` |

@@ -23,12 +23,13 @@ from pathlib import Path
 from typing import Callable
 
 from ..config import Settings
+from ..solutions import SolutionsError, SolutionsStore, compute_sheet_hash, normalize_sheet_hash
 from ..util import BadPath, atomic_write_json, new_id, now_iso, parse_json_payload, read_json, resolve_under
 from . import prompts
 from .runner import ClaudeRunner, Lane, RunEvent, RunRequest, RunnerRouter
 from .scan import PdfTools, PdfToolsMissing, PdfUnreadable, human_size, merge_results, plan_chunks, probe_pdf
 from .validate import additions_only, check_result, lint_html
-from .workspace import ClaudeRequestError, Workspace, Workspaces, save_attachments
+from .workspace import ClaudeRequestError, Course, Workspace, Workspaces, save_attachments
 
 log = logging.getLogger("mathsmaster.jobs")
 
@@ -94,11 +95,13 @@ class JobManager:
         workspaces: Workspaces,
         runner: ClaudeRunner | RunnerRouter,
         pdf_tools: PdfTools | None = None,
+        solutions: SolutionsStore | None = None,
     ):
         self.settings = settings
         self.pdf_tools = pdf_tools or PdfTools()
         self.workspaces = workspaces
         self.router = runner if isinstance(runner, RunnerRouter) else RunnerRouter(settings, override=runner)
+        self.solutions = solutions or SolutionsStore(settings.solutions_dir, settings.mirror_dir)
         self.dir = settings.data_dir / "jobs"
         self.dir.mkdir(parents=True, exist_ok=True)
         self.uploads = settings.data_dir / "uploads"
@@ -106,6 +109,7 @@ class JobManager:
         self._fast_queue: asyncio.Queue[str] = asyncio.Queue()
         self._jobs: dict[str, dict] = {}
         self._tasks: dict[str, asyncio.Task] = {}
+        self._last_lane: dict[str, tuple[str, str]] = {}
         self._workers: list[asyncio.Task] = []
         self._loop: asyncio.AbstractEventLoop | None = None
         self._stopping: bool = False
@@ -161,21 +165,102 @@ class JobManager:
         else:
             q.put_nowait(job["id"])
 
-    def create(self, *, kind: str, course_id: str, params: dict, attachments: list[dict], device: str | None) -> dict:
+    def _resolve_prepare_sheet_hash(
+        self,
+        *,
+        params: dict,
+        course: Course | None,
+    ) -> str:
+        filename = str(params.get("filename") or params.get("documentPath") or "").strip()
+        if not filename:
+            raise ClaudeRequestError(400, "bad_request", "prepare_solutions requires params.filename or params.documentPath")
+        try:
+            explicit = normalize_sheet_hash(params.get("sheetHash"))
+        except SolutionsError as exc:
+            raise ClaudeRequestError(exc.status, exc.code, exc.message) from exc
+        if explicit:
+            return explicit
+        doc_path = params.get("documentPath")
+        pdf_bytes: bytes | None = None
+        if isinstance(doc_path, str) and doc_path.strip():
+            base = (self.settings.mirror_dir / course.folder) if course else self.settings.mirror_dir
+            try:
+                candidate = resolve_under(base, doc_path.strip())
+                if candidate.is_file():
+                    pdf_bytes = candidate.read_bytes()
+            except (BadPath, OSError):
+                pdf_bytes = None
+        return compute_sheet_hash(filename, course_id=course.id if course else None, pdf_bytes=pdf_bytes)
+
+    def find_prepare_solutions_job(
+        self,
+        *,
+        sheet_hash: str | None = None,
+        filename: str | None = None,
+        course_id: str | None = None,
+        active_only: bool = True,
+    ) -> dict | None:
+        h = normalize_sheet_hash(sheet_hash) if sheet_hash else None
+        fname_norm = filename.strip().lower() if filename and filename.strip() else None
+        jobs = sorted(self._jobs.values(), key=lambda j: j["createdAt"], reverse=True)
+        for j in jobs:
+            if j.get("kind") != "prepare_solutions":
+                continue
+            if active_only and j.get("status") not in ACTIVE:
+                continue
+            p = j.get("params") or {}
+            if h and p.get("sheetHash") == h:
+                return j
+            if fname_norm:
+                j_fname = str(p.get("filename") or "").strip().lower()
+                if j_fname == fname_norm and (not course_id or j.get("courseId") == course_id):
+                    return j
+        return None
+
+    def create(self, *, kind: str, course_id: str | None, params: dict, attachments: list[dict], device: str | None) -> dict:
         if kind not in prompts.JOB_KINDS:
             raise ClaudeRequestError(400, "bad_kind", f"kind must be one of {', '.join(prompts.JOB_KINDS)}")
-        course = self.workspaces.check(course_id)
-        if kind in ("check_attempt", "transcribe") and not attachments:
-            raise ClaudeRequestError(400, "attachment_required", f"{kind} needs an image attachment")
-        if kind in ("explain", "check_attempt") and not (params.get("cardId") or params.get("card")):
-            raise ClaudeRequestError(400, "card_required", f"{kind} needs params.cardId (or params.card)")
+        params = dict(params or {})
+        course: Course | None = None
+        if kind == "prepare_solutions":
+            if course_id:
+                course = self.workspaces.check(course_id, require_guidelines=False)
+            filename = str(params.get("filename") or params.get("documentPath") or "").strip()
+            if not filename:
+                raise ClaudeRequestError(400, "bad_request", "prepare_solutions needs params.filename or params.documentPath")
+            params["filename"] = filename
+            has_source = bool(
+                (isinstance(params.get("documentPath"), str) and params["documentPath"].strip())
+                or (isinstance(params.get("questionText"), str) and params["questionText"].strip())
+                or attachments
+            )
+            if not has_source:
+                raise ClaudeRequestError(
+                    400,
+                    "empty_question",
+                    "prepare_solutions needs documentPath, questionText, or at least one attachment",
+                )
+            params["sheetHash"] = self._resolve_prepare_sheet_hash(params=params, course=course)
+        else:
+            if not course_id:
+                raise ClaudeRequestError(400, "bad_course_id", "courseId is required")
+            course = self.workspaces.check(course_id)
+            if kind in ("check_attempt", "transcribe") and not attachments:
+                raise ClaudeRequestError(400, "attachment_required", f"{kind} needs an image attachment")
+            if kind == "explain" and not (params.get("cardId") or params.get("card")):
+                raise ClaudeRequestError(400, "card_required", f"{kind} needs params.cardId (or params.card)")
+            if kind == "check_attempt" and not (
+                params.get("cardId") or params.get("card") or params.get("filename") or params.get("sheetHash")
+            ):
+                raise ClaudeRequestError(400, "card_required", "check_attempt needs params.cardId, params.card, or params.filename")
         job_id = new_id("job")
-        names = save_attachments(attachments, self.uploads / job_id) if attachments else []
+        max_att = 12 if kind == "prepare_solutions" else 8
+        names = save_attachments(attachments, self.uploads / job_id, max_attachments=max_att) if attachments else []
         job = {
             "id": job_id,
             "kind": kind,
             "courseId": course_id,
-            "courseName": course.name,
+            "courseName": course.name if course else None,
             "params": params,
             "attachments": names,
             "status": "queued",
@@ -333,13 +418,21 @@ class JobManager:
         job["status"] = "running"
         job["startedAt"] = job.get("startedAt") or now_iso()
         job["attempts"] = job.get("attempts", 0) + 1
-        self._progress(job, "Preparing the course workspace")
+        self._progress(job, "Preparing the workspace" if job["kind"] == "prepare_solutions" and not job.get("courseId") else "Preparing the course workspace")
         self._save(job)
         # Evict any warm idle `agy` chat process before heavy batch jobs so droplet RAM stays low.
         if not self._is_fast(job["kind"]):
             await self.router.evict_warm()
         try:
-            ws = await asyncio.to_thread(self.workspaces.prepare, job["courseId"])
+            if job["kind"] == "prepare_solutions":
+                if job.get("courseId"):
+                    ws = await asyncio.to_thread(self.workspaces.prepare, job["courseId"], require_guidelines=False)
+                else:
+                    ws_root = self.settings.data_dir / "workspaces" / "_sheets"
+                    (ws_root / "course").mkdir(parents=True, exist_ok=True)
+                    ws = Workspace(ws_root, Course("_sheets", "Sheets", ""), "", "")
+            else:
+                ws = await asyncio.to_thread(self.workspaces.prepare, job["courseId"])
         except ClaudeRequestError as exc:
             self._finish(job, "failed", {"code": exc.code, "message": exc.message})
             return
@@ -354,6 +447,23 @@ class JobManager:
                 if (src / name).is_file():
                     shutil.copy2(src / name, att_dir / name)
 
+            # For standalone prepare_solutions referencing a mirror-relative documentPath, stage it into attachments.
+            prompt_params = dict(job["params"])
+            staged_attachments = list(job["attachments"])
+            if job["kind"] == "prepare_solutions" and not job.get("courseId") and prompt_params.get("documentPath"):
+                try:
+                    mirror_doc = resolve_under(self.settings.mirror_dir, str(prompt_params["documentPath"]))
+                except BadPath as exc:
+                    self._finish(job, "failed", {"code": "bad_path", "message": str(exc)})
+                    return
+                if not mirror_doc.is_file():
+                    self._finish(job, "failed", {"code": "not_found", "message": f"{prompt_params['documentPath']} not in mirror"})
+                    return
+                staged_name = f"00-{mirror_doc.name}"
+                await asyncio.to_thread(shutil.copy2, mirror_doc, att_dir / staged_name)
+                staged_attachments.insert(0, staged_name)
+                prompt_params.pop("documentPath", None)
+
             if job["kind"] == "generate_cards":
                 try:
                     scan = await asyncio.to_thread(self._plan_scan, job, ws)
@@ -364,7 +474,24 @@ class JobManager:
                     await self._run_scan(job, ws, run_id, out_dir)
                     return
 
-            prompt = prompts.job_prompt(job["kind"], job["params"], ws, run_id, job["attachments"])
+            cached_solution: dict | None = None
+            if job["kind"] == "check_attempt" and (prompt_params.get("filename") or prompt_params.get("sheetHash")):
+                qnum = prompt_params.get("questionNumber")
+                try:
+                    qnum_int = int(qnum) if qnum is not None else None
+                except (TypeError, ValueError):
+                    qnum_int = None
+                _, cached_solution = await asyncio.to_thread(
+                    self.solutions.find_question,
+                    sheet_hash=prompt_params.get("sheetHash"),
+                    filename=prompt_params.get("filename"),
+                    course_id=job.get("courseId"),
+                    question_number=qnum_int,
+                )
+
+            prompt = prompts.job_prompt(
+                job["kind"], prompt_params, ws, run_id, staged_attachments, cached_solution=cached_solution
+            )
             try:
                 data, errors, usage = await self._ask(job, ws, run_id, out_dir, prompt, self.settings.job_timeout_s)
             except RunFailed as exc:
@@ -374,12 +501,36 @@ class JobManager:
             if data is None or not isinstance(data, dict):
                 self._finish(job, "failed", {"code": "bad_output", "message": "; ".join(errors[:5])})
                 return
-            job["result"] = decorate_result(job["kind"], data, ws, job["id"])
+            if job["kind"] == "prepare_solutions":
+                provider, model = self._last_lane.get(job["id"], ("unknown", "unknown"))
+                sheet_hash = str(job["params"].get("sheetHash") or compute_sheet_hash(job["params"]["filename"], course_id=job.get("courseId")))
+                sidecar = await asyncio.to_thread(
+                    self.solutions.save,
+                    sheet_hash=sheet_hash,
+                    filename=job["params"]["filename"],
+                    questions=data.get("questions") or [],
+                    model=model,
+                    provider=provider,
+                    course_id=job.get("courseId"),
+                )
+                # Never expose raw solutions in job["result"]; callers use GET /v1/sheets/solutions-status.
+                job["result"] = {
+                    "sheetHash": sidecar["sheetHash"],
+                    "filename": sidecar["filename"],
+                    "provider": sidecar["provider"],
+                    "model": sidecar["model"],
+                    "generatedAt": sidecar["generatedAt"],
+                    "questionCount": len(sidecar["questions"]),
+                    "questionNumbers": [q["questionNumber"] for q in sidecar["questions"]],
+                }
+            else:
+                job["result"] = decorate_result(job["kind"], data, ws, job["id"])
             job["checks"] = {"passed": not errors, "problems": errors}
             if errors:
                 self._progress(job, f"Delivered with {len(errors)} unresolved check problem(s)")
             self._finish(job, "succeeded")
         finally:
+            self._last_lane.pop(job["id"], None)
             try:
                 await asyncio.to_thread(shutil.rmtree, run_dir, True)
             except asyncio.CancelledError:
@@ -437,6 +588,7 @@ class JobManager:
                 )
                 try:
                     result = await run_claude(lane.runner, req, on_event)
+                    self._last_lane[job["id"]] = (lane.provider, lane.model)
                     break
                 except RunFailed as exc:
                     fb = self.router.fallback_for(lane_name, lane, exc.code)
