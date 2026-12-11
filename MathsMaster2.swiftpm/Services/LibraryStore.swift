@@ -43,6 +43,10 @@ final class LibraryStore {
     private(set) var phase: Phase = .starting
     private(set) var manifest: LibraryManifest = .makeNew()
     private(set) var documentsByCourse: [UUID: [DocumentSummary]] = [:]
+    /// Lightweight in-memory cache of page UUIDs per document (for instant "Open in notes (p. N)" labels).
+    private(set) var pageIDsByDocument: [UUID: [UUID]] = [:]
+    /// Lightweight in-memory cache of PDF outline headings per document (for Unified Search & Outline drawer).
+    private(set) var outlinesByDocument: [UUID: [DocumentOutlineEntry]] = [:]
     private(set) var recents: [RecentLocation] = []
     private(set) var rootURL: URL?
     private(set) var fileStore: FileStore?
@@ -107,6 +111,8 @@ final class LibraryStore {
         rootURL = nil
         fileStore = nil
         documentsByCourse = [:]
+        pageIDsByDocument = [:]
+        outlinesByDocument = [:]
         phase = .needsFolder
     }
 
@@ -492,9 +498,33 @@ final class LibraryStore {
     }
 
     private func summary(_ m: DocumentManifest, course: Course, fileURL: URL, manifestURL: URL) -> DocumentSummary {
-        DocumentSummary(id: m.id, courseID: course.id, kind: m.kind, title: m.title, fileURL: fileURL,
-                        manifestURL: manifestURL, pageCount: m.pages.count, updatedAt: m.updatedAt,
-                        sheet: m.sheet, pastPaperMeta: m.pastPaperMeta)
+        pageIDsByDocument[m.id] = m.pages.map(\.id)
+        if let outline = m.outline {
+            outlinesByDocument[m.id] = outline
+        }
+        return DocumentSummary(id: m.id, courseID: course.id, kind: m.kind, title: m.title, fileURL: fileURL,
+                               manifestURL: manifestURL, pageCount: m.pages.count, updatedAt: m.updatedAt,
+                               sheet: m.sheet, pastPaperMeta: m.pastPaperMeta)
+    }
+
+    /// Synchronous 1-based page number lookup if this document's page IDs are already cached in memory.
+    func cachedSourcePageNumber(for anchor: Anchor) -> Int? {
+        guard let pageIDs = pageIDsByDocument[anchor.documentID],
+              let idx = pageIDs.firstIndex(of: anchor.pageID) else { return nil }
+        return idx + 1
+    }
+
+    /// Resolves the 1-based page number of a card's source `Anchor`, loading `document.json` once if needed.
+    func resolveSourcePageNumber(for anchor: Anchor) async -> Int? {
+        if let cached = cachedSourcePageNumber(for: anchor) { return cached }
+        guard let doc = document(anchor.documentID),
+              let manifest = try? await loadManifest(for: doc) else { return nil }
+        pageIDsByDocument[manifest.id] = manifest.pages.map(\.id)
+        if let outline = manifest.outline {
+            outlinesByDocument[manifest.id] = outline
+        }
+        guard let idx = manifest.pages.firstIndex(where: { $0.id == anchor.pageID }) else { return nil }
+        return idx + 1
     }
 
     private func summary(from record: CachedDocumentRecord, store: FileStore) -> DocumentSummary {
@@ -534,6 +564,10 @@ final class LibraryStore {
         guard let store = fileStore else { throw CocoaError(.fileNoSuchFile) }
         let resolved = try await store.readDocumentManifest(at: document.manifestURL)
         documentDiskMtimes[document.manifestURL] = resolved.diskModifiedAt
+        pageIDsByDocument[resolved.value.id] = resolved.value.pages.map(\.id)
+        if let outline = resolved.value.outline {
+            outlinesByDocument[resolved.value.id] = outline
+        }
         if resolved.mergedConflictCount > 0 {
             AppLog.shared.info("Merged \(resolved.mergedConflictCount) iCloud conflict copy(ies) for \(document.title)")
         }

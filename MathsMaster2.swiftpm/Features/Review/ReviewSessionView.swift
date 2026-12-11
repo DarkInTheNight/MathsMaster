@@ -17,6 +17,7 @@ struct ReviewSessionView: View {
 
     @Environment(CardStore.self) private var store
     @Environment(LibraryStore.self) private var library
+    @Environment(CoachingStore.self) private var coaching
     @Environment(\.dismiss) private var dismiss
 
     private enum UndoAction {
@@ -402,7 +403,7 @@ struct ReviewSessionView: View {
         .padding(12)
     }
 
-    /// Explain, Discuss and Check my attempt (design plan §4.3 step 6).
+    /// Explain, Discuss, Check my attempt, and Jump to Source Proof (design plan §4.3 step 6, #3).
     private func claudeRow(_ card: Card) -> some View {
         HStack(spacing: 10) {
             Button { thread = ThreadRequest(cardID: card.id, prefill: ThreadPrompts.explain) } label: { Label("Explain", systemImage: "lightbulb") }
@@ -411,13 +412,16 @@ struct ReviewSessionView: View {
                 .disabled(checker.isRunning || drawing.strokes.isEmpty)
             if drawing.strokes.isEmpty { Text("Write an attempt first").font(.caption).foregroundStyle(Theme.ink2) }
             Spacer()
+            if let anchor = card.source {
+                SourceJumpButton(anchor: anchor, compact: true)
+            }
         }
         .buttonStyle(.bordered)
     }
 
     private func checkAttempt(_ card: Card) {
         guard let png = AttemptImage.png(from: drawing) else { return }
-        checker.check(card: card, png: png, library: library)
+        checker.check(card: card, png: png, library: library, coachingStore: coaching)
     }
 
     private func mainBar(_ card: Card, portrait: Bool) -> some View {

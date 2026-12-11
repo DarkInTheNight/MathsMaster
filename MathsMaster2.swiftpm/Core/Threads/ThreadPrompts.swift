@@ -69,12 +69,32 @@ struct AttemptMarking: Codable, Hashable, Sendable {
     var summary: String?
     var html: String?
     var issues: [VPSCheckAttemptResult.Issue]
+    var detectedWeaknesses: [VPSDetectedWeakness] = []
     var at: Date
 
     var verdict: Verdict { Verdict(raw: verdictRaw) }
 
     init(result: VPSCheckAttemptResult, at: Date = Date()) {
-        verdictRaw = result.verdict; summary = result.summary; html = result.html; issues = result.issues ?? []; self.at = at
+        verdictRaw = result.verdict
+        summary = result.summary
+        html = result.html
+        issues = result.issues ?? []
+        detectedWeaknesses = result.detectedWeaknesses ?? []
+        self.at = at
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case verdictRaw, summary, html, issues, detectedWeaknesses, at
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        verdictRaw = try c.decode(String.self, forKey: .verdictRaw)
+        summary = try c.decodeIfPresent(String.self, forKey: .summary)
+        html = try c.decodeIfPresent(String.self, forKey: .html)
+        issues = try c.decodeIfPresent([VPSCheckAttemptResult.Issue].self, forKey: .issues) ?? []
+        detectedWeaknesses = try c.decodeIfPresent([VPSDetectedWeakness].self, forKey: .detectedWeaknesses) ?? []
+        at = try c.decodeIfPresent(Date.self, forKey: .at) ?? Date(timeIntervalSince1970: 0)
     }
 
     /// HTML for the marking pane: Claude's own `html` when present, else the summary and issues.

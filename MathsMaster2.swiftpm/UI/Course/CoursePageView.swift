@@ -40,6 +40,11 @@ struct CoursePageView: View {
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
+                    openRoute(.coaching(courseID: course.id))
+                } label: {
+                    Label("AI Coaching", systemImage: "brain.head.profile")
+                }
+                Button {
                     makeCards = MakeCardsRequest(documentPath: nil)
                 } label: {
                     Label("Make cards with Claude", systemImage: "sparkles")

@@ -39,6 +39,7 @@ final class AttemptChecker {
 
     /// `png` is the rendered attempt (`AttemptImage.png`).
     func check(card: Card, png: Data, library: LibraryStore,
+               coachingStore: CoachingStore? = nil,
                clientProvider: @MainActor () throws -> VPSClient = { try VPSConnection.shared.makeClient() }) {
         guard !isRunning, let course = library.manifest.course(card.courseID) else { return }
         cardID = card.id
@@ -68,8 +69,12 @@ final class AttemptChecker {
                 }
                 switch done.status {
                 case .succeeded:
-                    let marking = AttemptMarking(result: try done.decodeResult(VPSCheckAttemptResult.self))
+                    let rawResult = try done.decodeResult(VPSCheckAttemptResult.self)
+                    let marking = AttemptMarking(result: rawResult)
                     self.state = .done(marking)
+                    if let detected = rawResult.detectedWeaknesses, !detected.isEmpty {
+                        await coachingStore?.recordDetectedWeaknesses(detected, courseID: card.courseID)
+                    }
                     if let store, let folder, let data = try? JSONCoding.encode(marking) {
                         let dir = folder.appendingPathComponent(ThreadLog.attachmentFolder(cardID: card.id.uuidString), isDirectory: true)
                         try? await store.writeData(data, to: dir.appendingPathComponent("attempt-\(stamp).json"))

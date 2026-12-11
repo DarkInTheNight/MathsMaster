@@ -251,6 +251,31 @@ actor FileStore {
         }
     }
 
+    func readCoachingProfile() async throws -> ConflictResolution<CoachingProfile> {
+        let r = resolver
+        let profileURL = url(LibraryLayout.coachingProfileFile)
+        return try await runIO {
+            try r.readMerging(CoachingProfile.self, at: profileURL) { a, b, _, _ in
+                CoachingProfile.merge(a, b)
+            }
+        }
+    }
+
+    func writeCoachingProfile(_ profile: CoachingProfile) async throws -> ConflictResolution<CoachingProfile> {
+        let r = resolver
+        let profileURL = url(LibraryLayout.coachingProfileFile)
+        return try await runIO {
+            try r.writeMerging(
+                profile,
+                to: profileURL,
+                knownDiskModifiedAt: nil,
+                mergeWithExistingCanonical: false
+            ) { a, b, _, _ in
+                CoachingProfile.merge(a, b)
+            }
+        }
+    }
+
     // MARK: Writing
 
     func ensureDirectory(_ url: URL) async throws {

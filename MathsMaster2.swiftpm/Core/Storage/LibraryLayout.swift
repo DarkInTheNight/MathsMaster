@@ -21,6 +21,8 @@ enum LibraryLayout {
     static let logsDir = "Logs"
     static let aiDir = "AI"
     static let cardGuidelinesFile = "AI/card-guidelines.md"
+    static let coachingProfileFileName = "coaching-profile.json"
+    static let coachingProfileFile = "AI/coaching-profile.json"
     static let serverConfigFileName = "server-config.json"
     static let serverConfigFile = "AI/server-config.json"
     static let trashDir = ".trash"

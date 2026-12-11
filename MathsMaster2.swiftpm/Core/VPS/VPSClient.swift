@@ -338,13 +338,103 @@ struct VPSClient: Sendable {
         return try await json(VPSSolutionsStatusResponse.self, "GET", path, timeout: timeout)
     }
 
+    // MARK: AI Coaching & Blind Practice (#8)
+
+    /// `POST /v1/coaching/blind-practice`: generates a Cambridge Tripos-style blind practice question
+    /// targeting 1–2 active weaknesses without spoiling them (45 s timeout).
+    func generateBlindPractice(
+        courseName: String,
+        weaknesses: [VPSWeaknessIn],
+        recentQuestionSnippets: [String] = [],
+        difficulty: PracticeDifficulty = .standard,
+        timeout: TimeInterval = 45
+    ) async throws -> VPSBlindPracticeResponse {
+        let cleanCourse = String(courseName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
+        let cleanSnippets = recentQuestionSnippets
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .prefix(30)
+            .map { String($0.prefix(400)) }
+        let payload = VPSBlindPracticeRequest(
+            courseName: cleanCourse,
+            weaknesses: Array(weaknesses.prefix(100)),
+            recentQuestionSnippets: cleanSnippets,
+            difficulty: difficulty.rawValue
+        )
+        return try await json(
+            VPSBlindPracticeResponse.self, "POST", "/v1/coaching/blind-practice",
+            body: .data(try JSONCoding.encode(payload, pretty: false)),
+            headers: ["Content-Type": "application/json"],
+            timeout: timeout
+        )
+    }
+
+    /// `POST /v1/coaching/evaluate-practice`: evaluates a handwritten and/or typed blind practice attempt
+    /// using Socratic multi-method pedagogy (45 s timeout).
+    func evaluateBlindPractice(
+        courseName: String,
+        questionMarkdown: String,
+        targetWeaknessIds: [String],
+        hiddenTrapNote: String = "",
+        attemptImage: Data? = nil,
+        attemptMediaType: String? = "image/png",
+        attemptText: String? = nil,
+        timeout: TimeInterval = 45
+    ) async throws -> VPSEvaluatePracticeResponse {
+        let cleanCourse = String(courseName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
+        let cleanQuestion = String(questionMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).prefix(20_000))
+        let cleanTrap = String(hiddenTrapNote.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4_000))
+        let cleanText = attemptText?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let payload = VPSEvaluatePracticeRequest(
+            courseName: cleanCourse,
+            questionMarkdown: cleanQuestion,
+            targetWeaknessIds: Array(targetWeaknessIds.prefix(10)),
+            hiddenTrapNote: cleanTrap,
+            attemptImage: attemptImage.map { $0.base64EncodedString() },
+            attemptMediaType: attemptImage != nil ? (attemptMediaType ?? "image/png") : nil,
+            attemptText: cleanText?.isEmpty == false ? String(cleanText!.prefix(40_000)) : nil
+        )
+        return try await json(
+            VPSEvaluatePracticeResponse.self, "POST", "/v1/coaching/evaluate-practice",
+            body: .data(try JSONCoding.encode(payload, pretty: false)),
+            headers: ["Content-Type": "application/json"],
+            timeout: timeout
+        )
+    }
+
+    // MARK: Documents & PDF Outlines (#7)
+
+    /// `POST /v1/docs/extract-outline`: fast (<1 s) zero-AI lecture/chapter/section outline extraction (30 s timeout).
+    func extractDocumentOutline(
+        courseId: String? = nil,
+        relativePath: String? = nil,
+        pages: [String]? = nil,
+        outlineText: String? = nil,
+        timeout: TimeInterval = 30
+    ) async throws -> VPSExtractOutlineResponse {
+        let cleanCourse = courseId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanPath = relativePath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanText = outlineText?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let payload = VPSExtractOutlineRequest(
+            courseId: cleanCourse?.isEmpty == false ? String(cleanCourse!.prefix(128)) : nil,
+            relativePath: cleanPath?.isEmpty == false ? String(cleanPath!.prefix(512)) : nil,
+            pages: pages.map { Array($0.prefix(2000)) },
+            outlineText: cleanText?.isEmpty == false ? String(cleanText!.prefix(500_000)) : nil
+        )
+        return try await json(
+            VPSExtractOutlineResponse.self, "POST", "/v1/docs/extract-outline",
+            body: .data(try JSONCoding.encode(payload, pretty: false)),
+            headers: ["Content-Type": "application/json"],
+            timeout: timeout
+        )
+    }
+
     private static func cleanOptional(_ value: String?, maxLength: Int) -> String? {
         guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
             return nil
         }
         return String(trimmed.prefix(maxLength))
     }
-
     // MARK: Plumbing
 
     private func request(_ method: String, _ pathAndQuery: String, authorised: Bool = true,

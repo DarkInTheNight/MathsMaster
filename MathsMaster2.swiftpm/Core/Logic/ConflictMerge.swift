@@ -150,6 +150,11 @@ enum ConflictMerge {
             excludingPageIDs: excludingPageIDs
         )
         let mergedPastPaper = mergePastPaperMeta(newer: newer.pastPaperMeta, older: older.pastPaperMeta)
+        let mergedOutline: [DocumentOutlineEntry]? = {
+            if let n = newer.outline, !n.isEmpty { return n }
+            if let o = older.outline, !o.isEmpty { return o }
+            return newer.outline ?? older.outline
+        }()
 
         return DocumentManifest(
             schemaVersion: max(a.schemaVersion, b.schemaVersion),
@@ -163,6 +168,7 @@ enum ConflictMerge {
             lastPosition: newer.lastPosition ?? older.lastPosition,
             sheet: mergedSheet,
             pastPaperMeta: mergedPastPaper,
+            outline: mergedOutline,
             createdAt: min(a.createdAt, b.createdAt),
             updatedAt: max(a.updatedAt, b.updatedAt)
         )

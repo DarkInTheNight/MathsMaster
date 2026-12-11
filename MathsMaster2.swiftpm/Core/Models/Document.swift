@@ -44,8 +44,66 @@ struct DocumentManifest: Codable, Hashable, Identifiable, Sendable {
     var sheet: ExampleSheetInfo?
     /// Past papers only (exam year, paper, section, timed practice, Tripos α/β grading).
     var pastPaperMeta: PastPaperMeta? = nil
+    /// Cached PDF lecture/chapter/section outline (#7), extracted once locally or via `/v1/docs/extract-outline`.
+    var outline: [DocumentOutlineEntry]? = nil
     var createdAt: Date
     var updatedAt: Date
+
+    init(
+        schemaVersion: Int = DocumentManifest.currentSchema,
+        id: UUID,
+        kind: DocumentKind,
+        title: String,
+        sourcePDF: String?,
+        pages: [Page],
+        bookmarks: [Bookmark] = [],
+        tags: [String] = [],
+        lastPosition: PagePosition? = nil,
+        sheet: ExampleSheetInfo? = nil,
+        pastPaperMeta: PastPaperMeta? = nil,
+        outline: [DocumentOutlineEntry]? = nil,
+        createdAt: Date,
+        updatedAt: Date
+    ) {
+        self.schemaVersion = schemaVersion
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.sourcePDF = sourcePDF
+        self.pages = pages
+        self.bookmarks = bookmarks
+        self.tags = tags
+        self.lastPosition = lastPosition
+        self.sheet = sheet
+        self.pastPaperMeta = pastPaperMeta
+        self.outline = outline
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion, id, kind, title, sourcePDF, pages, bookmarks, tags
+        case lastPosition, sheet, pastPaperMeta, outline, createdAt, updatedAt
+    }
+
+    /// Backward-compatible decoding so manifests written before `outline` / `pastPaperMeta` load cleanly.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? DocumentManifest.currentSchema
+        id = try c.decode(UUID.self, forKey: .id)
+        kind = try c.decode(DocumentKind.self, forKey: .kind)
+        title = try c.decode(String.self, forKey: .title)
+        sourcePDF = try c.decodeIfPresent(String.self, forKey: .sourcePDF)
+        pages = try c.decodeIfPresent([Page].self, forKey: .pages) ?? []
+        bookmarks = try c.decodeIfPresent([Bookmark].self, forKey: .bookmarks) ?? []
+        tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+        lastPosition = try c.decodeIfPresent(PagePosition.self, forKey: .lastPosition)
+        sheet = try c.decodeIfPresent(ExampleSheetInfo.self, forKey: .sheet)
+        pastPaperMeta = try c.decodeIfPresent(PastPaperMeta.self, forKey: .pastPaperMeta)
+        outline = try c.decodeIfPresent([DocumentOutlineEntry].self, forKey: .outline)
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date(timeIntervalSince1970: 0)
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? createdAt
+    }
 
     static func notebook(title: String, template: PageTemplate = .default, pageCount: Int = 1, now: Date = Date()) -> DocumentManifest {
         DocumentManifest(
@@ -113,6 +171,33 @@ struct Bookmark: Codable, Hashable, Identifiable, Sendable {
     var pageID: UUID
     /// Set when the bookmark marks the start of a lecture ("Lecture 16").
     var lecture: Int?
+}
+
+/// One heading entry in a PDF's lecture/chapter/section outline (#7).
+/// Both `page` and `level` are 0-based (matching `POST /v1/docs/extract-outline`).
+struct DocumentOutlineEntry: Codable, Hashable, Identifiable, Sendable {
+    var title: String
+    /// 0-based PDF page index.
+    var page: Int
+    /// 0-based nesting depth (`0` = Lecture/Chapter, `1` = Section, `2` = Subsection).
+    var level: Int
+
+    var id: String { "\(page)-\(level)-\(title)" }
+
+    init(title: String, page: Int, level: Int = 0) {
+        self.title = title
+        self.page = max(0, page)
+        self.level = max(0, level)
+    }
+
+    enum CodingKeys: String, CodingKey { case title, page, level }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        title = try c.decode(String.self, forKey: .title)
+        page = max(0, (try? c.decodeIfPresent(Int.self, forKey: .page)) ?? 0)
+        level = max(0, (try? c.decodeIfPresent(Int.self, forKey: .level)) ?? 0)
+    }
 }
 
 struct PagePosition: Codable, Hashable, Sendable {

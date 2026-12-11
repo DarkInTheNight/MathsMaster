@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum SidebarItem: Hashable {
-    case today, planner, cards, search, inbox
+    case today, planner, cards, coaching, search, inbox
     case course(UUID)
     case allDocuments, notebooks, exampleSheets, pastPapers
     case settings
@@ -14,6 +14,7 @@ struct MainSplitView: View {
     @Environment(InboxStore.self) private var inbox
     @Environment(ScheduleStore.self) private var scheduleStore
     @Environment(TriposBankStore.self) private var triposBank
+    @Environment(CoachingStore.self) private var coachingStore
     @State private var selection: SidebarItem? = .today
     @State private var pickedStartYear: Int?
     @State private var path: [AppRoute] = []
@@ -52,6 +53,7 @@ struct MainSplitView: View {
             await inbox.load(library: library, cardStore: cardStore)
             await scheduleStore.load(from: library)
             await triposBank.load(from: library)
+            await coachingStore.load(from: library)
             await applySmokeScreen()
         }
         .modifier(ThreadSmokeHook())
@@ -81,6 +83,8 @@ struct MainSplitView: View {
         case "planner": selection = .planner
         case "pastpapers": selection = .pastPapers
         case "cards", "anki": selection = .cards
+        case "coaching": selection = .coaching
+        case "search": selection = .search
         case "inbox": selection = .inbox
         case "settings": selection = .settings
         case "review":
@@ -126,9 +130,10 @@ struct MainSplitView: View {
             PlannerView(selection: $selection)
         case .cards:
             CardsHomeView()
+        case .coaching:
+            CoachingView()
         case .search:
-            PlaceholderScreen(title: "Search", systemImage: "magnifyingglass",
-                              message: "Search across notes, sheets, handwriting and cards is coming soon.")
+            UnifiedSearchView()
         case .inbox:
             InboxView()
         case .course(let id):

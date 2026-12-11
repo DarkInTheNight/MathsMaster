@@ -59,6 +59,18 @@ final class MockVPSServer: @unchecked Sendable {
     private(set) var lastHintRequest: VPSSocraticHintRequest?
     /// Last decoded prepare-solutions request (for assertions in tests).
     private(set) var lastPrepareSolutionsRequest: VPSPrepareSolutionsRequest?
+    /// Whether coaching endpoints are available on the mock server.
+    var coachingAvailable = true
+    /// Custom response for `POST /v1/coaching/blind-practice`.
+    var blindPracticeResponse: VPSBlindPracticeResponse?
+    /// Custom response for `POST /v1/coaching/evaluate-practice`.
+    var evaluatePracticeResponse: VPSEvaluatePracticeResponse?
+    /// Whether `POST /v1/docs/extract-outline` is available on the mock server.
+    var docOutlineAvailable = true
+    /// Custom response for `POST /v1/docs/extract-outline`.
+    var extractOutlineResponse: VPSExtractOutlineResponse?
+    /// Optional weaknesses returned by mock `check_attempt` jobs.
+    var checkAttemptWeaknesses: [VPSDetectedWeakness] = []
 
     init(token: String = "mm_test_token") { self.token = token }
 
@@ -135,6 +147,12 @@ final class MockVPSServer: @unchecked Sendable {
             return solutionsStatus(query)
         case ("POST", ["v1", "cards", "gather-topic"]):
             return gatherTopicCards(body)
+        case ("POST", ["v1", "coaching", "blind-practice"]):
+            return coachingBlindPractice(body)
+        case ("POST", ["v1", "coaching", "evaluate-practice"]):
+            return coachingEvaluatePractice(body)
+        case ("POST", ["v1", "docs", "extract-outline"]):
+            return docsExtractOutline(body)
         default: return error(404, "not_found", "No such endpoint.")
         }
     }
@@ -152,7 +170,9 @@ final class MockVPSServer: @unchecked Sendable {
          "sheets": {"aiDetect": \(sheetDetectAvailable), "provider": "mock"},
          "aiStudy": \(aiStudyAvailable),
          "solutionsCache": \(solutionsCacheAvailable),
-         "socraticHints": \(socraticHintsAvailable)}
+         "socraticHints": \(socraticHintsAvailable),
+         "coaching": \(coachingAvailable),
+         "docOutline": \(docOutlineAvailable)}
         """)
     }
 
@@ -322,6 +342,77 @@ final class MockVPSServer: @unchecked Sendable {
         return Reply(status: 200, body: data)
     }
 
+    private func coachingBlindPractice(_ body: Data?) -> Reply {
+        guard coachingAvailable else {
+            return error(503, "ai_unavailable", "AI coaching is not enabled on this server.")
+        }
+        guard let body, let req = try? JSONCoding.decode(VPSBlindPracticeRequest.self, from: body),
+              !req.courseName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !req.weaknesses.isEmpty else {
+            return error(400, "empty_weaknesses", "provide courseName and at least one weakness")
+        }
+        let targetIDs = req.weaknesses.prefix(2).map(\.id)
+        let response = blindPracticeResponse ?? VPSBlindPracticeResponse(
+            provider: "mock",
+            model: "mock-coach",
+            durationMs: 240,
+            practiceId: "prac_mock_\(counter + 1)",
+            questionMarkdown: "Let \\(T: V \\to W\\) be an injective linear map with \\(\\dim V = \\dim W\\). Must \\(T\\) be surjective? Prove or give a counterexample.",
+            targetWeaknessIds: Array(targetIDs),
+            hiddenTrapNote: "Checks whether the student remembers the finite-dimensionality hypothesis.",
+            hints: [
+                "Level 1: Check every hypothesis in the statement carefully.",
+                "Level 2: Does rank-nullity apply if \\(V\\) is infinite-dimensional?",
+                "Level 3: Try the right-shift operator on \\(\\mathbb{R}[x]\\)."
+            ]
+        )
+        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        return Reply(status: 200, body: data)
+    }
+
+    private func coachingEvaluatePractice(_ body: Data?) -> Reply {
+        guard coachingAvailable else {
+            return error(503, "ai_unavailable", "AI coaching is not enabled on this server.")
+        }
+        guard let body, let req = try? JSONCoding.decode(VPSEvaluatePracticeRequest.self, from: body),
+              !req.questionMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              ((req.attemptImage?.isEmpty == false) || (req.attemptText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)) else {
+            return error(400, "empty_attempt", "provide attemptImage or attemptText")
+        }
+        let response = evaluatePracticeResponse ?? VPSEvaluatePracticeResponse(
+            provider: "mock",
+            model: "mock-coach",
+            durationMs: 210,
+            verdict: "correct",
+            feedbackMarkdown: "Clean counterexample! You spotted the infinite-dimensional case immediately.",
+            resolvedWeaknessIds: req.targetWeaknessIds,
+            newWeaknesses: []
+        )
+        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        return Reply(status: 200, body: data)
+    }
+
+    private func docsExtractOutline(_ body: Data?) -> Reply {
+        guard docOutlineAvailable else {
+            return error(503, "pypdf_missing", "Outline extraction is not enabled on this server.")
+        }
+        guard let body, let req = try? JSONCoding.decode(VPSExtractOutlineRequest.self, from: body),
+              (req.relativePath?.isEmpty == false || (req.pages?.isEmpty == false) || req.outlineText?.isEmpty == false) else {
+            return error(400, "bad_request", "provide relativePath, pages, or outlineText")
+        }
+        let response = extractOutlineResponse ?? VPSExtractOutlineResponse(
+            entries: [
+                DocumentOutlineEntry(title: "Lecture 1: Vector Spaces", page: 0, level: 0),
+                DocumentOutlineEntry(title: "Section 1.1: Subspaces", page: 2, level: 1),
+                DocumentOutlineEntry(title: "Lecture 2: Linear Maps", page: 6, level: 0),
+            ],
+            source: "bookmarks",
+            pageCount: 24
+        )
+        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        return Reply(status: 200, body: data)
+    }
+
     private func entry(_ path: String) -> String {
         let f = files[path]!
         let modified = f.modified.map { "\"\($0)\"" } ?? "null"
@@ -441,7 +532,12 @@ final class MockVPSServer: @unchecked Sendable {
             return #"{"cards": [{"id": "11111111-1111-1111-1111-111111111111", "front": "State Cayley–Hamilton", "back": "<b>Statement:</b> \\(\\chi_A(A) = 0\\).", "label": "Theorem", "lecture": 14, "source": {"document": "Lecture notes/LA notes.pdf", "page": 61}, "tags": [], "status": "new", "origin": {"kind": "claude", "job": "job_mock_1"}, "lint": []}], "report": {"summary": "1 card", "possibleErrors": [{"document": "Lecture notes/LA notes.pdf", "page": 12, "text": "Rank–nullity has dim V where dim U is meant."}], "unclear": [{"document": "Lecture notes/LA notes.pdf", "page": 61, "reading": "[unclear in notes: read as λ]", "cardIndex": 0}], "notDone": []}}"#
         case .enhanceCards: return #"{"changes": [], "report": {}}"#
         case .explain: return #"{"html": "Because \\(x\\) converges."}"#
-        case .checkAttempt: return #"{"verdict": "correct", "summary": "Fine.", "html": "<p>Fine.</p>", "issues": []}"#
+        case .checkAttempt:
+            if checkAttemptWeaknesses.isEmpty {
+                return #"{"verdict": "correct", "summary": "Fine.", "html": "<p>Fine.</p>", "issues": []}"#
+            }
+            let encodedW = (try? String(data: JSONCoding.encode(checkAttemptWeaknesses, pretty: false), encoding: .utf8)) ?? "[]"
+            return #"{"verdict": "minor_issues", "summary": "Almost there.", "html": "<p>Check hypotheses.</p>", "issues": [], "detectedWeaknesses": \#(encodedW)}"#
         case .transcribe: return #"{"html": "\\(x^2\\)", "unclear": []}"#
         case .prepareSolutions: return #"{"sheetHash": "mockhash", "filename": "Sheet 1.pdf", "questionCount": 4}"#
         }
