@@ -2,7 +2,7 @@
  "openapi": "3.1.0",
  "info": {
   "title": "MathsMaster VPS API",
-  "description": "Backup mirror, Anki import and AI jobs/threads/sheets/study for the MathsMaster app. All /v1 endpoints except /v1/health need `Authorization: Bearer <device token>`. See server/API.md.",
+  "description": "Backup mirror, Anki import, voice transcription, supervision scheduling, and AI jobs/threads/sheets/study for the MathsMaster app. All /v1 endpoints except /v1/health and /v1/calendar/supervisions.ics (secret query token) need `Authorization: Bearer <device token>`. See server/API.md.",
   "version": "0.1.0"
  },
  "paths": {
@@ -1217,6 +1217,331 @@
     }
    }
   },
+  "/v1/audio/transcribe": {
+   "post": {
+    "tags": [
+     "audio"
+    ],
+    "summary": "Maths-aware voice transcription via Gemini REST API (when configured) or fast agy lane",
+    "operationId": "audio_transcribe_v1_audio_transcribe_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/AudioTranscribeIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/schedule/apply-natural": {
+   "post": {
+    "tags": [
+     "schedule"
+    ],
+    "summary": "Parse a natural-language supervision schedule instruction into add/update/delete operations",
+    "operationId": "schedule_apply_natural_v1_schedule_apply_natural_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ScheduleApplyNaturalIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/schedule/fetch-ical": {
+   "post": {
+    "tags": [
+     "schedule"
+    ],
+    "summary": "Fetch a public https:// .ical/.ics URL with SSRF protection (timeout 20s, max 5 MB)",
+    "operationId": "schedule_fetch_ical_v1_schedule_fetch_ical_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ScheduleFetchICalIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/calendar/supervisions": {
+   "put": {
+    "tags": [
+     "calendar"
+    ],
+    "summary": "Save supervision events for the Google Calendar .ics feed (no lectures)",
+    "operationId": "calendar_put_supervisions_v1_calendar_supervisions_put",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SupervisionsPutIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/calendar/supervisions-feed-info": {
+   "get": {
+    "tags": [
+     "calendar"
+    ],
+    "summary": "Get the secret feedPath and eventCount for subscribing in Google Calendar",
+    "operationId": "calendar_supervisions_feed_info_v1_calendar_supervisions_feed_info_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/calendar/supervisions.ics": {
+   "get": {
+    "tags": [
+     "calendar"
+    ],
+    "summary": "Public RFC 5545 .ics feed of supervisions gated by secret query token",
+    "operationId": "calendar_supervisions_ics_v1_calendar_supervisions_ics_get",
+    "parameters": [
+     {
+      "name": "token",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "Secret calendar feed token",
+       "title": "Token"
+      },
+      "description": "Secret calendar feed token"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "RFC 5545 iCalendar feed",
+      "content": {
+       "application/json": {
+        "schema": {}
+       },
+       "text/calendar": {}
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/v1/jobs": {
    "post": {
     "tags": [
@@ -1816,6 +2141,39 @@
     ],
     "title": "Attachment"
    },
+   "AudioTranscribeIn": {
+    "properties": {
+     "mediaType": {
+      "type": "string",
+      "title": "Mediatype",
+      "description": "audio/m4a, audio/mp4, audio/wav, or audio/webm"
+     },
+     "data": {
+      "type": "string",
+      "title": "Data",
+      "description": "Base64-encoded audio payload (≤ 15 MB decoded)"
+     },
+     "contextHint": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 1000
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Contexthint",
+      "description": "Optional domain hint (e.g. course name, schedule, search)"
+     }
+    },
+    "type": "object",
+    "required": [
+     "mediaType",
+     "data"
+    ],
+    "title": "AudioTranscribeIn"
+   },
    "BlindPracticeIn": {
     "properties": {
      "courseName": {
@@ -2192,6 +2550,96 @@
      "page"
     ],
     "title": "OutlinePageIn"
+   },
+   "ScheduleApplyNaturalIn": {
+    "properties": {
+     "instruction": {
+      "type": "string",
+      "maxLength": 4000,
+      "minLength": 1,
+      "title": "Instruction",
+      "description": "Natural-language instruction to add, move, swap, or cancel supervisions"
+     },
+     "nowISO": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 64
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Nowiso",
+      "description": "Current ISO 8601 timestamp (defaults to server UTC now)"
+     },
+     "timezone": {
+      "type": "string",
+      "maxLength": 100,
+      "title": "Timezone",
+      "description": "IANA timezone name for resolving relative dates",
+      "default": "Europe/London"
+     },
+     "courses": {
+      "items": {
+       "$ref": "#/components/schemas/ScheduleCourseIn"
+      },
+      "type": "array",
+      "maxItems": 200,
+      "title": "Courses"
+     },
+     "existingSupervisions": {
+      "items": {
+       "$ref": "#/components/schemas/SupervisionEventIn"
+      },
+      "type": "array",
+      "maxItems": 500,
+      "title": "Existingsupervisions"
+     }
+    },
+    "type": "object",
+    "required": [
+     "instruction"
+    ],
+    "title": "ScheduleApplyNaturalIn"
+   },
+   "ScheduleCourseIn": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Id"
+     },
+     "name": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Name"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "name"
+    ],
+    "title": "ScheduleCourseIn"
+   },
+   "ScheduleFetchICalIn": {
+    "properties": {
+     "url": {
+      "type": "string",
+      "maxLength": 2048,
+      "minLength": 1,
+      "title": "Url",
+      "description": "Public https:// .ical or .ics feed URL"
+     }
+    },
+    "type": "object",
+    "required": [
+     "url"
+    ],
+    "title": "ScheduleFetchICalIn"
    },
    "SheetDetectIn": {
     "properties": {
@@ -2590,6 +3038,123 @@
      "data"
     ],
     "title": "SheetTheoryPageIn"
+   },
+   "SupervisionEventIn": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Id",
+      "description": "Stable supervision event ID"
+     },
+     "title": {
+      "type": "string",
+      "maxLength": 300,
+      "minLength": 1,
+      "title": "Title",
+      "description": "Supervision title"
+     },
+     "courseId": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 128
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Courseid",
+      "description": "Optional course ID"
+     },
+     "start": {
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "Start",
+      "description": "ISO 8601 start timestamp"
+     },
+     "end": {
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "End",
+      "description": "ISO 8601 end timestamp"
+     },
+     "location": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 300
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Location",
+      "description": "Optional room / college location"
+     },
+     "notes": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 2000
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Notes",
+      "description": "Optional supervision notes"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "title",
+     "start",
+     "end"
+    ],
+    "title": "SupervisionEventIn"
+   },
+   "SupervisionsPutIn": {
+    "properties": {
+     "events": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/SupervisionEventIn"
+        },
+        "type": "array",
+        "maxItems": 2000
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Events",
+      "description": "Full list of supervision events (lectures excluded)"
+     },
+     "supervisions": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/SupervisionEventIn"
+        },
+        "type": "array",
+        "maxItems": 2000
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Supervisions",
+      "description": "Alias for events"
+     }
+    },
+    "type": "object",
+    "title": "SupervisionsPutIn"
    },
    "ThreadMessageIn": {
     "properties": {
