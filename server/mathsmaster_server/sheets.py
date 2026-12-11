@@ -11,8 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
-import json
-import re
+import logging
 import tempfile
 import time
 import uuid
@@ -22,6 +21,9 @@ from pathlib import Path
 from .claude.jobs import RunFailed, run_claude
 from .claude.runner import RunRequest, RunnerRouter
 from .config import Settings
+from .util import parse_json_payload
+
+log = logging.getLogger("mathsmaster.sheets")
 
 MAX_SHEET_PAGES = 12
 MAX_SHEET_TOTAL_BYTES = 15 * 1024 * 1024
@@ -209,30 +211,7 @@ def convert_detected_questions(raw_questions: list, pages_by_index: dict[int, Pa
     return out
 
 
-def _parse_json_payload(result: dict) -> dict | None:
-    structured = result.get("structuredOutput")
-    if isinstance(structured, dict):
-        return structured
-    text = (result.get("text") or "").strip()
-    if not text:
-        return None
-    # Strip optional markdown code fences if a model wrapped JSON anyway.
-    m = re.search(r"```(?:json)?\s*(\{[\s\S]*\})\s*```", text)
-    if m:
-        text = m.group(1)
-    try:
-        parsed = json.loads(text)
-        return parsed if isinstance(parsed, dict) else None
-    except json.JSONDecodeError:
-        # Try finding the outermost JSON object.
-        start, end = text.find("{"), text.rfind("}")
-        if start != -1 and end > start:
-            try:
-                parsed = json.loads(text[start : end + 1])
-                return parsed if isinstance(parsed, dict) else None
-            except json.JSONDecodeError:
-                return None
-        return None
+_parse_json_payload = parse_json_payload
 
 
 class SheetDetector:
@@ -242,46 +221,57 @@ class SheetDetector:
         self._sem = asyncio.Semaphore(settings.fast_concurrency)
 
     async def detect(self, filename: str, pages: list[dict]) -> dict:
-        decoded = decode_sheet_pages(pages)
+        decoded = await asyncio.to_thread(decode_sheet_pages, pages)
         pages_by_index = {p.page_index: p for p in decoded}
         lane = self.router.resolve("fast")
-        if not getattr(lane.runner, "available", lambda: True)():
+        if not self.router.available_for("fast"):
             raise SheetDetectError(503, "ai_unavailable", f"AI runner ({lane.provider}) is not available on this server")
         started = time.monotonic()
         async with self._sem:
             with tempfile.TemporaryDirectory(prefix="mm-sheets-") as tmp:
                 root = Path(tmp)
                 staged_files: list[tuple[int, str]] = []
-                for spec in decoded:
-                    name = f"page-{spec.page_index:02d}{spec.ext}"
-                    (root / name).write_bytes(spec.raw)
-                    staged_files.append((spec.page_index, name))
+
+                def _stage() -> None:
+                    for spec in decoded:
+                        name = f"page-{spec.page_index:02d}{spec.ext}"
+                        (root / name).write_bytes(spec.raw)
+                        staged_files.append((spec.page_index, name))
+
+                await asyncio.to_thread(_stage)
                 prompt = detect_prompt(filename, staged_files)
-                req = RunRequest(
-                    prompt=prompt,
-                    cwd=root,
-                    session_id=str(uuid.uuid4()),
-                    resume=False,
-                    model=lane.model,
-                    tools="Read",
-                    effort=lane.effort,
-                    timeout_s=self.settings.sheets_timeout_s,
-                    extra_args=lane.extra_args,
-                    no_session_persistence=True,
-                    disable_auto_memory=True,
-                    json_schema=DETECT_SCHEMA,
-                    warm=False,
-                )
-                try:
-                    result = await run_claude(lane.runner, req, lambda _ev: None)
-                except RunFailed as exc:
-                    status = {
-                        "claude_auth": 503,
-                        "claude_missing": 503,
-                        "claude_limit": 429,
-                        "timeout": 504,
-                    }.get(exc.code, 502)
-                    raise SheetDetectError(status, exc.code, exc.message) from exc
+                while True:
+                    req = RunRequest(
+                        prompt=prompt,
+                        cwd=root,
+                        session_id=str(uuid.uuid4()),
+                        resume=False,
+                        model=lane.model,
+                        tools="Read",
+                        effort=lane.effort,
+                        timeout_s=self.settings.sheets_timeout_s,
+                        extra_args=lane.extra_args,
+                        no_session_persistence=True,
+                        disable_auto_memory=True,
+                        json_schema=DETECT_SCHEMA,
+                        warm=False,
+                    )
+                    try:
+                        result = await run_claude(lane.runner, req, lambda _ev: None)
+                        break
+                    except RunFailed as exc:
+                        fb = self.router.fallback_for("fast", lane, exc.code)
+                        if fb is not None:
+                            log.warning("sheets.detect: %s failed (%s); falling back to %s", lane.provider, exc.code, fb.provider)
+                            lane = fb
+                            continue
+                        status = {
+                            "claude_auth": 503,
+                            "claude_missing": 503,
+                            "claude_limit": 429,
+                            "timeout": 504,
+                        }.get(exc.code, 502)
+                        raise SheetDetectError(status, exc.code, exc.message) from exc
 
         payload = _parse_json_payload(result)
         if payload is None or not isinstance(payload.get("questions"), list):

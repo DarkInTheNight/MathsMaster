@@ -104,15 +104,35 @@ def main():
                 ]
             }
             reply = json.dumps(structured)
+        elif has_schema and "gather flashcards for topic" in prompt:
+            structured = {
+                "cardIds": ["c-1", "c-2", "hallucinated-id"],
+                "summary": "Found 2 cards covering Markov hitting times.",
+                "missingConcepts": ["Absorption probabilities"],
+            }
+            reply = json.dumps(structured)
+        elif has_schema and "identify theory flashcards needed" in prompt:
+            structured = {
+                "cardIds": ["c-1"],
+                "summary": "Key theory needed: rank-nullity theorem.",
+                "missingConcepts": ["Change of basis"],
+            }
+            reply = json.dumps(structured)
         elif has_schema and "generate_cards" in prompt:
             is_fix = "The server's checks found problems" in prompt
             front = "Definition of a $bad$ group" if mode == "bad_cards" and not is_fix else "Definition of a group"
-            structured = {
+            payload = {
                 "cards": [{"front": front, "back": "A set \\(G\\) with a binary operation.", "label": "Definition",
                            "lecture": 1, "source": None, "tags": [], "status": "new"}],
                 "report": {"summary": "1 card", "possibleErrors": [], "unclear": [], "notDone": []},
             }
-            reply = json.dumps(structured)
+            if mode == "text_json":
+                # Simulate agy returning JSON only in result text (no structured_output).
+                reply = "```json\n" + json.dumps(payload) + "\n```"
+                structured = None
+            else:
+                structured = payload
+                reply = json.dumps(structured)
         else:
             reply = f"Agy turn {turn} reply \\(x={turn}\\)."
             if "propose" in prompt:

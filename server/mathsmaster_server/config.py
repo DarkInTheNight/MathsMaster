@@ -30,6 +30,7 @@ class Settings:
     port: int = 8787
     tokens_file: Path | None = None
     max_upload_mb: int = 1024
+    max_json_body_mb: int = 40
     trash_days: int = 30
 
     # Claude Code
@@ -55,6 +56,7 @@ class Settings:
     agy_effort_threads: str = "low"
     agy_effort_fast: str = "low"
     agy_warm_idle_s: int = 300
+    agy_cooldown_s: int = 300
     agy_extra_args: list[str] = field(default_factory=list)
 
     # Per-lane provider selection: "auto" | "agy" | "claude".
@@ -67,6 +69,7 @@ class Settings:
     job_timeout_s: int = 6 * 3600
     thread_timeout_s: int = 30 * 60
     sheets_timeout_s: int = 45
+    study_timeout_s: int = 45
     job_concurrency: int = 1
     fast_concurrency: int = 2
     thread_concurrency: int = 2
@@ -96,6 +99,10 @@ class Settings:
     def max_upload_bytes(self) -> int:
         return self.max_upload_mb * 1024 * 1024
 
+    @property
+    def max_json_body_bytes(self) -> int:
+        return self.max_json_body_mb * 1024 * 1024
+
     @classmethod
     def from_env(cls) -> "Settings":
         tokens = os.environ.get("MM_TOKENS_FILE", "").strip()
@@ -106,6 +113,7 @@ class Settings:
             port=_int("MM_PORT", 8787),
             tokens_file=Path(tokens) if tokens else None,
             max_upload_mb=_int("MM_MAX_UPLOAD_MB", 1024),
+            max_json_body_mb=max(1, _int("MM_MAX_JSON_BODY_MB", 40)),
             trash_days=_int("MM_TRASH_DAYS", 30),
             claude_runner=_str("MM_CLAUDE_RUNNER", "cli"),
             claude_bin=_str("MM_CLAUDE_BIN", "claude"),
@@ -127,6 +135,7 @@ class Settings:
             agy_effort_threads=_str("MM_AGY_EFFORT_THREADS", "low"),
             agy_effort_fast=_str("MM_AGY_EFFORT_FAST", "low"),
             agy_warm_idle_s=max(1, _int("MM_AGY_WARM_IDLE_S", 300)),
+            agy_cooldown_s=max(0, _int("MM_AGY_COOLDOWN_S", 300)),
             agy_extra_args=shlex.split(os.environ.get("MM_AGY_EXTRA_ARGS", "")),
             jobs_runner=_runner_choice("MM_JOBS_RUNNER", "auto"),
             threads_runner=_runner_choice("MM_THREADS_RUNNER", "auto"),
@@ -134,6 +143,7 @@ class Settings:
             job_timeout_s=_int("MM_JOB_TIMEOUT_S", 6 * 3600),
             thread_timeout_s=_int("MM_THREAD_TIMEOUT_S", 30 * 60),
             sheets_timeout_s=_int("MM_SHEETS_TIMEOUT_S", 45),
+            study_timeout_s=_int("MM_STUDY_TIMEOUT_S", 45),
             job_concurrency=max(1, _int("MM_JOB_CONCURRENCY", 1)),
             fast_concurrency=max(1, _int("MM_FAST_CONCURRENCY", 2)),
             thread_concurrency=max(1, _int("MM_THREAD_CONCURRENCY", 2)),

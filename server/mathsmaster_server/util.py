@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import tempfile
 import unicodedata
@@ -103,3 +104,29 @@ def new_id(prefix: str) -> str:
 
 def valid_id(value: str, max_len: int = 128) -> bool:
     return bool(value) and len(value) <= max_len and all(c.isalnum() or c in "-_." for c in value) and value not in {".", ".."}
+
+
+def parse_json_payload(result: dict) -> dict | None:
+    """Extract a JSON object from runner `structuredOutput` or fallback to parsing `text`."""
+    structured = result.get("structuredOutput")
+    if isinstance(structured, dict):
+        return structured
+    text = (result.get("text") or "").strip()
+    if not text:
+        return None
+    # Strip optional markdown code fences if a model wrapped JSON anyway.
+    m = re.search(r"```(?:json)?\s*(\{[\s\S]*\})\s*```", text)
+    if m:
+        text = m.group(1)
+    try:
+        parsed = json.loads(text)
+        return parsed if isinstance(parsed, dict) else None
+    except json.JSONDecodeError:
+        start, end = text.find("{"), text.rfind("}")
+        if start != -1 and end > start:
+            try:
+                parsed = json.loads(text[start : end + 1])
+                return parsed if isinstance(parsed, dict) else None
+            except json.JSONDecodeError:
+                return None
+        return None

@@ -11,6 +11,7 @@ mirror is a plain folder tree identical to the library, so:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 import shutil
@@ -31,6 +32,21 @@ class MirrorError(Exception):
 
 def _is_temp(name: str) -> bool:
     return name.startswith(".tmp-") and name.endswith(".part")
+
+
+def _flush_and_close(fh) -> None:
+    try:
+        fh.flush()
+        os.fsync(fh.fileno())
+    finally:
+        fh.close()
+
+
+def _unlink_if_exists(path: Path) -> None:
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
 
 
 def sha256_file(path: Path) -> str:
@@ -121,6 +137,41 @@ class Mirror:
                 entry = self._index.get(rel)
         return self._public(rel, entry) if entry else None
 
+    def _prepare_put(self, rel: str, target: Path) -> None:
+        # A file can't sit where a folder is needed, or vice versa.
+        root_resolved = self.root.resolve()
+        for parent in target.parents:
+            if parent == root_resolved:
+                break
+            if parent.is_file():
+                raise MirrorError(409, "path_conflict", f"{parent.relative_to(root_resolved)} is a file")
+        if target.is_dir():
+            raise MirrorError(409, "path_conflict", f"{rel} is a folder")
+        target.parent.mkdir(parents=True, exist_ok=True)
+
+    def _commit_put(
+        self,
+        rel: str,
+        tmp: Path,
+        target: Path,
+        digest: str,
+        client_modified: str | None,
+        device: str | None,
+    ) -> dict:
+        with self._lock:
+            os.replace(tmp, target)
+            st = target.stat()
+            self._index[rel] = {
+                "size": st.st_size,
+                "mtimeNs": st.st_mtime_ns,
+                "sha256": digest,
+                "clientModified": client_modified,
+                "uploaded": now_iso(),
+                "device": device,
+            }
+            self._save_index()
+            return self._public(rel, self._index[rel])
+
     async def put(
         self,
         rel: str,
@@ -138,48 +189,32 @@ class Mirror:
         if _is_temp(rel.rsplit("/", 1)[-1]):
             raise MirrorError(400, "bad_path", "reserved file name")
         target = self.path_for(rel)
-        # A file can't sit where a folder is needed, or vice versa.
-        for parent in target.parents:
-            if parent == self.root.resolve():
-                break
-            if parent.is_file():
-                raise MirrorError(409, "path_conflict", f"{parent.relative_to(self.root.resolve())} is a file")
-        if target.is_dir():
-            raise MirrorError(409, "path_conflict", f"{rel} is a folder")
-        target.parent.mkdir(parents=True, exist_ok=True)
+        await asyncio.to_thread(self._prepare_put, rel, target)
 
         tmp = target.parent / f".tmp-{os.getpid()}-{threading.get_ident()}-{time.monotonic_ns()}.part"
         h = hashlib.sha256()
         size = 0
+        fh = None
         try:
-            with open(tmp, "wb") as fh:
-                async for chunk in chunks:
-                    size += len(chunk)
-                    if size > max_bytes:
-                        raise MirrorError(413, "too_large", f"file exceeds {max_bytes} bytes")
-                    h.update(chunk)
-                    fh.write(chunk)
-                fh.flush()
-                os.fsync(fh.fileno())
+            fh = await asyncio.to_thread(open, tmp, "wb")
+            async for chunk in chunks:
+                size += len(chunk)
+                if size > max_bytes:
+                    raise MirrorError(413, "too_large", f"file exceeds {max_bytes} bytes")
+                h.update(chunk)
+                await asyncio.to_thread(fh.write, chunk)
+            await asyncio.to_thread(_flush_and_close, fh)
+            fh = None
             digest = h.hexdigest()
             if expected_sha256 and expected_sha256.lower() != digest:
                 raise MirrorError(400, "hash_mismatch", f"body hash {digest} != X-Content-SHA256")
-            with self._lock:
-                os.replace(tmp, target)
-                st = target.stat()
-                self._index[rel] = {
-                    "size": st.st_size,
-                    "mtimeNs": st.st_mtime_ns,
-                    "sha256": digest,
-                    "clientModified": client_modified,
-                    "uploaded": now_iso(),
-                    "device": device,
-                }
-                self._save_index()
-                return self._public(rel, self._index[rel])
+            return await asyncio.to_thread(
+                self._commit_put, rel, tmp, target, digest, client_modified, device
+            )
         finally:
-            if tmp.exists():
-                tmp.unlink()
+            if fh is not None:
+                await asyncio.to_thread(fh.close)
+            await asyncio.to_thread(_unlink_if_exists, tmp)
 
     def delete(self, rel: str) -> bool:
         try:

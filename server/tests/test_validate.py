@@ -7,8 +7,14 @@ from mathsmaster_server.claude.validate import additions_only, check_result, lin
     "Definition of a group",
     "<b>1. Definition:</b> \\(G\\) is a group if \\[ \\forall a,b \\in G: ab \\in G \\]<br><br><ul><li>one</li></ul>",
     "\\(a &lt; b\\) and \\(\\{x\\}\\)",
+    "\\(x &lt; y\\) and \\(z > 0\\)",
     "\\[\\begin{aligned} a &= b \\\\ c &= d \\end{aligned}\\]",
     '<svg viewBox="0 0 10 10"><path d="M0 0L10 10" stroke="currentColor"/><text x="1" y="2">A</text></svg>',
+    '<svg viewBox="0 0 10 10"><foreignObject width="5" height="5"></foreignObject></svg>',
+    "<p><em>Note:</em> <strong>important</strong> <u>underline</u> H<sub>2</sub>O and x<sup>2</sup></p>",
+    "<div><span>inline</span> <code>f(x)</code> <pre>block</pre><hr><img src=\"diag.png\"></div>",
+    "<ol><li>first</li><li>second</li></ol>",
+    "<table><thead><tr><th>A</th></tr></thead><tbody><tr><td>1</td></tr></tbody></table>",
     "costs \\$5",
 ])
 def test_clean_text_passes(text):
@@ -22,7 +28,7 @@ def test_clean_text_passes(text):
     ("x\\)", "unmatched"),
     ("\\(x^{2\\)", "braces"),
     ("\\[\\begin{aligned} a \\end{align}\\]", "match"),
-    ("<span>x</span>", "isn't allowed"),
+    ("<iframe>x</iframe>", "isn't allowed"),
     ("<b>x", "never closed"),
     ("\\(a < b\\)", "raw <"),
     ("By Theorem 3.2 we get", "numbering"),
@@ -33,6 +39,23 @@ def test_clean_text_passes(text):
 def test_problems_found(text, needle):
     issues = lint_html(text)
     assert any(needle in i for i in issues), issues
+
+
+def test_math_spans_skipped_when_scanning_html_tags():
+    # `\(x<y\) and \(z>0\)` must NOT be mistaken for an illegal `<y>` HTML tag.
+    issues = lint_html("\\(x<y\\) and \\(z>0\\)")
+    assert not any("isn't allowed" in i for i in issues), issues
+    assert any("raw <" in i for i in issues), issues
+
+    # `\(x<b\) and \(z>0\)` must NOT open a `<b>` tag on the HTML tag stack.
+    issues_b = lint_html("\\(x<b\\) and \\(z>0\\)")
+    assert not any("never closed" in i for i in issues_b), issues_b
+    assert any("raw <" in i for i in issues_b), issues_b
+
+    # Display math spans are skipped too.
+    issues_disp = lint_html("\\[x<y\\] and \\[z>0\\]")
+    assert not any("isn't allowed" in i for i in issues_disp), issues_disp
+    assert any("raw <" in i for i in issues_disp), issues_disp
 
 
 def test_additions_only():

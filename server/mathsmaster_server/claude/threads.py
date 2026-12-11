@@ -127,7 +127,7 @@ class ThreadManager:
                 del self.runs[rid]
 
     # ------------------------------------------------------------- start a run
-    def start(
+    async def start(
         self,
         thread_id: str,
         *,
@@ -149,36 +149,47 @@ class ThreadManager:
             raise ClaudeRequestError(400, "attachment_required", "check_attempt needs the attempt as an image")
         if thread_id in self._busy:
             raise ClaudeRequestError(409, "thread_busy", "a reply is still being written in this thread")
-        self.workspaces.check(course_id)
         self._gc_runs()
 
-        state = self.load(thread_id)
-        if state and state["courseId"] != course_id:
-            raise ClaudeRequestError(409, "course_mismatch", "this thread belongs to another course")
-        if not state:
-            state = {
-                "id": thread_id,
-                "courseId": course_id,
-                "cardId": card_id,
-                "sessionId": str(uuid.uuid4()),
-                "sessionStarted": False,
-                "provider": None,
-                "contextHash": None,
-                "createdAt": now_iso(),
-                "updatedAt": now_iso(),
-                "messages": [],
-            }
         run = Run(new_id("run"), thread_id)
-        # Attachments are decoded now, so a bad one fails the request rather than the stream.
-        staged = self.settings.data_dir / "uploads" / run.id
-        names = save_attachments(attachments, staged) if attachments else []
-        state["messages"].append(
-            {"id": run.id + "-u", "role": "user", "text": message, "intent": intent,
-             "attachments": names, "at": now_iso(), "runId": run.id, "device": device}
-        )
-        state["updatedAt"] = now_iso()
-        self._save(state)
+        # Reserve the thread before awaiting thread-pool disk/base64 work so concurrent POSTs get 409.
         self._busy[thread_id] = run.id
+        staged = self.settings.data_dir / "uploads" / run.id
+        try:
+            def _prepare_start() -> tuple[dict, list[str]]:
+                self.workspaces.check(course_id)
+                state = self.load(thread_id)
+                if state and state["courseId"] != course_id:
+                    raise ClaudeRequestError(409, "course_mismatch", "this thread belongs to another course")
+                if not state:
+                    state = {
+                        "id": thread_id,
+                        "courseId": course_id,
+                        "cardId": card_id,
+                        "sessionId": str(uuid.uuid4()),
+                        "sessionStarted": False,
+                        "provider": None,
+                        "contextHash": None,
+                        "createdAt": now_iso(),
+                        "updatedAt": now_iso(),
+                        "messages": [],
+                    }
+                # Attachments are decoded now, so a bad one fails the request rather than the stream.
+                names = save_attachments(attachments, staged) if attachments else []
+                state["messages"].append(
+                    {"id": run.id + "-u", "role": "user", "text": message, "intent": intent,
+                     "attachments": names, "at": now_iso(), "runId": run.id, "device": device}
+                )
+                state["updatedAt"] = now_iso()
+                self._save(state)
+                return state, names
+
+            state, names = await asyncio.to_thread(_prepare_start)
+        except BaseException:
+            self._busy.pop(thread_id, None)
+            await asyncio.to_thread(shutil.rmtree, staged, True)
+            raise
+
         self.runs[run.id] = run
         task = asyncio.create_task(self._execute(state, run, message, intent, card, card_id, names))
         self._tasks.add(task)
@@ -188,15 +199,20 @@ class ThreadManager:
     async def _execute(self, state, run: Run, message, intent, card, card_id, names) -> None:
         reply_parts: list[str] = []
         staged = self.settings.data_dir / "uploads" / run.id
+        run_dir = None
         try:
             await run.emit("run", {"runId": run.id, "threadId": state["id"], "sessionId": state["sessionId"]})
             async with self._sem:
                 await run.emit("status", {"text": "Syncing the course files"})
                 ws = await asyncio.to_thread(self.workspaces.prepare, state["courseId"])
+                run_dir = ws.root / "runs" / run.id
                 att_dir, out_dir = ws.run_dirs(run.id)
-                for name in names:
-                    shutil.copy2(staged / name, att_dir / name)
-                cards = ws.cards()
+                if names:
+                    def _copy_atts() -> None:
+                        for name in names:
+                            shutil.copy2(staged / name, att_dir / name)
+                    await asyncio.to_thread(_copy_atts)
+                cards = await asyncio.to_thread(ws.cards)
                 current = card or (cards.get(card_id) if card_id else None)
                 ctx_hash = prompts.chat_context_hash(ws)
                 lane = self.router.resolve("threads")
@@ -236,7 +252,7 @@ class ThreadManager:
                             if not state["sessionStarted"]:
                                 state["sessionStarted"] = True
                                 state["provider"] = lane.provider
-                                self._save(state)
+                                await asyncio.to_thread(self._save, state)
                         elif ev.type == "status":
                             await run.emit("status", ev.data)
                         elif ev.type == "delta":
@@ -260,14 +276,24 @@ class ThreadManager:
                 try:
                     result = await attempt(state["messages"][:-1] if provider_switched else None)
                 except RunFailed as exc:
-                    if exc.code != "session_not_found":
-                        raise
-                    # The session is gone (e.g. moved servers): start a new one with the history.
-                    await run.emit("status", {"text": "Starting a fresh session"})
-                    state["sessionId"] = str(uuid.uuid4())
-                    state["sessionStarted"] = False
-                    reply_parts.clear()
-                    result = await attempt(state["messages"][:-1])
+                    if exc.code == "session_not_found":
+                        # The session is gone (e.g. moved servers): start a new one with the history.
+                        await run.emit("status", {"text": "Starting a fresh session"})
+                        state["sessionId"] = str(uuid.uuid4())
+                        state["sessionStarted"] = False
+                        reply_parts.clear()
+                        result = await attempt(state["messages"][:-1])
+                    else:
+                        fb = self.router.fallback_for("threads", lane, exc.code)
+                        if fb is None:
+                            raise
+                        log.warning("thread %s: %s failed (%s); falling back to %s", state["id"], lane.provider, exc.code, fb.provider)
+                        lane = fb
+                        await run.emit("status", {"text": "Antigravity unavailable; falling back to Claude"})
+                        state["sessionId"] = str(uuid.uuid4())
+                        state["sessionStarted"] = False
+                        reply_parts.clear()
+                        result = await attempt(state["messages"][:-1])
 
                 raw_text = result.get("text") or "".join(reply_parts)
                 text, inline_raw = prompts.extract_inline_proposals(raw_text)
@@ -278,7 +304,10 @@ class ThreadManager:
                 }
                 state["messages"].append(msg)
                 state["updatedAt"] = now_iso()
-                self._save(state)
+                await asyncio.to_thread(self._save, state)
+                await asyncio.to_thread(shutil.rmtree, staged, True)
+                if run_dir is not None:
+                    await asyncio.to_thread(shutil.rmtree, run_dir, True)
                 await run.emit("done", {"runId": run.id, "message": msg,
                                         "usage": {k: result.get(k) for k in ("costUsd", "durationMs", "numTurns")}})
         except RunFailed as exc:
@@ -293,7 +322,15 @@ class ThreadManager:
             await self._fail(state, run, "internal_error", str(exc))
         finally:
             self._busy.pop(state["id"], None)
-            shutil.rmtree(staged, ignore_errors=True)
+            def _cleanup() -> None:
+                shutil.rmtree(staged, ignore_errors=True)
+                if run_dir is not None:
+                    shutil.rmtree(run_dir, ignore_errors=True)
+            try:
+                await asyncio.to_thread(_cleanup)
+            except asyncio.CancelledError:
+                _cleanup()
+                raise
 
     async def _fail(self, state: dict, run: Run, code: str, message: str) -> None:
         state["messages"].append(
