@@ -11,7 +11,18 @@ from conftest import COURSE_ID, GUIDELINES, make_library, wait_for
 from mathsmaster_server.app import create_app
 from mathsmaster_server.claude.fake import MARKER
 from mathsmaster_server.claude.runner import RunEvent
-from mathsmaster_server.claude.scan import (PdfTools, PdfUnreadable, fingerprint, is_duplicate_front, merge_results, plan_chunks, probe_pdf)
+from mathsmaster_server.claude.scan import (
+    PdfTools,
+    PdfUnreadable,
+    accumulate_glossary,
+    chunk_window,
+    extract_handoff,
+    fingerprint,
+    is_duplicate_front,
+    merge_results,
+    plan_chunks,
+    probe_pdf,
+)
 from test_jobs import finished, ok_events, write_out
 
 NOTES = "Lecture notes/Probability.pdf"
@@ -138,13 +149,14 @@ def test_scanned_pdf_is_read_in_chunks_never_whole(settings, token, fake_runner)
     assert (scan["pagesTotal"], scan["pagesDone"], scan["partsTotal"], scan["partsDone"]) == (66, 66, 6, 6)
     assert scan["documents"][0]["reason"] == "no_text_layer" and "no text layer" in scan["note"]
     assert any("no text layer" in p["text"] for p in job["progress"]) or "no text layer" in scan["note"]
-    # one AI run per chunk, in page order, each seeing its own pages (plus the page before as context)
+    # one AI run per chunk, in page order, each seeing its primary pages + 1 look-behind + up to 2 look-ahead pages
     assert [s["range"] for s in seen] == plan_chunks(66, 13)
     for s in seen:
         first, last = s["range"]
-        wanted = [f"page-{p:04d}.jpg" for p in range(max(1, first - 1), last + 1)]
+        wanted = [f"page-{p:04d}.jpg" for p in range(max(1, first - 1), min(66, last + 2) + 1)]
         assert s["files"] == wanted
         assert "Don't open the PDF" in s["prompt"] and GUIDELINES.strip() in s["prompt"] and "unclear in notes: read as" in s["prompt"]
+        assert "primary pages" in s["prompt"]
         assert s["model"] == "claude-opus-5-5"
     assert "Cards already made" not in seen[0]["prompt"] and "Definition from page 11" in seen[1]["prompt"]
     # merged, in order, with ids/origin
@@ -157,7 +169,7 @@ def test_scanned_pdf_is_read_in_chunks_never_whole(settings, token, fake_runner)
     assert any("11 of 66 pages done" in p["text"] for p in job["progress"]) or scan["pagesDone"] == 66
     assert not list((settings.data_dir / "workspaces").rglob("page-*.jpg"))
     assert not (settings.data_dir / "jobs" / f"{job['id']}.units").exists()
-    assert tools.rendered[0] == (1, 11) and tools.rendered[1] == (11, 22)  # second part starts at its context page
+    assert tools.rendered[0] == (1, 13) and tools.rendered[1] == (11, 24) and tools.rendered[-1] == (55, 66)
 
 
 def test_failed_chunk_is_retried_then_job_resumes(settings, token, fake_runner):
@@ -301,6 +313,142 @@ def test_render_failure_is_a_resumable_failure(settings, token, fake_runner):
     with make_client(settings, fake_runner, FakeTools(10, fail_render_for={1})) as c:
         job = finished(c, auth, c.post("/v1/jobs", json={"kind": "generate_cards", "courseId": COURSE_ID}, headers=auth).json()["id"])
     assert job["status"] == "failed" and job["error"]["code"] == "pdf_unreadable" and "rendered" in job["error"]["message"]
+
+
+def test_chunk_window_and_glossary_helpers():
+    # First chunk: no look-behind, 2 look-ahead pages.
+    assert chunk_window(1, 11, 66) == (None, [12, 13], 1, 13)
+    # Middle chunk: 1 look-behind + 2 look-ahead pages.
+    assert chunk_window(45, 55, 66) == (44, [56, 57], 44, 57)
+    # Near end: clamped to total_pages.
+    assert chunk_window(1, 5, 6) == (None, [6], 1, 6)
+    # Last chunk: 1 look-behind, 0 look-ahead.
+    assert chunk_window(56, 66, 66) == (55, [], 55, 66)
+    # Single-chunk doc: neither look-behind nor look-ahead.
+    assert chunk_window(1, 10, 10) == (None, [], 1, 10)
+
+    defs, spills = extract_handoff({
+        "handoff": {
+            "definitionsAndNotation": ["G_X(s) = E[s^X] (p. 4)", "g_x(s) = e[s^x] (p. 4)", "  Branching process Z_n (p. 12)  "],
+            "completedSpillovers": ["Proof of Extinction Theorem (p. 55–56)"],
+        }
+    })
+    assert defs == ["G_X(s) = E[s^X] (p. 4)", "Branching process Z_n (p. 12)"]
+    assert spills == ["Proof of Extinction Theorem (p. 55–56)"]
+    assert extract_handoff({}) == ([], [])
+
+    # Accumulate deduplicates and caps at 80 items (preserving foundational + recent).
+    many_a = [f"Term {i} (p. {i})" for i in range(1, 61)]
+    many_b = [f"Term {i} (p. {i})" for i in range(55, 111)]
+    capped = accumulate_glossary(many_a, many_b, limit=80)
+    assert len(capped) == 80
+    assert capped[0] == "Term 1 (p. 1)" and capped[-1] == "Term 110 (p. 110)"
+
+
+def test_lookahead_handoff_glossary_persists_across_failed_chunk_retry(settings, token, fake_runner):
+    scan_library(settings)
+    settings.scan_chunk_pages = 10
+    settings.scan_chunk_retries = 0
+    auth = {"Authorization": f"Bearer {token}"}
+    seen_prompts: dict[int, str] = {}
+    fail_once = {"on": True}
+
+    def handler(req):
+        first, last = pages_in(req.prompt)
+        seen_prompts[first] = req.prompt
+        if first == 21 and fail_once["on"]:
+            return [RunEvent("result", {"text": "temporary glitch", "isError": True, "code": "claude_error"})]
+        handoff = {
+            1: {
+                "definitionsAndNotation": ["G_X(s) = E[s^X] (p. 4)", "Branching process Z_n (p. 9)"],
+                "completedSpillovers": ["Proof of PGF Convolution Lemma (p. 10–11)"],
+            },
+            11: {
+                "definitionsAndNotation": ["Extinction probability q (p. 15)"],
+                "completedSpillovers": ["Proof of Extinction Theorem (p. 20–21)"],
+            },
+            21: {
+                "definitionsAndNotation": ["Martingale M_n (p. 25)"],
+                "completedSpillovers": [],
+            },
+        }.get(first, {"definitionsAndNotation": [], "completedSpillovers": []})
+        write_out(req, {
+            "cards": [card(f"Card from {first}", first)],
+            "report": {"summary": f"chunk {first}-{last}", "possibleErrors": [], "unclear": [], "notDone": []},
+            "handoff": handoff,
+        })
+        return ok_events(req)
+
+    fake_runner.handler = handler
+    with make_client(settings, fake_runner, FakeTools(30)) as c:
+        jid = c.post("/v1/jobs", json={"kind": "generate_cards", "courseId": COURSE_ID}, headers=auth).json()["id"]
+        failed_job = finished(c, auth, jid)
+        assert failed_job["status"] == "failed"
+        # Persisted handoff in job JSON has accumulated glossary from chunks 1 & 2 and chunk 2's spillovers!
+        persisted = json.loads((settings.data_dir / "jobs" / f"{jid}.json").read_text())
+        doc_handoff = persisted["scan"]["handoff"][NOTES]
+        assert doc_handoff["definitionsAndNotation"] == [
+            "G_X(s) = E[s^X] (p. 4)",
+            "Branching process Z_n (p. 9)",
+            "Extinction probability q (p. 15)",
+        ]
+        assert doc_handoff["completedSpillovers"] == ["Proof of Extinction Theorem (p. 20–21)"]
+
+        # Chunk 2 received chunk 1's glossary & spillover + boundary ownership rule.
+        assert "G_X(s) = E[s^X] (p. 4)" in seen_prompts[11]
+        assert "Proof of PGF Convolution Lemma (p. 10–11)" in seen_prompts[11]
+        assert "read-only look-ahead context" in seen_prompts[11]
+        assert "SKIP it (the previous chunk already finished it)" in seen_prompts[11]
+
+        # Retry resumes at chunk 3 (pages 21–30) with the FULL persisted glossary & chunk 2's spillovers!
+        fail_once["on"] = False
+        seen_prompts.clear()
+        assert c.post(f"/v1/jobs/{jid}/retry", headers=auth).status_code == 200
+        done_job = finished(c, auth, jid)
+        assert done_job["status"] == "succeeded", done_job
+        assert list(seen_prompts.keys()) == [21]
+        p3 = seen_prompts[21]
+        assert "G_X(s) = E[s^X] (p. 4)" in p3
+        assert "Branching process Z_n (p. 9)" in p3
+        assert "Extinction probability q (p. 15)" in p3
+        assert "Proof of Extinction Theorem (p. 20–21)" in p3
+        # Chunk 1's spillover is NOT repeated as previous chunk's spillover for chunk 3.
+        assert "Proof of PGF Convolution Lemma (p. 10–11)" not in p3
+
+
+def test_agy_uses_bigger_18_page_chunks_for_66_page_pdf(tmp_path, token):
+    from conftest import FAKE_CLAUDE
+    from mathsmaster_server.config import Settings
+
+    fake_agy = Path(__file__).parent / "fake_agy.py"
+    tok = tmp_path / "agy-token"
+    tok.write_text("signed-in")
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        claude_bin=str(FAKE_CLAUDE),
+        agy_bin=str(fake_agy),
+        agy_token_file=tok,
+        jobs_runner="auto",
+        threads_runner="auto",
+        fast_runner="auto",
+        fix_rounds=0,
+    )
+    scan_library(settings)
+    assert settings.scan_chunk_pages == 13
+    assert settings.scan_chunk_pages_agy == 18
+
+    tools = FakeTools(66)
+    auth = {"Authorization": f"Bearer {token}"}
+    with TestClient(create_app(settings, pdf_tools=tools)) as c:
+        r = c.post("/v1/jobs", json={"kind": "generate_cards", "courseId": COURSE_ID, "params": {"documents": [NOTES]}}, headers=auth)
+        assert r.status_code == 202
+        job = finished(c, auth, r.json()["id"])
+
+    assert job["status"] == "succeeded", job
+    # 66 pages @ 18 pages/chunk on agy -> only 4 chunks instead of 6!
+    assert job["scan"]["partsTotal"] == 4
+    assert [(u["first"], u["last"]) for u in job["scan"]["units"]] == [(1, 17), (18, 34), (35, 50), (51, 66)]
+    assert tools.rendered == [(1, 19), (17, 36), (34, 52), (50, 66)]
 
 
 # ------------------------------------------------------------------ real poppler (skipped where it isn't installed)

@@ -27,7 +27,18 @@ from ..solutions import SolutionsError, SolutionsStore, compute_sheet_hash, norm
 from ..util import BadPath, atomic_write_json, new_id, now_iso, parse_json_payload, read_json, resolve_under
 from . import prompts
 from .runner import ClaudeRunner, Lane, RunEvent, RunRequest, RunnerRouter
-from .scan import PdfTools, PdfToolsMissing, PdfUnreadable, human_size, merge_results, plan_chunks, probe_pdf
+from .scan import (
+    PdfTools,
+    PdfToolsMissing,
+    PdfUnreadable,
+    accumulate_glossary,
+    chunk_window,
+    extract_handoff,
+    human_size,
+    merge_results,
+    plan_chunks,
+    probe_pdf,
+)
 from .validate import additions_only, check_result, lint_html
 from .workspace import ClaudeRequestError, Course, Workspace, Workspaces, save_attachments
 
@@ -85,6 +96,26 @@ def decorate_result(kind: str, data: dict, ws: Workspace, job_id: str) -> dict:
             ch["original"] = {k: orig.get(k) for k in ("front", "back")}
             ch["checks"] = checks
             ch["additionsOnly"] = ok
+    elif kind == "check_attempt":
+        if "detectedWeaknesses" in data and isinstance(data.get("detectedWeaknesses"), list):
+            cleaned: list[dict] = []
+            seen: set[tuple[str, str, str]] = set()
+            for item in data["detectedWeaknesses"]:
+                if not isinstance(item, dict):
+                    continue
+                cat = str(item.get("category") or "").strip()
+                concept = str(item.get("concept") or "").strip()
+                summary = str(item.get("summary") or "").strip()
+                if not (cat and concept and summary):
+                    continue
+                key = (cat.lower(), concept.lower(), summary.lower())
+                if key in seen:
+                    continue
+                seen.add(key)
+                cleaned.append({"category": cat[:100], "concept": concept[:200], "summary": summary[:1000]})
+                if len(cleaned) >= 10:
+                    break
+            data["detectedWeaknesses"] = cleaned
     return data
 
 
@@ -644,6 +675,7 @@ class JobManager:
         """
         existing = job.get("scan")
         if existing and existing.get("units"):
+            existing.setdefault("handoff", {})
             for u in existing["units"]:
                 if u["status"] == "running":
                     u["status"] = "pending"
@@ -706,12 +738,24 @@ class JobManager:
         if text_docs:
             units.append(unit(kind="text", documents=text_docs, first=0, last=0, pages=0))
         docs = []
+        active_provider = self.router.resolve("jobs").provider
+        per_chunk = s.scan_chunk_pages_agy if active_provider == "agy" else s.scan_chunk_pages
         for p in scanned:
             docs.append({"path": p.path, "pages": p.pages, "sizeBytes": p.size_bytes, "reason": p.reason})
-            parts = plan_chunks(p.pages, s.scan_chunk_pages)
+            parts = plan_chunks(p.pages, per_chunk)
             for first, last in parts:
-                units.append(unit(kind="pages", document=p.path, first=first, last=last, pages=last - first + 1,
-                                  part=0, parts=len(parts)))
+                ctx_page, la_pages, _, _ = chunk_window(first, last, p.pages)
+                units.append(unit(
+                    kind="pages",
+                    document=p.path,
+                    first=first,
+                    last=last,
+                    pages=last - first + 1,
+                    lookBehind=ctx_page,
+                    lookAhead=la_pages,
+                    part=0,
+                    parts=len(parts),
+                ))
         for p in scanned:
             mine = [u for u in units if u["kind"] == "pages" and u["document"] == p.path]
             for k, u in enumerate(mine, 1):
@@ -728,6 +772,7 @@ class JobManager:
                     f"({len(units)} part{'s' if len(units) != 1 else ''}, one after the other).",
             "documents": docs,
             "units": units,
+            "handoff": {},
             "pagesTotal": sum(p.pages for p in scanned),
             "pagesDone": 0,
             "partsTotal": len(units),
@@ -797,6 +842,16 @@ class JobManager:
                     raise RunFailed(err["code"], err["message"])
                 atomic_write_json(result_file, data)
                 u["status"], u["cards"], u["durationS"] = "done", len(data.get("cards") or []), round(loop.time() - started)
+                if u["kind"] == "pages":
+                    defs, spillovers = extract_handoff(data)
+                    u["handoff"] = {"definitionsAndNotation": defs, "completedSpillovers": spillovers}
+                    handoff_map = scan.setdefault("handoff", {})
+                    prev_state = handoff_map.get(u["document"]) if isinstance(handoff_map.get(u["document"]), dict) else {}
+                    merged_glossary = accumulate_glossary(prev_state.get("definitionsAndNotation") or [], defs)
+                    handoff_map[u["document"]] = {
+                        "definitionsAndNotation": merged_glossary,
+                        "completedSpillovers": spillovers,
+                    }
                 self._scan_refresh(scan)
                 done = f"{scan['pagesDone']} of {scan['pagesTotal']} pages done" if scan["pagesTotal"] else f"{scan['partsDone']} of {scan['partsTotal']} parts done"
                 eta = f", about {max(1, round(scan['etaSeconds'] / 60))} min left" if scan.get("etaSeconds") else ""
@@ -838,6 +893,45 @@ class JobManager:
     def _doc_pages(scan: dict, document: str) -> int:
         return next((d["pages"] for d in scan["documents"] if d["path"] == document), 0)
 
+    def _doc_handoff_before(self, job: dict, u: dict) -> tuple[list[str], list[str]]:
+        """Collect accumulated glossary and previous chunk's completedSpillovers for `u["document"]`.
+
+        Reads from persisted unit/scan handoff state in the job JSON (falling back to unit result
+        files if needed) so resuming a failed or restarted job keeps the full glossary.
+        """
+        scan = job.get("scan") or {}
+        doc = u["document"]
+        glossary: list[str] = []
+        prev_spillovers: list[str] = []
+        found_unit_handoff = False
+        for prev in scan.get("units") or []:
+            if prev["i"] >= u["i"] or prev.get("status") != "done" or prev.get("kind") != "pages" or prev.get("document") != doc:
+                continue
+            uh = prev.get("handoff")
+            if isinstance(uh, dict):
+                found_unit_handoff = True
+                defs = uh.get("definitionsAndNotation") or []
+                sp = uh.get("completedSpillovers") or []
+            else:
+                f = self.units_dir(job["id"]) / f"unit-{prev['i']:03d}.json"
+                if f.is_file():
+                    try:
+                        defs, sp = extract_handoff(json.loads(f.read_text("utf-8")))
+                    except (OSError, ValueError):
+                        defs, sp = [], []
+                    if defs or sp:
+                        found_unit_handoff = True
+                else:
+                    defs, sp = [], []
+            glossary = accumulate_glossary(glossary, defs)
+            prev_spillovers = list(sp)
+        if not found_unit_handoff:
+            persisted = (scan.get("handoff") or {}).get(doc)
+            if isinstance(persisted, dict):
+                glossary = accumulate_glossary([], persisted.get("definitionsAndNotation") or [])
+                prev_spillovers = [s for s in (persisted.get("completedSpillovers") or []) if isinstance(s, str) and s.strip()]
+        return glossary, prev_spillovers
+
     async def _scan_unit(self, job, ws, run_id, out_dir, u, label, pages_rel, pages_abs):
         """One unit: render its pages (if any), run AI on them, delete the images."""
         if u["kind"] == "text":
@@ -846,13 +940,14 @@ class JobManager:
             return await self._ask(job, ws, run_id, out_dir, prompt, self.settings.job_timeout_s, label)
         s, tools = self.settings, self.pdf_tools
         first, last = u["first"], u["last"]
-        context = first - 1 if first > 1 else None
+        total = self._doc_pages(job["scan"], u["document"])
+        context, lookahead, render_first, render_last = chunk_window(first, last, total)
         shutil.rmtree(pages_abs, ignore_errors=True)
         self._progress(job, f"{label}: rendering page images")
         self._save(job)
         try:
             rendered = await asyncio.to_thread(
-                tools.render, ws.course_dir / u["document"], context or first, last, pages_abs, s.scan_long_edge, s.scan_jpeg_quality)
+                tools.render, ws.course_dir / u["document"], render_first, render_last, pages_abs, s.scan_long_edge, s.scan_jpeg_quality)
         except PdfToolsMissing as exc:
             raise RunFailed("pdf_renderer_missing", f"The server can't render PDF pages: {exc}. Install poppler-utils.") from exc
         except PdfUnreadable as exc:
@@ -861,6 +956,8 @@ class JobManager:
         missing = [p for p in range(first, last + 1) if p not in got]
         if missing:
             raise RunFailed("pdf_unreadable", f"pages {missing[0]}–{missing[-1]} of {u['document']} couldn't be rendered")
+        actual_lookahead = [p for p in lookahead if p in got]
+        actual_context = context if (context is not None and context in got) else None
         # Fronts of what the earlier parts of this document produced, so this part doesn't repeat them.
         earlier: list[str] = []
         for prev in job["scan"]["units"]:
@@ -875,10 +972,11 @@ class JobManager:
         for front in earlier[-40:]:
             text = " ".join(re.sub(r"<[^>]*>", " ", front).split())
             shown.append(text[:140])
-        total = self._doc_pages(job["scan"], u["document"])
+        glossary, prev_spillovers = self._doc_handoff_before(job, u)
         task = prompts.pages_task(
             job["params"], ws, run_id, document=u["document"], first=first, last=last, total_pages=total, pages_dir=pages_rel,
-            context_page=context, chunk=u["part"], chunks=u["parts"], earlier_fronts=shown)
+            context_page=actual_context, chunk=u["part"], chunks=u["parts"], earlier_fronts=shown,
+            lookahead_pages=actual_lookahead, glossary=glossary, previous_spillovers=prev_spillovers)
         prompt = prompts.job_prompt("generate_cards", job["params"], ws, run_id, [], task=task)
         try:
             return await self._ask(job, ws, run_id, out_dir, prompt, s.scan_chunk_timeout_s, label)

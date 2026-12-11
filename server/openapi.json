@@ -1046,6 +1046,177 @@
     }
    }
   },
+  "/v1/coaching/blind-practice": {
+   "post": {
+    "tags": [
+     "coaching"
+    ],
+    "summary": "Generate a blind Cambridge Tripos-style practice question targeting 1–2 active weaknesses",
+    "operationId": "coaching_blind_practice_v1_coaching_blind_practice_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/BlindPracticeIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/coaching/evaluate-practice": {
+   "post": {
+    "tags": [
+     "coaching"
+    ],
+    "summary": "Evaluate a student's blind practice attempt with Socratic multi-method pedagogy",
+    "operationId": "coaching_evaluate_practice_v1_coaching_evaluate_practice_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/EvaluatePracticeIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/docs/extract-outline": {
+   "post": {
+    "tags": [
+     "docs"
+    ],
+    "summary": "Extract a lecture/chapter/section outline from a mirrored PDF or supplied page/outline text",
+    "operationId": "docs_extract_outline_v1_docs_extract_outline_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/DocExtractOutlineIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/v1/jobs": {
    "post": {
     "tags": [
@@ -1645,6 +1816,52 @@
     ],
     "title": "Attachment"
    },
+   "BlindPracticeIn": {
+    "properties": {
+     "courseName": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Coursename",
+      "description": "Course name (e.g. Linear Algebra)"
+     },
+     "weaknesses": {
+      "items": {
+       "$ref": "#/components/schemas/WeaknessIn"
+      },
+      "type": "array",
+      "maxItems": 100,
+      "minItems": 1,
+      "title": "Weaknesses",
+      "description": "Active weaknesses to target blindly"
+     },
+     "recentQuestionSnippets": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 30,
+      "title": "Recentquestionsnippets",
+      "description": "Recent practice question snippets to avoid repeating"
+     },
+     "difficulty": {
+      "type": "string",
+      "enum": [
+       "standard",
+       "tripos_rider"
+      ],
+      "title": "Difficulty",
+      "description": "Question difficulty: standard or tripos_rider",
+      "default": "standard"
+     }
+    },
+    "type": "object",
+    "required": [
+     "courseName",
+     "weaknesses"
+    ],
+    "title": "BlindPracticeIn"
+   },
    "CardSnapshot": {
     "properties": {
      "id": {
@@ -1749,6 +1966,151 @@
     ],
     "title": "CardSummaryIn"
    },
+   "DocExtractOutlineIn": {
+    "properties": {
+     "courseId": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 128
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Courseid",
+      "description": "Optional course id from library.json"
+     },
+     "relativePath": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 512
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Relativepath",
+      "description": "Path to PDF under course folder (or mirror if courseId omitted)"
+     },
+     "pages": {
+      "anyOf": [
+       {
+        "items": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "$ref": "#/components/schemas/OutlinePageIn"
+          }
+         ]
+        },
+        "type": "array",
+        "maxItems": 2000
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Pages",
+      "description": "Optional per-page extracted text (strings or {page, text})"
+     },
+     "outlineText": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 500000
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Outlinetext",
+      "description": "Optional raw outline/TOC text to parse"
+     }
+    },
+    "type": "object",
+    "title": "DocExtractOutlineIn"
+   },
+   "EvaluatePracticeIn": {
+    "properties": {
+     "courseName": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Coursename",
+      "description": "Course name"
+     },
+     "questionMarkdown": {
+      "type": "string",
+      "maxLength": 20000,
+      "minLength": 1,
+      "title": "Questionmarkdown",
+      "description": "The blind practice question text"
+     },
+     "targetWeaknessIds": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 10,
+      "title": "Targetweaknessids",
+      "description": "Weakness IDs targeted by this practice question"
+     },
+     "hiddenTrapNote": {
+      "type": "string",
+      "maxLength": 4000,
+      "title": "Hiddentrapnote",
+      "description": "Private trap note generated with the question",
+      "default": ""
+     },
+     "attemptImage": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Attemptimage",
+      "description": "Optional base64 PNG/JPEG/WebP of handwritten attempt"
+     },
+     "attemptMediaType": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Attemptmediatype",
+      "description": "Optional media type for attemptImage (auto-detected if omitted)"
+     },
+     "attemptText": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 40000
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Attempttext",
+      "description": "Optional typed attempt text"
+     }
+    },
+    "type": "object",
+    "required": [
+     "courseName",
+     "questionMarkdown"
+    ],
+    "title": "EvaluatePracticeIn"
+   },
    "HTTPValidationError": {
     "properties": {
      "detail": {
@@ -1808,6 +2170,28 @@
      "kind"
     ],
     "title": "JobIn"
+   },
+   "OutlinePageIn": {
+    "properties": {
+     "page": {
+      "type": "integer",
+      "minimum": 0.0,
+      "title": "Page",
+      "description": "0-based PDF page index"
+     },
+     "text": {
+      "type": "string",
+      "maxLength": 50000,
+      "title": "Text",
+      "description": "Extracted text of this page",
+      "default": ""
+     }
+    },
+    "type": "object",
+    "required": [
+     "page"
+    ],
+    "title": "OutlinePageIn"
    },
    "SheetDetectIn": {
     "properties": {
@@ -2342,6 +2726,53 @@
      "type"
     ],
     "title": "ValidationError"
+   },
+   "WeaknessIn": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Id",
+      "description": "Stable weakness ID"
+     },
+     "category": {
+      "type": "string",
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Category",
+      "description": "Weakness category (e.g. missing_hypothesis, quantifier_error)"
+     },
+     "concept": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Concept",
+      "description": "Mathematical topic or concept"
+     },
+     "summary": {
+      "type": "string",
+      "maxLength": 1000,
+      "minLength": 1,
+      "title": "Summary",
+      "description": "Concise summary of the recurring weakness"
+     },
+     "count": {
+      "type": "integer",
+      "minimum": 1.0,
+      "title": "Count",
+      "description": "Number of times observed",
+      "default": 1
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "category",
+     "concept",
+     "summary"
+    ],
+    "title": "WeaknessIn"
    }
   }
  }

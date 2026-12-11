@@ -139,6 +139,26 @@ def main():
                 "hint": "Look at your choice of basis for \\(\\ker T\\): can you extend it to \\(V\\)?",
             }
             reply = json.dumps(structured)
+        elif has_schema and "generate a blind targeted practice question" in prompt:
+            structured = {
+                "questionMarkdown": "Let \\(T: V \\to W\\) be a linear map between vector spaces. Suppose \\(T\\) is injective and \\(\\dim V = \\dim W\\). Must \\(T\\) be surjective? Prove or give a counterexample.",
+                "targetWeaknessIds": ["w-1"],
+                "hiddenTrapNote": "Student often assumes V and W are finite-dimensional without checking the hypothesis.",
+                "hints": [
+                    "Level 1: Does the question state that \\(V\\) is finite-dimensional?",
+                    "Level 2: Consider the right-shift operator on an infinite-dimensional sequence space.",
+                    "Level 3: Compare the finite-dimensional rank-nullity case with \\(\\ell^2\\) or \\(\\mathbb{R}[x]\\).",
+                ],
+            }
+            reply = json.dumps(structured)
+        elif has_schema and "evaluate a student's blind practice attempt" in prompt:
+            structured = {
+                "verdict": "correct",
+                "feedbackMarkdown": "Clear and rigorous! You spotted the missing finite-dimensionality hypothesis and gave a clean counterexample using \\(p(x) \\mapsto x p(x)\\) on \\(\\mathbb{R}[x]\\).",
+                "resolvedWeaknessIds": ["w-1"],
+                "newWeaknesses": [],
+            }
+            reply = json.dumps(structured)
         elif has_schema and "generate_cards" in prompt:
             is_fix = "The server's checks found problems" in prompt
             front = "Definition of a $bad$ group" if mode == "bad_cards" and not is_fix else "Definition of a group"

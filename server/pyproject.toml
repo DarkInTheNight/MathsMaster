@@ -9,6 +9,7 @@ description = "MathsMaster companion service: backup mirror, Anki import and Cla
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115,<1",
+    "pypdf>=5,<7",
     "uvicorn>=0.30,<1",
     "zstandard>=0.22,<1",
 ]

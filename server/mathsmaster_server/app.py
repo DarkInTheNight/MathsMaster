@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, Union
 
 from fastapi import Depends, FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -21,13 +21,21 @@ from .claude.runner import ClaudeRunner, FakeRunner, RunnerRouter
 from .claude.scan import PdfTools
 from .claude.threads import ThreadManager
 from .claude.workspace import GUIDELINES_REL, ClaudeRequestError, Workspaces
+from .coaching import CoachingAssistant, CoachingError
 from .config import Settings
 from .imports import ImportManager
 from .mirror import Mirror, MirrorError
+from .outline import (
+    OutlineError,
+    extract_headings_from_pages,
+    extract_outline_from_pdf,
+    extract_outline_from_text,
+    outline_available,
+)
 from .sheets import SheetDetectError, SheetDetector
 from .solutions import SolutionsError, SolutionsStore, normalize_sheet_hash
 from .study import StudyAssistant, StudyError
-from .util import BadPath, valid_id
+from .util import BadPath, resolve_under, valid_id
 
 log = logging.getLogger("mathsmaster")
 
@@ -191,6 +199,43 @@ class SheetTheoryIn(BaseModel):
     courseId: Optional[str] = Field(None, max_length=128, description="Optional course id for cached solutions.json lookup")
 
 
+class WeaknessIn(BaseModel):
+    id: str = Field(..., min_length=1, max_length=128, description="Stable weakness ID")
+    category: str = Field(..., min_length=1, max_length=100, description="Weakness category (e.g. missing_hypothesis, quantifier_error)")
+    concept: str = Field(..., min_length=1, max_length=200, description="Mathematical topic or concept")
+    summary: str = Field(..., min_length=1, max_length=1000, description="Concise summary of the recurring weakness")
+    count: int = Field(1, ge=1, description="Number of times observed")
+
+
+class BlindPracticeIn(BaseModel):
+    courseName: str = Field(..., min_length=1, max_length=200, description="Course name (e.g. Linear Algebra)")
+    weaknesses: list[WeaknessIn] = Field(..., min_length=1, max_length=100, description="Active weaknesses to target blindly")
+    recentQuestionSnippets: list[str] = Field(default_factory=list, max_length=30, description="Recent practice question snippets to avoid repeating")
+    difficulty: Literal["standard", "tripos_rider"] = Field("standard", description="Question difficulty: standard or tripos_rider")
+
+
+class EvaluatePracticeIn(BaseModel):
+    courseName: str = Field(..., min_length=1, max_length=200, description="Course name")
+    questionMarkdown: str = Field(..., min_length=1, max_length=20000, description="The blind practice question text")
+    targetWeaknessIds: list[str] = Field(default_factory=list, max_length=10, description="Weakness IDs targeted by this practice question")
+    hiddenTrapNote: str = Field("", max_length=4000, description="Private trap note generated with the question")
+    attemptImage: Optional[str] = Field(None, description="Optional base64 PNG/JPEG/WebP of handwritten attempt")
+    attemptMediaType: Optional[str] = Field(None, description="Optional media type for attemptImage (auto-detected if omitted)")
+    attemptText: Optional[str] = Field(None, max_length=40000, description="Optional typed attempt text")
+
+
+class OutlinePageIn(BaseModel):
+    page: int = Field(..., ge=0, description="0-based PDF page index")
+    text: str = Field("", max_length=50000, description="Extracted text of this page")
+
+
+class DocExtractOutlineIn(BaseModel):
+    courseId: Optional[str] = Field(None, max_length=128, description="Optional course id from library.json")
+    relativePath: Optional[str] = Field(None, max_length=512, description="Path to PDF under course folder (or mirror if courseId omitted)")
+    pages: Optional[list[Union[str, OutlinePageIn]]] = Field(None, max_length=2000, description="Optional per-page extracted text (strings or {page, text})")
+    outlineText: Optional[str] = Field(None, max_length=500000, description="Optional raw outline/TOC text to parse")
+
+
 class SheetPrepareSolutionsIn(BaseModel):
     filename: str = Field(..., min_length=1, max_length=255, description="Example sheet or past-paper file name")
     sheetHash: Optional[str] = Field(None, max_length=64, description="Optional stable sheet hash (8-64 hex/alphanumeric chars)")
@@ -213,6 +258,43 @@ class SheetHintIn(BaseModel):
     studentMessage: Optional[str] = Field(None, max_length=4000, description="Optional note or question describing the student's current thought process")
     sheetHash: Optional[str] = Field(None, max_length=64, description="Optional stable sheet hash for cached solutions.json lookup")
     courseId: Optional[str] = Field(None, max_length=128, description="Optional course id for cached solutions.json lookup")
+
+
+class WeaknessIn(BaseModel):
+    id: str = Field(..., min_length=1, max_length=128, description="Stable weakness ID")
+    category: str = Field(..., min_length=1, max_length=100, description="Weakness category (e.g. missing_hypothesis, quantifier_error)")
+    concept: str = Field(..., min_length=1, max_length=200, description="Mathematical topic or concept")
+    summary: str = Field(..., min_length=1, max_length=1000, description="Concise summary of the recurring weakness")
+    count: int = Field(1, ge=1, description="Number of times observed")
+
+
+class BlindPracticeIn(BaseModel):
+    courseName: str = Field(..., min_length=1, max_length=200, description="Course name (e.g. Linear Algebra)")
+    weaknesses: list[WeaknessIn] = Field(..., min_length=1, max_length=100, description="Active weaknesses to target blindly")
+    recentQuestionSnippets: list[str] = Field(default_factory=list, max_length=30, description="Recent practice question snippets to avoid repeating")
+    difficulty: Literal["standard", "tripos_rider"] = Field("standard", description="Question difficulty: standard or tripos_rider")
+
+
+class EvaluatePracticeIn(BaseModel):
+    courseName: str = Field(..., min_length=1, max_length=200, description="Course name")
+    questionMarkdown: str = Field(..., min_length=1, max_length=20000, description="The blind practice question text")
+    targetWeaknessIds: list[str] = Field(default_factory=list, max_length=10, description="Weakness IDs targeted by this practice question")
+    hiddenTrapNote: str = Field("", max_length=4000, description="Private trap note generated with the question")
+    attemptImage: Optional[str] = Field(None, description="Optional base64 PNG/JPEG/WebP of handwritten attempt")
+    attemptMediaType: Optional[str] = Field(None, description="Optional media type for attemptImage (auto-detected if omitted)")
+    attemptText: Optional[str] = Field(None, max_length=40000, description="Optional typed attempt text")
+
+
+class OutlinePageIn(BaseModel):
+    page: int = Field(..., ge=0, description="0-based PDF page index")
+    text: str = Field("", max_length=50000, description="Extracted text of this page")
+
+
+class DocExtractOutlineIn(BaseModel):
+    courseId: Optional[str] = Field(None, max_length=128, description="Optional course id from library.json")
+    relativePath: Optional[str] = Field(None, max_length=512, description="Path to PDF under course folder (or mirror if courseId omitted)")
+    pages: Optional[list[Union[str, OutlinePageIn]]] = Field(None, max_length=2000, description="Optional per-page extracted text (strings or {page, text})")
+    outlineText: Optional[str] = Field(None, max_length=500000, description="Optional raw outline/TOC text to parse")
 
 
 # ----------------------------------------------------------------------------- app
@@ -244,6 +326,7 @@ def create_app(
     threads = ThreadManager(settings, workspaces, router)
     sheets = SheetDetector(settings, router)
     study = StudyAssistant(settings, router, solutions=solutions)
+    coaching = CoachingAssistant(settings, router)
 
     async def run_housekeeping() -> dict[str, int]:
         trash = await asyncio.to_thread(mirror.purge_trash)
@@ -288,6 +371,7 @@ def create_app(
     app.state.threads = threads
     app.state.sheets = sheets
     app.state.study = study
+    app.state.coaching = coaching
     app.state.solutions = solutions
     app.state.imports = imports
     app.state.tokens = tokens
@@ -322,6 +406,14 @@ def create_app(
 
     @app.exception_handler(StudyError)
     async def _study_error(_req, exc: StudyError):
+        return _err(exc.status, exc.code, exc.message)
+
+    @app.exception_handler(CoachingError)
+    async def _coaching_error(_req, exc: CoachingError):
+        return _err(exc.status, exc.code, exc.message)
+
+    @app.exception_handler(OutlineError)
+    async def _outline_error(_req, exc: OutlineError):
         return _err(exc.status, exc.code, exc.message)
 
     @app.exception_handler(SolutionsError)
@@ -370,6 +462,8 @@ def create_app(
             "aiStudy": summary["aiStudy"],
             "solutionsCache": summary["solutionsCache"],
             "socraticHints": summary["socraticHints"],
+            "coaching": summary["coaching"],
+            "docOutline": outline_available(),
         }
 
     # ------------------------------------------------------------------ mirror
@@ -616,6 +710,77 @@ def create_app(
             body.courseName,
             [c.model_dump() for c in body.cards],
         )
+
+    # ------------------------------------------------------------------ coaching
+    @app.post("/v1/coaching/blind-practice", tags=["coaching"],
+              summary="Generate a blind Cambridge Tripos-style practice question targeting 1–2 active weaknesses")
+    async def coaching_blind_practice(body: BlindPracticeIn, dev: Device = Depends(device)):
+        return await coaching.blind_practice(
+            course_name=body.courseName,
+            weaknesses=[w.model_dump() for w in body.weaknesses],
+            recent_question_snippets=body.recentQuestionSnippets,
+            difficulty=body.difficulty,
+        )
+
+    @app.post("/v1/coaching/evaluate-practice", tags=["coaching"],
+              summary="Evaluate a student's blind practice attempt with Socratic multi-method pedagogy")
+    async def coaching_evaluate_practice(body: EvaluatePracticeIn, dev: Device = Depends(device)):
+        return await coaching.evaluate_practice(
+            course_name=body.courseName,
+            question_markdown=body.questionMarkdown,
+            target_weakness_ids=body.targetWeaknessIds,
+            hidden_trap_note=body.hiddenTrapNote,
+            attempt_image=body.attemptImage,
+            attempt_media_type=body.attemptMediaType,
+            attempt_text=body.attemptText,
+        )
+
+    # ------------------------------------------------------------------ docs
+    @app.post("/v1/docs/extract-outline", tags=["docs"],
+              summary="Extract a lecture/chapter/section outline from a mirrored PDF or supplied page/outline text")
+    async def docs_extract_outline(body: DocExtractOutlineIn, dev: Device = Depends(device)):
+        has_path = bool(body.relativePath and body.relativePath.strip())
+        has_pages = body.pages is not None and len(body.pages) > 0
+        has_text = bool(body.outlineText and body.outlineText.strip())
+        if not (has_path or has_pages or has_text):
+            raise OutlineError(400, "bad_request", "provide relativePath, pages, or outlineText")
+
+        pdf_path = None
+        if has_path:
+            rel = body.relativePath.strip()  # type: ignore[union-attr]
+            if body.courseId:
+                if not valid_id(body.courseId):
+                    raise OutlineError(400, "bad_course_id", "courseId has invalid characters")
+                try:
+                    course = await asyncio.to_thread(workspaces.resolve_course, body.courseId)
+                except ClaudeRequestError as exc:
+                    if has_pages or has_text:
+                        course = None
+                    else:
+                        raise OutlineError(exc.status, exc.code, exc.message) from exc
+                if course is not None:
+                    pdf_path = resolve_under(settings.mirror_dir / course.folder, rel)
+            else:
+                pdf_path = resolve_under(settings.mirror_dir, rel)
+
+            if pdf_path is not None and await asyncio.to_thread(pdf_path.is_file):
+                entries, source, page_count = await asyncio.to_thread(extract_outline_from_pdf, pdf_path)
+                return {"entries": entries, "source": source, "pageCount": page_count}
+            if not (has_pages or has_text):
+                raise OutlineError(404, "not_found", f"{rel} not found in mirror")
+
+        if has_pages and body.pages is not None:
+            indexed: list[tuple[int, str]] = []
+            for idx, item in enumerate(body.pages):
+                if isinstance(item, str):
+                    indexed.append((idx, item))
+                else:
+                    indexed.append((item.page, item.text))
+            entries = await asyncio.to_thread(extract_headings_from_pages, indexed)
+            return {"entries": entries, "source": "headings" if entries else "none", "pageCount": len(indexed)}
+
+        entries = await asyncio.to_thread(extract_outline_from_text, body.outlineText or "")
+        return {"entries": entries, "source": "outline_text" if entries else "none", "pageCount": 0}
 
     # ------------------------------------------------------------------ jobs
     def job_view(job: dict) -> dict:
