@@ -150,8 +150,109 @@ struct LibraryTrash {
             for pair in placed.reversed() { try? move(pair.to, pair.from) }
             throw error
         }
+        if suffix > 1 {
+            rewriteRestoredLinks(record: record, restoredPaths: paths)
+        }
         try? fm.removeItem(at: entry)
         return paths
+    }
+
+    /// Rewrites `sourcePDF` and `.pdf(path:)` references inside restored `document.json` manifests
+    /// whenever a document or course had to be restored under a renamed path (e.g. `Notes 2.pdf`).
+    private func rewriteRestoredLinks(record: TrashRecord, restoredPaths: [String]) {
+        let pairs = Array(zip(record.items.map(\.original), restoredPaths))
+        switch record.kind {
+        case .document:
+            guard let pdfPair = pairs.first(where: { ($0.0 as NSString).pathExtension.lowercased() == "pdf" }),
+                  pdfPair.0 != pdfPair.1 else { return }
+            let oldPDFPath = pdfPair.0
+            let newPDFPath = pdfPair.1
+            let oldPDFName = (oldPDFPath as NSString).lastPathComponent
+            let newPDFName = (newPDFPath as NSString).lastPathComponent
+            for (_, restored) in pairs where restored != newPDFPath {
+                let manifestURL = fileURL(restored).appendingPathComponent(LibraryLayout.documentManifestFile)
+                rewriteDocumentManifest(at: manifestURL) { manifest in
+                    var changed = false
+                    if manifest.sourcePDF == oldPDFName {
+                        manifest.sourcePDF = newPDFName
+                        changed = true
+                    }
+                    if Self.rewritePDFPages(&manifest.pages, oldPath: oldPDFPath, newPath: newPDFPath) {
+                        changed = true
+                    }
+                    if var sheet = manifest.sheet,
+                       Self.rewritePDFPages(&sheet.printPages, oldPath: oldPDFPath, newPath: newPDFPath) {
+                        manifest.sheet = sheet
+                        changed = true
+                    }
+                    return changed
+                }
+            }
+        case .course:
+            guard let folderPair = pairs.first, folderPair.0 != folderPair.1 else { return }
+            let oldPrefix = folderPair.0 + "/"
+            let newPrefix = folderPair.1 + "/"
+            let courseURL = fileURL(folderPair.1)
+            if let enumerator = fm.enumerator(at: courseURL, includingPropertiesForKeys: nil) {
+                for case let url as URL in enumerator where url.lastPathComponent == LibraryLayout.documentManifestFile {
+                    rewriteDocumentManifest(at: url) { manifest in
+                        var changed = false
+                        if Self.rewritePDFPrefix(&manifest.pages, oldPrefix: oldPrefix, newPrefix: newPrefix) {
+                            changed = true
+                        }
+                        if var sheet = manifest.sheet,
+                           Self.rewritePDFPrefix(&sheet.printPages, oldPrefix: oldPrefix, newPrefix: newPrefix) {
+                            manifest.sheet = sheet
+                            changed = true
+                        }
+                        return changed
+                    }
+                }
+            }
+        case .inboxJob:
+            break
+        }
+    }
+
+    private func rewriteDocumentManifest(at url: URL, _ transform: (inout DocumentManifest) -> Bool) {
+        guard fm.fileExists(atPath: url.path) else { return }
+        var readCoordError: NSError?
+        var readData: Data?
+        NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: [], error: &readCoordError) { readURL in
+            readData = try? Data(contentsOf: readURL)
+        }
+        guard readCoordError == nil,
+              let data = readData,
+              var manifest = try? JSONCoding.decode(DocumentManifest.self, from: data),
+              transform(&manifest),
+              let encoded = try? JSONCoding.encode(manifest) else { return }
+        var writeCoordError: NSError?
+        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: .forReplacing, error: &writeCoordError) { writeURL in
+            try? encoded.write(to: writeURL, options: .atomic)
+        }
+    }
+
+    private static func rewritePDFPages(_ pages: inout [Page], oldPath: String, newPath: String) -> Bool {
+        var changed = false
+        for i in pages.indices {
+            if case .pdf(let path, let pageIndex) = pages[i].background, path == oldPath {
+                pages[i].background = .pdf(path: newPath, pageIndex: pageIndex)
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    private static func rewritePDFPrefix(_ pages: inout [Page], oldPrefix: String, newPrefix: String) -> Bool {
+        var changed = false
+        for i in pages.indices {
+            if case .pdf(let path, let pageIndex) = pages[i].background, path.hasPrefix(oldPrefix) {
+                let rewritten = newPrefix + String(path.dropFirst(oldPrefix.count))
+                pages[i].background = .pdf(path: rewritten, pageIndex: pageIndex)
+                changed = true
+            }
+        }
+        return changed
     }
 
     // MARK: Emptying

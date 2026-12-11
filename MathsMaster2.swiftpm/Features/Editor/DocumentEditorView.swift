@@ -46,7 +46,9 @@ private struct EditorScreen: View {
     @State private var exportHandIn = false
     @State private var showingQuestionEditor = false
     @State private var confirmCopyAnswers = false
+    @State private var pendingDelete: DeleteRequest?
     @State private var referenceFraction: CGFloat = 0.4
+    @State private var referenceDragStart: CGFloat?
     @State private var topDragStart: Double?
     @State private var sideDragStart: Double?
 
@@ -67,6 +69,7 @@ private struct EditorScreen: View {
             } message: {
                 Text("They're added to the Print pages in question order, without unused pages. The per-question pages stay as they are.")
             }
+            .deleteConfirmation($pendingDelete)
             .onChange(of: model.needsFormatChoice, initial: true) { _, needs in
                 model.canvasController.toolPickerEnabled = !needs
                 if needs { model.canvasController.hideToolPicker() } else { model.canvasController.activateToolPicker() }
@@ -75,6 +78,7 @@ private struct EditorScreen: View {
                 if phase != .active { flushInBackground() }
             }
             .onDisappear {
+                model.cancelBackgroundTasks()
                 model.canvasController.hideToolPicker()
                 flushInBackground(rememberPosition: true)
             }
@@ -178,9 +182,11 @@ private struct EditorScreen: View {
                 DragGesture(minimumDistance: 2, coordinateSpace: .global)
                     .onChanged { value in
                         guard totalWidth > 0 else { return }
-                        let fraction = referenceFraction + value.translation.width / totalWidth
+                        if referenceDragStart == nil { referenceDragStart = referenceFraction }
+                        let fraction = (referenceDragStart ?? referenceFraction) + value.translation.width / totalWidth
                         referenceFraction = min(0.6, max(0.25, fraction))
                     }
+                    .onEnded { _ in referenceDragStart = nil }
             )
     }
 
@@ -232,7 +238,7 @@ private struct EditorScreen: View {
                     }
                 }
             }
-            if model.canCopyAnswersToPrint, model.sheetFormat == .print {
+            if model.sheetFormat == .print, model.canCopyAnswersToPrint {
                 Button("Copy my per-question answers into these pages…", systemImage: "doc.on.doc") { confirmCopyAnswers = true }
             }
             Divider()
@@ -300,7 +306,14 @@ private struct EditorScreen: View {
             }
             if model.pageCount > 1 {
                 Button("Delete this page", systemImage: "trash", role: .destructive) {
-                    model.deleteCurrentPage()
+                    let index = model.currentPageIndex
+                    guard model.manifest.pages.indices.contains(index) else { return }
+                    let pageID = model.manifest.pages[index].id
+                    pendingDelete = DeleteRequest(name: "Page \(index + 1)", message: DeleteCopy.page) {
+                        guard model.pageCount > 1,
+                              let current = model.manifest.pages.firstIndex(where: { $0.id == pageID }) else { return }
+                        model.deletePages(at: IndexSet(integer: current))
+                    }
                 }
             }
             TemplateMenu(title: "Paper for all pages", current: model.currentTemplate) { template in
@@ -389,27 +402,6 @@ extension PaperColour {
         case .white: return "White paper"
         case .cream: return "Cream paper"
         case .dark: return "Dark paper"
-        }
-    }
-}
-
-/// Read-only PDF view (kept from the scaffold; used by other screens).
-struct ReadOnlyPDFView: UIViewRepresentable {
-    let url: URL
-
-    func makeUIView(context: Context) -> PDFView {
-        let view = PDFView()
-        view.autoScales = true
-        view.displayMode = .singlePageContinuous
-        view.displayDirection = .vertical
-        view.backgroundColor = UIColor(hex: 0xE9E6E0)
-        view.document = PDFDocument(url: url)
-        return view
-    }
-
-    func updateUIView(_ view: PDFView, context: Context) {
-        if view.document?.documentURL != url {
-            view.document = PDFDocument(url: url)
         }
     }
 }

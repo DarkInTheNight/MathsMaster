@@ -101,4 +101,13 @@ enum LibraryLayout {
         guard fileName.hasPrefix("."), fileName.hasSuffix(".icloud"), fileName.count > 8 else { return nil }
         return String(fileName.dropFirst().dropLast(".icloud".count))
     }
+
+    /// The hidden placeholder name iCloud Drive leaves for an evicted file (`library.json` → `.library.json.icloud`).
+    static func iCloudPlaceholderName(for fileName: String) -> String {
+        ".\(fileName).icloud"
+    }
+
+    static func iCloudPlaceholderURL(for url: URL) -> URL {
+        url.deletingLastPathComponent().appendingPathComponent(iCloudPlaceholderName(for: url.lastPathComponent))
+    }
 }

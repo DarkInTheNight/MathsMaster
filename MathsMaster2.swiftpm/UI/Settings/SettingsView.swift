@@ -77,7 +77,6 @@ struct SettingsView: View {
                 LabeledContent("Bundle", value: Bundle.main.bundleIdentifier ?? "—")
                 LabeledContent("Version", value: appVersion)
                 Button("Diagnostics") { showingDiagnostics = true }
-                NavigationLink("Keyboard test") { KeyboardTestView() }
             }
         }
         .navigationTitle("Settings")
@@ -131,19 +130,30 @@ struct DiagnosticsView: View {
     private let log = AppLog.shared
 
     var body: some View {
-        List(log.lines.reversed()) { line in
-            VStack(alignment: .leading, spacing: 2) {
-                Text(line.message)
-                    .font(.system(.footnote, design: .monospaced))
-                    .foregroundStyle(line.level == .error ? Theme.again : Theme.ink)
-                Text(line.date.formatted(date: .omitted, time: .standard))
-                    .font(.caption2)
-                    .foregroundStyle(Theme.ink2)
+        List {
+            Section {
+                NavigationLink {
+                    KeyboardTestView()
+                } label: {
+                    Label("Keyboard test", systemImage: "keyboard")
+                }
             }
-        }
-        .overlay {
-            if log.lines.isEmpty {
-                ContentUnavailableView("No log lines yet", systemImage: "text.alignleft")
+            Section("Log") {
+                if log.lines.isEmpty {
+                    Text("No log lines yet")
+                        .foregroundStyle(Theme.ink2)
+                } else {
+                    ForEach(log.lines.reversed()) { line in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(line.message)
+                                .font(.system(.footnote, design: .monospaced))
+                                .foregroundStyle(line.level == .error ? Theme.again : Theme.ink)
+                            Text(line.date.formatted(date: .omitted, time: .standard))
+                                .font(.caption2)
+                                .foregroundStyle(Theme.ink2)
+                        }
+                    }
+                }
             }
         }
         .navigationTitle("Diagnostics")

@@ -30,7 +30,40 @@ import Testing
         #expect(!BackupRules.shouldUpload("Logs/abc.log"))
         #expect(!BackupRules.shouldUpload("Exports/sheet.pdf"))
         #expect(!BackupRules.shouldUpload("Courses/LA/.notes.pdf.icloud"))
+        // iCloud conflict copies of app-managed files are never uploaded (A13),
+        // while user-numbered PDFs and notebooks still are.
+        #expect(!BackupRules.shouldUpload("library(1).json"))
+        #expect(!BackupRules.shouldUpload("library (1).json"))
+        #expect(!BackupRules.shouldUpload("library 2.json"))
+        #expect(!BackupRules.shouldUpload("Courses/LA/cards(1).json"))
+        #expect(!BackupRules.shouldUpload("Courses/LA/cards (1).json"))
+        #expect(!BackupRules.shouldUpload("Courses/LA/cards 2.json"))
+        #expect(!BackupRules.shouldUpload("Courses/LA/Lecture notes/Notes.pdf.ink/document(1).json"))
+        #expect(!BackupRules.shouldUpload("Courses/LA/Lecture notes/Notes.pdf.ink/document (2).json"))
+        #expect(!BackupRules.shouldUpload("Courses/LA/Lecture notes/Notes.pdf.ink/pages/ABC (1).drawing"))
+        #expect(!BackupRules.shouldUpload("Reviews/inst/2026-11(1).jsonl"))
+        #expect(BackupRules.shouldUpload("Courses/LA/Example sheets/Sheet 2.pdf"))
+        #expect(BackupRules.shouldUpload("Courses/LA/Lecture notes/Notes 2.pdf"))
+        #expect(BackupRules.shouldUpload("Courses/LA/Lecture notes/Notes (1).pdf"))
+        #expect(BackupRules.shouldUpload("Courses/LA/Notebooks/Week 2.mmnote/document.json"))
         #expect(BackupRules.priority("library.json") < BackupRules.priority("Courses/LA/notes.pdf"))
+    }
+
+    @Test func backupSkipsAndReportsICloudConflictCopies() async throws {
+        let root = try makeLibrary([
+            "library.json": Data("{}".utf8),
+            "library(1).json": Data("{\"conflict\":true}".utf8),
+            "Courses/LA/cards.json": Data("[]".utf8),
+            "Courses/LA/cards (1).json": Data("[]".utf8),
+            "Courses/LA/Lecture notes/Notes 2.pdf": Data("pdf".utf8),
+        ])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = MockVPSServer()
+
+        let report = try await engine(root, server).run()
+        #expect(report.uploaded == 3)
+        #expect(report.skippedConflicts == ["Courses/LA/cards (1).json", "library(1).json"])
+        #expect(server.storedPaths == ["Courses/LA/Lecture notes/Notes 2.pdf", "Courses/LA/cards.json", "library.json"])
     }
 
     @Test func uploadsEverythingThenSkipsUnchangedFiles() async throws {

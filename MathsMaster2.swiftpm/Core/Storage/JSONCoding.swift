@@ -21,15 +21,13 @@ enum JSONCoding {
         return d
     }
 
-    private static let plainISO = ISO8601DateFormatter()
-    private static let fractionalISO: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
-
+    /// Thread-safe ISO-8601 parser using Swift's value-type `Date.ISO8601FormatStyle`
+    /// (supports both whole-second dates and fractional-second dates such as `…T03:30:40.395Z`).
     static func parseISODate(_ string: String) -> Date? {
-        plainISO.date(from: string) ?? fractionalISO.date(from: string)
+        if let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: false).parse(string) {
+            return date
+        }
+        return try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(string)
     }
 
     static func encode<T: Encodable>(_ value: T, pretty: Bool = true) throws -> Data {

@@ -26,7 +26,7 @@ struct VPSClient: Sendable {
     let configuration: VPSConfiguration
     let transport: VPSTransport
 
-    init(configuration: VPSConfiguration, transport: VPSTransport = URLSessionTransport()) {
+    init(configuration: VPSConfiguration, transport: VPSTransport = URLSessionTransport.shared) {
         self.configuration = configuration
         self.transport = transport
     }
@@ -180,8 +180,8 @@ struct VPSClient: Sendable {
 
     // MARK: Example sheets
 
-    /// `POST /v1/sheets/detect-questions`: fast vision-based question bounding-box detection (15 s timeout).
-    func detectSheetQuestions(filename: String, pages: [VPSSheetPageImage], timeout: TimeInterval = 15) async throws -> VPSSheetDetectResponse {
+    /// `POST /v1/sheets/detect-questions`: fast vision-based question bounding-box detection (45 s timeout, matching server `sheets_timeout_s`).
+    func detectSheetQuestions(filename: String, pages: [VPSSheetPageImage], timeout: TimeInterval = 45) async throws -> VPSSheetDetectResponse {
         let payload = VPSSheetDetectRequest(filename: filename, pages: pages)
         return try await json(
             VPSSheetDetectResponse.self, "POST", "/v1/sheets/detect-questions",
