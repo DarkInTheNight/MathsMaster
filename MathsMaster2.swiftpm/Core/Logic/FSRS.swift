@@ -78,9 +78,11 @@ struct CardSchedule: Hashable, Sendable {
 
 struct FSRS: Sendable {
     var p: FSRSParameters
+    var calendar: Calendar
 
-    init(_ parameters: FSRSParameters = FSRSParameters()) {
+    init(_ parameters: FSRSParameters = FSRSParameters(), calendar: Calendar = .current) {
         p = parameters
+        self.calendar = calendar
     }
 
     // MARK: Formulas
@@ -90,10 +92,22 @@ struct FSRS: Sendable {
         pow(1 + p.factor * max(elapsedDays, 0) / stability, p.decay)
     }
 
-    /// As py-fsrs: whole days elapsed since the last review.
+    /// Elapsed days since the last review.
+    /// For `.review`-phase cards, counts whole study days (`StudyDay.day(of: now) - StudyDay.day(of: lastReview)`)
+    /// matching Anki's FSRS, so studying at 11:30 PM and reviewing at 9:00 AM next morning counts as 1 full day.
+    /// For learning/relearning cards, uses wall-clock whole days.
+    func elapsedDays(of card: CardSchedule, at now: Date) -> Int? {
+        guard let last = card.lastReview else { return nil }
+        if card.phase == .review {
+            return max(0, StudyDay.elapsedDays(from: last, to: now, calendar: calendar))
+        }
+        return FSRS.wholeDays(from: last, to: now)
+    }
+
+    /// As py-fsrs / Anki FSRS: elapsed days since the last review (study-day elapsed for `.review` cards).
     func retrievability(of card: CardSchedule, at now: Date) -> Double {
-        guard let s = card.stability, let last = card.lastReview else { return 0 }
-        return retrievability(elapsedDays: Double(FSRS.wholeDays(from: last, to: now)), stability: s)
+        guard let s = card.stability, let elapsed = elapsedDays(of: card, at: now) else { return 0 }
+        return retrievability(elapsedDays: Double(elapsed), stability: s)
     }
 
     /// Same, with fractional days: used to order the queue and for exam-day predictions.
@@ -156,7 +170,7 @@ struct FSRS: Sendable {
     /// spread review intervals (deterministic per review, so replays are reproducible).
     func review(_ card: CardSchedule, rating: Rating, at now: Date, fuzz: Double? = nil) -> CardSchedule {
         var c = card
-        let elapsed: Int? = card.lastReview.map { FSRS.wholeDays(from: $0, to: now) }
+        let elapsed = elapsedDays(of: card, at: now)
 
         // 1. Memory state
         if card.phase == .new || c.stability == nil || c.difficulty == nil {
@@ -342,7 +356,7 @@ struct FSRS: Sendable {
             if let cached = schedulers[entry.card] {
                 scheduler = cached
             } else {
-                scheduler = parameters?(entry.card).map { FSRS($0) } ?? self
+                scheduler = parameters?(entry.card).map { FSRS($0, calendar: self.calendar) } ?? self
                 schedulers[entry.card] = scheduler
             }
             states[entry.card] = scheduler.apply(entry, to: before, onReview: onReview)

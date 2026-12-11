@@ -61,10 +61,12 @@ enum Stats {
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> Snapshot {
-        let dayStart = StudyDay.start(of: now, calendar: calendar)
-        let since30 = dayStart.addingTimeInterval(-29 * 86_400)
+        let today = StudyDay.day(of: now, calendar: calendar)
+        let since30 = StudyDay.start(of: today.adding(days: -29, calendar: calendar), calendar: calendar)
 
-        let past = (0..<30).reversed().map { dayStart.addingTimeInterval(Double(-$0) * 86_400) }
+        let past = (0..<30).reversed().map {
+            StudyDay.start(of: today.adding(days: -$0, calendar: calendar), calendar: calendar)
+        }
         var dayBuckets: [Date: Int] = [:]
         var ms30 = 0
         for review in effectiveReviews where review.t >= since30 {
@@ -77,8 +79,8 @@ enum Stats {
 
         let liveCards = cards.filter { !$0.isDeleted }
         let forecast = (0..<30).map { n -> DayCount in
-            let d = dayStart.addingTimeInterval(Double(n) * 86_400)
-            let next = d.addingTimeInterval(86_400)
+            let d = StudyDay.start(of: today.adding(days: n, calendar: calendar), calendar: calendar)
+            let next = StudyDay.start(of: today.adding(days: n + 1, calendar: calendar), calendar: calendar)
             let count = liveCards.filter { card in
                 guard !card.suspended, let s = states[card.id], s.phase == .review, let due = s.due else { return false }
                 return n == 0 ? due < next : (due >= d && due < next)

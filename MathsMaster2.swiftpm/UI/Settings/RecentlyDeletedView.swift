@@ -139,6 +139,7 @@ struct RecentlyDeletedView: View {
         case .course: return "books.vertical"
         case .document: return "doc.richtext"
         case .inboxJob: return "tray"
+        case .conflictCopy: return "doc.on.doc"
         }
     }
 

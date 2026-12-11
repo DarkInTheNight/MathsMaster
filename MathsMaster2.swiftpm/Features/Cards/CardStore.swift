@@ -28,6 +28,9 @@ final class CardStore {
     @ObservationIgnored private var reviewedStudyDays: Set<CalendarDate> = []
     @ObservationIgnored private var effectiveIDs: Set<UUID> = []
     @ObservationIgnored private var latestEffectiveTime: Date = .distantPast
+    @ObservationIgnored private var reviewsHydrated = false
+    @ObservationIgnored private var cachedEntryCount = 0
+    @ObservationIgnored private var hydrateReviewsTask: Task<Void, Never>?
     @ObservationIgnored private weak var library: LibraryStore?
 
     var fsrs: FSRS { FSRS(FSRSParameters(desiredRetention: desiredRetention)) }
@@ -63,6 +66,9 @@ final class CardStore {
 
     func load(from library: LibraryStore) async {
         self.library = library
+        hydrateReviewsTask?.cancel()
+        hydrateReviewsTask = nil
+        reviewsHydrated = false
         guard let store = library.fileStore else { return }
         if let settings = try? await store.readJSON(LibrarySettings.self, at: store.url(LibraryLayout.settingsFile)) {
             newPerDay = settings.newCardsPerDay
@@ -74,11 +80,16 @@ final class CardStore {
         unreadableDecks = []
         for course in library.manifest.courses {
             guard let url = library.deckURL(course) else { continue }
-            let folder = url.deletingLastPathComponent()
             var deck: DeckFile
-            if await store.existsOrEvicted(url) {
+            let exists = await store.existsOrEvicted(url)
+            let hasConflicts = await store.hasConflictCopies(for: url)
+            if exists || hasConflicts {
                 do {
-                    deck = try await store.readJSON(DeckFile.self, at: url)
+                    let resolved = try await store.readDeckFile(at: url, courseID: course.id)
+                    deck = resolved.value
+                    if resolved.mergedConflictCount > 0 {
+                        AppLog.shared.info("Merged \(resolved.mergedConflictCount) iCloud conflict copy(ies) for \(course.name) cards.json")
+                    }
                 } catch {
                     AppLog.shared.error("Couldn't read deck for \(course.name) (refusing to overwrite): \(error.localizedDescription)")
                     unreadableDecks.insert(course.id)
@@ -86,15 +97,6 @@ final class CardStore {
                 }
             } else {
                 deck = DeckFile(courseID: course.id, cards: [])
-            }
-            // iCloud conflict copies (cards 2.json, cards(1).json, cards (1).json): merge card by card, then trash the copy.
-            for item in (try? await store.listDirectory(folder)) ?? [] where DeckMerge.isConflictCopy(fileName: item.lastPathComponent) {
-                if let other = try? await store.readJSON(DeckFile.self, at: item) {
-                    deck = DeckMerge.merge(deck, other)
-                    try? await store.moveToTrash(item)
-                    deckFiles[course.id] = deck
-                    try? await store.writeJSON(deck, to: url)
-                }
             }
             for i in deck.cards.indices where deck.cards[i].courseID != course.id { deck.cards[i].courseID = course.id }
             deckFiles[course.id] = deck
@@ -104,11 +106,77 @@ final class CardStore {
         cards = all
         buried.prune()
         saveBuried()
-        await loadReviews(store)
+
+        // Keep local FTS5 search index up to date for all live cards (ready for Phase 3 Unified Instant Search).
+        if let cache = library.indexCache {
+            let searchItems = all.filter { !$0.isDeleted }.map { LocalIndexCache.searchItem(for: $0) }
+            cache.replaceSearchEntries(searchItems, forEntityType: .card)
+        }
+
+        let watermark = await currentReviewWatermark(store: store)
+        if let cache = library.indexCache, let snapshot = cache.loadFSRSSnapshot(matchingWatermark: watermark) {
+            // Instant cache hit: schedules & streak are ready in <10ms without reading every .jsonl log.
+            states = snapshot.states
+            reviewedStudyDays = snapshot.reviewedStudyDays
+            latestEffectiveTime = snapshot.latestEffectiveTime
+            cachedEntryCount = snapshot.entryCount
+            streak = Stats.streak(studyDays: reviewedStudyDays)
+            entries = []
+            effectiveReviews = []
+            effectiveIDs = []
+            loaded = true
+            hydrateReviewsTask = Task(priority: .utility) { [weak self] in
+                await self?.hydrateFullReviewEntries(store: store)
+            }
+            return
+        }
+
+        await loadReviews(store, watermark: watermark)
         loaded = true
     }
 
-    private func loadReviews(_ store: FileStore) async {
+    /// Ensures full `entries` and `effectiveReviews` are loaded from disk (e.g. before `StatsView`, `undo`, or retention changes).
+    func ensureReviewsLoaded() async {
+        if reviewsHydrated { return }
+        if let task = hydrateReviewsTask {
+            await task.value
+            if reviewsHydrated { return }
+        }
+        guard let store = library?.fileStore else { return }
+        await loadReviews(store, watermark: nil)
+    }
+
+    private func hydrateFullReviewEntries(store: FileStore) async {
+        let all = await readAllReviewEntries(store)
+        guard !Task.isCancelled else { return }
+        // Merge any entries graded in-memory while background hydration was running.
+        let pending = entries
+        var merged = all
+        if !pending.isEmpty {
+            let existingIDs = Set(all.map(\.id))
+            for e in pending where !existingIDs.contains(e.id) {
+                merged.append(e)
+            }
+        }
+        entries = merged
+        reviewsHydrated = true
+        recompute()
+    }
+
+    private func loadReviews(_ store: FileStore, watermark: String?) async {
+        entries = await readAllReviewEntries(store)
+        reviewsHydrated = true
+        recompute()
+        let wm: String
+        if let watermark {
+            wm = watermark
+        } else {
+            wm = await currentReviewWatermark(store: store)
+        }
+        persistFSRSSnapshot(watermark: wm)
+    }
+
+    private func readAllReviewEntries(_ store: FileStore) async -> [ReviewEntry] {
         var all: [ReviewEntry] = []
         let root = store.url(LibraryLayout.reviewsDir)
         for dir in (try? await store.listDirectory(root)) ?? [] where await store.isDirectory(dir) {
@@ -118,8 +186,40 @@ final class CardStore {
                 }
             }
         }
-        entries = all
-        recompute()
+        return all
+    }
+
+    private func currentReviewWatermark(store: FileStore) async -> String {
+        var stamps: [ReviewFileStamp] = []
+        let root = store.url(LibraryLayout.reviewsDir)
+        for dir in (try? await store.listDirectory(root)) ?? [] where await store.isDirectory(dir) {
+            for file in (try? await store.listDirectory(dir)) ?? [] where file.pathExtension == "jsonl" {
+                if let stamp = await store.fileStamp(file) {
+                    stamps.append(ReviewFileStamp(
+                        relativePath: store.relativePath(of: file),
+                        size: stamp.size,
+                        mtimeMillis: Int64((stamp.mtime.timeIntervalSince1970 * 1000).rounded())
+                    ))
+                }
+            }
+        }
+        return LocalIndexCache.computeReviewWatermark(
+            files: stamps,
+            desiredRetention: desiredRetention,
+            schedulers: schedulers
+        )
+    }
+
+    private func persistFSRSSnapshot(watermark: String) {
+        guard let cache = library?.indexCache else { return }
+        cachedEntryCount = entries.count
+        cache.saveFSRSSnapshot(CachedFSRSSnapshot(
+            watermark: watermark,
+            states: states,
+            reviewedStudyDays: reviewedStudyDays,
+            latestEffectiveTime: latestEffectiveTime,
+            entryCount: entries.count
+        ))
     }
 
     private func recompute() {
@@ -194,7 +294,12 @@ final class CardStore {
         self.newPerDay = clampedNew
         self.desiredRetention = clampedRetention
         if retentionChanged {
+            await ensureReviewsLoaded()
             recompute()
+            if let store = library?.fileStore {
+                let wm = await currentReviewWatermark(store: store)
+                persistFSRSSnapshot(watermark: wm)
+            }
         }
         guard let library, let store = library.fileStore else { return }
         let url = store.url(LibraryLayout.settingsFile)
@@ -275,13 +380,13 @@ final class CardStore {
         let ids = Set(purging.map(\.id))
         let courses = Set(purging.map(\.courseID))
         cards.removeAll { ids.contains($0.id) }
-        for course in courses { await writeDeck(course) }
+        for course in courses { await writeDeck(course, excludingCardIDs: ids) }
     }
 
     /// Deleted cards still within their 60 days.
     var recentlyDeletedCards: [Card] { CardTrash.recentlyDeleted(cards) }
 
-    private func writeDeck(_ courseID: UUID) async {
+    private func writeDeck(_ courseID: UUID, excludingCardIDs: Set<UUID> = []) async {
         guard let library, let store = library.fileStore, let course = library.manifest.course(courseID),
               let url = library.deckURL(course) else { return }
         if unreadableDecks.contains(courseID) {
@@ -295,7 +400,24 @@ final class CardStore {
         var deck = deckFiles[courseID] ?? DeckFile(courseID: courseID, cards: [])
         deck.cards = DeckMerge.purgeTombstones(cards.filter { $0.courseID == courseID })
         deckFiles[courseID] = deck
-        do { try await store.writeJSON(deck, to: url) } catch {
+        do {
+            let resolved = try await store.writeDeckFile(deck, to: url, excludingCardIDs: excludingCardIDs)
+            var mergedDeck = resolved.value
+            for i in mergedDeck.cards.indices where mergedDeck.cards[i].courseID != courseID {
+                mergedDeck.cards[i].courseID = courseID
+            }
+            deckFiles[courseID] = mergedDeck
+            if resolved.mergedConflictCount > 0 {
+                AppLog.shared.info("Merged \(resolved.mergedConflictCount) iCloud conflict copy(ies) while saving \(course.name) cards.json")
+            }
+            // Keep in-memory cards aligned with any remote additions merged in before write.
+            let otherCourses = cards.filter { $0.courseID != courseID }
+            cards = otherCourses + mergedDeck.cards
+            if let cache = library.indexCache {
+                let items = mergedDeck.cards.filter { !$0.isDeleted }.map { LocalIndexCache.searchItem(for: $0) }
+                cache.replaceSearchEntries(items, forEntityType: .card, courseID: courseID)
+            }
+        } catch {
             AppLog.shared.error("Saving deck for \(course.name) failed: \(error)")
         }
     }
@@ -381,11 +503,14 @@ final class CardStore {
     }
 
     func undo(_ entry: ReviewEntry) async {
+        await ensureReviewsLoaded()
         await append(.undo(of: entry), cardForIncremental: nil)
     }
 
     private func append(_ entry: ReviewEntry, cardForIncremental: Card?) async {
+        var didIncremental = false
         entries.append(entry)
+        cachedEntryCount += 1
         // O(1) incremental update for normal chronological grades; full replay for undo or out-of-order entries.
         if let card = cardForIncremental,
            entry.kind != .undo,
@@ -400,12 +525,27 @@ final class CardStore {
                 reviewedStudyDays.insert(StudyDay.day(of: entry.t))
                 streak = Stats.streak(studyDays: reviewedStudyDays)
             }
+            didIncremental = true
         } else {
+            await ensureReviewsLoaded()
             recompute()
         }
         guard let library, let store = library.fileStore, let url = library.reviewLogURL(for: entry.t) else { return }
         do {
             try await store.append(JSONCoding.encodeLine(entry), to: url)
+            let wm = await currentReviewWatermark(store: store)
+            if didIncremental, let updated = states[entry.card] {
+                library.indexCache?.updateFSRSCard(
+                    entry.card,
+                    schedule: updated,
+                    reviewedStudyDays: reviewedStudyDays,
+                    latestEffectiveTime: latestEffectiveTime,
+                    entryCount: reviewsHydrated ? entries.count : cachedEntryCount,
+                    watermark: wm
+                )
+            } else {
+                persistFSRSSnapshot(watermark: wm)
+            }
         } catch {
             AppLog.shared.error("Appending review failed: \(error)")
         }

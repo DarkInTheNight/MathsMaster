@@ -34,8 +34,11 @@ struct CalendarDate: Codable, Hashable, Comparable, Sendable, CustomStringConver
     }
 
     /// Whole days from `self` to `other` (positive if `other` is later).
+    /// Uses calendar-component arithmetic so DST transitions (23h / 25h days) always count as 1 day.
     func days(to other: CalendarDate, calendar: Calendar = .current) -> Int {
-        calendar.dateComponents([.day], from: date(in: calendar), to: other.date(in: calendar)).day ?? 0
+        let a = DateComponents(year: year, month: month, day: day)
+        let b = DateComponents(year: other.year, month: other.month, day: other.day)
+        return calendar.dateComponents([.day], from: a, to: b).day ?? 0
     }
 
     func adding(days: Int, calendar: Calendar = .current) -> CalendarDate {

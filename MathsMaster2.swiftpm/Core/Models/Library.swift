@@ -16,6 +16,8 @@ struct LibraryManifest: Codable, Hashable, Sendable {
     var yearParts: [String: TriposPart]? = nil
     /// Layout version of the course catalogue / year-part data (see `migrateCatalogue`). nil = 1.
     var catalogueVersion: Int? = nil
+    /// Last modification timestamp for iCloud conflict merging (nil in older manifests).
+    var updatedAt: Date? = nil
 
     /// The year that contains `day` (or the latest year that started before it, else the first).
     func year(containing day: CalendarDate) -> AcademicYear? {
@@ -109,6 +111,8 @@ struct Course: Codable, Hashable, Identifiable, Sendable {
     var archived: Bool = false
     /// Tripos part, for sidebar grouping. nil in libraries saved before v0.3 (see `knownPart`).
     var part: TriposPart? = nil
+    /// Last modification timestamp for iCloud conflict merging (nil in older manifests).
+    var updatedAt: Date? = nil
 }
 
 /// The 12 course colours (design plan §6.3). Hex values are sRGB.
