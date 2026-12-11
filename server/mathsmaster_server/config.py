@@ -78,6 +78,7 @@ class Settings:
 
     # Scanned / handwritten PDFs: pages are rendered to images and read in chunks (claude/scan.py)
     scan_chunk_pages: int = 13
+    scan_chunk_pages_agy: int = 18
     scan_long_edge: int = 1600
     scan_jpeg_quality: int = 80
     pdf_direct_max_mb: int = 18  # a bigger PDF is never sent whole: Claude Code's PDF reader stops at ~20 MB
@@ -155,6 +156,7 @@ class Settings:
             thread_concurrency=max(1, _int("MM_THREAD_CONCURRENCY", 2)),
             fix_rounds=max(0, _int("MM_FIX_ROUNDS", 2)),
             scan_chunk_pages=max(1, _int("MM_SCAN_CHUNK_PAGES", 13)),
+            scan_chunk_pages_agy=max(1, _int("MM_SCAN_CHUNK_PAGES_AGY", 18)),
             scan_long_edge=max(400, _int("MM_SCAN_LONG_EDGE", 1600)),
             scan_jpeg_quality=min(95, max(30, _int("MM_SCAN_JPEG_QUALITY", 80))),
             pdf_direct_max_mb=max(1, _int("MM_PDF_DIRECT_MAX_MB", 18)),

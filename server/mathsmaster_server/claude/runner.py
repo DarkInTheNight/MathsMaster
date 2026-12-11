@@ -808,6 +808,7 @@ class RunnerRouter:
             "aiStudy": fast_avail,
             "solutionsCache": True,
             "socraticHints": fast_avail or jobs_avail,
+            "coaching": jobs_avail or fast_avail,
         }
 
 

@@ -100,6 +100,32 @@ def main():
         emit({"type": "result", "subtype": "success", "is_error": False, "result": reply, "structured_output": structured,
               "session_id": sid, "total_cost_usd": 0.005, "duration_ms": 15, "num_turns": 1, "usage": {"input_tokens": 10, "output_tokens": 20}})
         return
+    if "--json-schema" in argv and "generate a blind targeted practice question" in prompt:
+        structured = {
+            "questionMarkdown": "Suppose \\(f_n \\to f\\) pointwise on \\([0, 1]\\). Determine whether \\(\\int_0^1 f_n \\to \\int_0^1 f\\).",
+            "targetWeaknessIds": ["w-1"],
+            "hiddenTrapNote": "Tests whether the student checks uniform convergence or a dominating function.",
+            "hints": [
+                "Level 1: Does pointwise convergence alone let you swap limit and integral?",
+                "Level 2: Try constructing a sequence of narrow spikes of constant area.",
+                "Level 3: Test a tent function on \\([0, 1/n]\\) of height \\(2n\\).",
+            ],
+        }
+        reply = json.dumps(structured)
+        emit({"type": "result", "subtype": "success", "is_error": False, "result": reply, "structured_output": structured,
+              "session_id": sid, "total_cost_usd": 0.005, "duration_ms": 15, "num_turns": 1, "usage": {"input_tokens": 10, "output_tokens": 20}})
+        return
+    if "--json-schema" in argv and "evaluate a student's blind practice attempt" in prompt:
+        structured = {
+            "verdict": "minor_issues",
+            "feedbackMarkdown": "Your counterexample family works nicely, though double-check the integral of your spike on \\([0, 1/n]\\).",
+            "resolvedWeaknessIds": [],
+            "newWeaknesses": [{"category": "algebraic_slip", "concept": "Integration", "summary": "Dropped factor of 1/2 in triangle area"}],
+        }
+        reply = json.dumps(structured)
+        emit({"type": "result", "subtype": "success", "is_error": False, "result": reply, "structured_output": structured,
+              "session_id": sid, "total_cost_usd": 0.005, "duration_ms": 15, "num_turns": 1, "usage": {"input_tokens": 10, "output_tokens": 20}})
+        return
     reply = "Here is the reply \\(x\\)."
     for part in ("Here is ", "the reply ", "\\(x\\)."):
         emit({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0,

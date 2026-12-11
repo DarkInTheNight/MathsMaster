@@ -15,11 +15,13 @@ This is the contract the iPad and iPhone apps code against. The machine-readable
 4. [Anki import](#anki-import)
 5. [Example sheets](#example-sheets)
 6. [AI study helpers](#ai-study-helpers)
-7. [Claude jobs](#claude-jobs)
-8. [Claude threads](#claude-threads)
-9. [Errors](#errors)
-10. [Limits](#limits)
-11. [Not yet](#not-yet)
+7. [AI coaching & blind practice](#ai-coaching--blind-practice)
+8. [Documents & PDF outlines](#documents--pdf-outlines)
+9. [Claude jobs](#claude-jobs)
+10. [Claude threads](#claude-threads)
+11. [Errors](#errors)
+12. [Limits](#limits)
+13. [Not yet](#not-yet)
 
 ---
 
@@ -56,11 +58,13 @@ What the Settings → VPS screen shows.
   "sheets": {"aiDetect": true, "provider": "agy"},
   "aiStudy": true,
   "solutionsCache": true,
-  "socraticHints": true
+  "socraticHints": true,
+  "coaching": true,
+  "docOutline": true
 }
 ```
 
-`library` / `guidelines`: whether `library.json` and `AI/card-guidelines.md` are in the mirror yet. Card generation needs both. `pdf.renderer`: poppler-utils is installed, so scanned PDFs can be read (below). `sheets.aiDetect`: whether fast vision-based example-sheet question detection (`POST /v1/sheets/detect-questions`) is available and which provider serves it (`agy` or `claude`). `aiStudy`: whether fast AI study endpoints (`POST /v1/cards/gather-topic`, `POST /v1/sheets/theory-cards`) are available. `solutionsCache`: whether hidden per-sheet `solutions.json` caching (`POST /v1/sheets/prepare-solutions`, `GET /v1/sheets/solutions-status`) is enabled. `socraticHints`: whether deeply Socratic multi-method hints (`POST /v1/sheets/hint`) are available.
+`library` / `guidelines`: whether `library.json` and `AI/card-guidelines.md` are in the mirror yet. Card generation needs both. `pdf.renderer`: poppler-utils is installed, so scanned PDFs can be read (below). `sheets.aiDetect`: whether fast vision-based example-sheet question detection (`POST /v1/sheets/detect-questions`) is available and which provider serves it (`agy` or `claude`). `aiStudy`: whether fast AI study endpoints (`POST /v1/cards/gather-topic`, `POST /v1/sheets/theory-cards`) are available. `solutionsCache`: whether hidden per-sheet `solutions.json` caching (`POST /v1/sheets/prepare-solutions`, `GET /v1/sheets/solutions-status`) is enabled. `socraticHints`: whether deeply Socratic multi-method hints (`POST /v1/sheets/hint`) are available. `coaching`: whether AI coaching & blind targeted practice endpoints (`POST /v1/coaching/blind-practice`, `POST /v1/coaching/evaluate-practice`) are available. `docOutline`: whether fast `pypdf` lecture outline extraction (`POST /v1/docs/extract-outline`) is available.
 
 ## Backup mirror
 
@@ -401,6 +405,101 @@ Response:
 }
 ```
 
+## AI coaching & blind practice
+
+### `POST /v1/coaching/blind-practice`
+
+Generates a fresh, self-contained Cambridge Tripos-style practice question targeting 1–2 of the student's active weaknesses **without naming or hinting at the weakness in `questionMarkdown`**. Runs on the reasoning/jobs lane (`agy` `gemini-4-neon-medium` + `--json-schema`, with automatic `auto` fallback to `claude`).
+
+```json
+{
+  "courseName": "Linear Algebra",
+  "weaknesses": [
+    {"id": "w-1", "category": "missing_hypothesis", "concept": "Rank-nullity", "summary": "Forgets to check finite-dimensionality", "count": 2}
+  ],
+  "recentQuestionSnippets": ["Prove that every linear map on a finite-dimensional space..."],
+  "difficulty": "standard"
+}
+```
+
+`difficulty`: `"standard"` (default) or `"tripos_rider"`.
+
+Response:
+
+```json
+{
+  "provider": "agy",
+  "model": "gemini-4-neon-medium",
+  "durationMs": 4200,
+  "practiceId": "prac_20261211T120000_ab12cd34",
+  "questionMarkdown": "Let \\(T: V \\to W\\) be an injective linear map with \\(\\dim V = \\dim W\\). Must \\(T\\) be surjective?",
+  "targetWeaknessIds": ["w-1"],
+  "hiddenTrapNote": "Tests whether the student checks finite-dimensionality before invoking rank-nullity.",
+  "hints": [
+    "Level 1: Does the problem assume \\(V\\) is finite-dimensional?",
+    "Level 2: Try a shift map on an infinite-dimensional vector space.",
+    "Level 3: Consider \\(p(x) \\mapsto x p(x)\\) on \\(\\mathbb{R}[x]\\)."
+  ]
+}
+```
+
+### `POST /v1/coaching/evaluate-practice`
+
+Evaluates a student's blind practice attempt (`attemptImage` and/or `attemptText`) strictly obeying the **Socratic multi-method pedagogy rule** (respects any valid proof method; evaluates the student's working honestly on its own merits). Returns whether targeted weaknesses were conquered (`resolvedWeaknessIds`) and any newly observed weaknesses (`newWeaknesses`).
+
+```json
+{
+  "courseName": "Linear Algebra",
+  "questionMarkdown": "Let \\(T: V \\to W\\) be an injective linear map...",
+  "targetWeaknessIds": ["w-1"],
+  "hiddenTrapNote": "Tests whether the student checks finite-dimensionality.",
+  "attemptImage": "<optional base64 PNG/JPEG/WebP>",
+  "attemptText": "No: take T(p) = x p(x) on R[x]..."
+}
+```
+
+Response:
+
+```json
+{
+  "provider": "agy",
+  "model": "gemini-4-neon-medium",
+  "durationMs": 3900,
+  "verdict": "correct",
+  "feedbackMarkdown": "Clean and rigorous counterexample!",
+  "resolvedWeaknessIds": ["w-1"],
+  "newWeaknesses": []
+}
+```
+
+`verdict`: `"correct"` | `"minor_issues"` | `"incorrect"`. `resolvedWeaknessIds` only ever contains IDs present in the request's `targetWeaknessIds` (and is always empty when `verdict` is `"incorrect"`).
+
+## Documents & PDF outlines
+
+### `POST /v1/docs/extract-outline`
+
+Fast (<1 s), zero-AI lecture/chapter/section outline extractor powered by `pypdf`. Reads the PDF directly from the VPS mirror when `relativePath` (plus optional `courseId`) is backed up, or accepts optional `pages` / `outlineText`. Checks PDF bookmarks (`reader.outline`) first; if absent, scans page text for `Lecture N`, `Chapter N`, `Section N.M`, and `§N` headings.
+
+```json
+{
+  "courseId": "c-la",
+  "relativePath": "Lecture notes/LA notes.pdf"
+}
+```
+
+Response (`page` and `level` are 0-based):
+
+```json
+{
+  "entries": [
+    {"title": "Lecture 1: Vector Spaces", "page": 0, "level": 0},
+    {"title": "Section 1.1: Subspaces", "page": 2, "level": 1}
+  ],
+  "source": "bookmarks",
+  "pageCount": 66
+}
+```
+
 ## Claude jobs
 
 Batch work (`generate_cards`, `enhance_cards`) and fast interactive helpers (`check_attempt`, `transcribe`, `explain`) run on separate queues so long PDF card-generation jobs never block attempt checking or handwriting transcription.
@@ -425,7 +524,7 @@ Prerequisites: `library.json`, the course folder and `AI/card-guidelines.md` mus
 | `generate_cards` | `lectures?` ("13-16"), `documents?` (paths under the course folder), `instructions?` | optional | `{cards[], report}` |
 | `enhance_cards` | `cardIds?` (default: whole deck), `instructions?` | optional | `{changes[], report}` |
 | `explain` | `cardId` or `card`, `question?` | optional | `{html}` |
-| `check_attempt` | `cardId` or `card` (or `filename`, `questionNumber?`, `sheetHash?`), `instructions?` | **required**: the attempt as an image | `{verdict, summary, html, issues[]}` (multi-method Socratic check; consults cached `solutions.json` when available as sanity check only) |
+| `check_attempt` | `cardId` or `card` (or `filename`, `questionNumber?`, `sheetHash?`), `instructions?` | **required**: the attempt as an image | `{verdict, summary, html, issues[], detectedWeaknesses?[]}` (multi-method Socratic check; consults cached `solutions.json` when available as sanity check only; optional `detectedWeaknesses` logs weaknesses automatically) |
 | `transcribe` | `mode?`: `card` (default) \| `math` \| `text` | **required**: the handwriting image | `{html, unclear[]}` |
 | `prepare_solutions` | `filename`, `sheetHash?`, `documentPath?`, `questionText?`, `questionNumbers?` | optional (up to 12 sheet pages) | `{sheetHash, filename, provider, model, generatedAt, questionCount, questionNumbers[]}` (writes hidden `solutions/<sheetHash>.json`; never exposes raw solutions in job result) |
 
@@ -479,14 +578,15 @@ If problems remain after the fix rounds, the job still succeeds with `checks.pas
 {"html": "…"}                       // transcribe also has "unclear": [...]
 
 // check_attempt
-{"verdict": "minor_issues", "summary": "…", "html": "…", "issues": [{"quote": "…", "problem": "…", "suggestion": "…"}]}
+{"verdict": "minor_issues", "summary": "…", "html": "…", "issues": [{"quote": "…", "problem": "…", "suggestion": "…"}],
+ "detectedWeaknesses": [{"category": "missing_hypothesis", "concept": "Rank-nullity", "summary": "…"}]}
 ```
 
 `source.document` paths are relative to the course folder. `insertions[].offset` is a character offset into the new text; deleting each inserted span gives back the original exactly (the additions-only rule, guidelines §6.2). HTML in every result uses the card subset with MathJax `\( \)` / `\[ \]`.
 
 ### Scanned and handwritten PDFs (`generate_cards`)
 
-A PDF made of photos (Genius Scan, a phone camera: no text layer) can't be read by Claude Code, and its reader also refuses any PDF over about 20 MB. So for `generate_cards` the server probes every PDF in scope with poppler (`pdfinfo`, `pdftotext` on up to 12 sampled pages). A PDF with no text layer, or over `MM_PDF_DIRECT_MAX_MB` (18), is **never sent whole**: its pages are rendered to JPEGs (`pdftoppm`, long edge `MM_SCAN_LONG_EDGE` = 1600 px, quality `MM_SCAN_JPEG_QUALITY` = 80, about 0.2–0.4 MB each) a part at a time (`MM_SCAN_CHUNK_PAGES` = 8 pages), and Claude reads only those images, one Claude process at a time. Each part gets the guidelines (handwriting rules: `[unclear in notes: read as …]`), the page before it as context, and the fronts already made, so topics running across a page break are written once. The parts' cards are merged in page order and repeated cards at the boundaries are dropped. The raw PDF is never sent; page images are deleted after each part. Other documents in scope (text PDFs) are handled by one ordinary pass first.
+A PDF made of photos (Genius Scan, a phone camera: no text layer) can't be read by Claude Code, and its reader also refuses any PDF over about 20 MB. So for `generate_cards` the server probes every PDF in scope with poppler (`pdfinfo`, `pdftotext` on up to 12 sampled pages). A PDF with no text layer, or over `MM_PDF_DIRECT_MAX_MB` (18), is **never sent whole**: its pages are rendered to JPEGs (`pdftoppm`, long edge `MM_SCAN_LONG_EDGE` = 1600 px, quality `MM_SCAN_JPEG_QUALITY` = 80, about 0.2–0.4 MB each) a part at a time (`MM_SCAN_CHUNK_PAGES_AGY` = 18 pages when running on `agy`, `MM_SCAN_CHUNK_PAGES` = 13 pages on Claude), and the AI reads only those images, one process at a time. Each part stages 1 read-only look-behind page (`start-1`) and up to 2 read-only look-ahead pages (`end+1, end+2`), with an explicit boundary-ownership rule (finish any theorem/proof starting on primary pages onto look-ahead pages; skip continuations from the previous chunk). Each part also emits an optional `handoff` (`definitionsAndNotation`, `completedSpillovers`) that accumulates into a running course glossary (capped to 80 items) persisted in the job JSON so resuming a failed chunk keeps the full glossary. The parts' cards are merged in page order and repeated cards at the boundaries are dropped. The raw PDF is never sent; page images are deleted after each part. Other documents in scope (text PDFs) are handled by one ordinary pass first.
 
 The plan and live progress are in `job.scan` (null for other jobs):
 
@@ -627,7 +727,7 @@ Job/thread failure codes (in `job.error.code` or the `error` event): `claude_aut
 | Sheet question-detection / study timeout | 45 s (120 s solve-first reasoning) | `MM_SHEETS_TIMEOUT_S`, `MM_STUDY_TIMEOUT_S`, `MM_REASONING_TIMEOUT_S` |
 | Runtime `agy` → `claude` fallback cooldown | 300 s | `MM_AGY_COOLDOWN_S` |
 | Fix rounds after failed checks | 2 | `MM_FIX_ROUNDS` |
-| Scanned PDFs: pages per AI chunk | 13 | `MM_SCAN_CHUNK_PAGES` |
+| Scanned PDFs: pages per AI chunk | 13 (Claude) / 18 (`agy`) | `MM_SCAN_CHUNK_PAGES`, `MM_SCAN_CHUNK_PAGES_AGY` |
 | Scanned PDFs: page image long edge / JPEG quality | 1600 px / 80 | `MM_SCAN_LONG_EDGE`, `MM_SCAN_JPEG_QUALITY` |
 | PDF size sent whole (bigger ones are rendered to images) | 18 MB | `MM_PDF_DIRECT_MAX_MB` |
 | Scanned PDFs: timeout of one part / retries | 40 min / 2 | `MM_SCAN_CHUNK_TIMEOUT_S`, `MM_SCAN_CHUNK_RETRIES` |

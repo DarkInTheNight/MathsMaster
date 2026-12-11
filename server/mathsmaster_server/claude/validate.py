@@ -262,6 +262,15 @@ def check_result(kind: str, data, existing_cards: dict[str, dict] | None = None)
             for i, c in enumerate(cards):
                 check_card(c, f"cards[{i}]", errors)
         _report(data, errors)
+        handoff = data.get("handoff")
+        if handoff is not None:
+            if not isinstance(handoff, dict):
+                errors.append('"handoff" must be an object')
+            else:
+                for key in ("definitionsAndNotation", "completedSpillovers"):
+                    val = handoff.get(key)
+                    if val is not None and not (isinstance(val, list) and all(isinstance(x, str) for x in val)):
+                        errors.append(f'handoff.{key} must be a list of strings')
     elif kind == "enhance_cards":
         changes = data.get("changes")
         if not isinstance(changes, list):
@@ -293,6 +302,18 @@ def check_result(kind: str, data, existing_cards: dict[str, dict] | None = None)
             errors += [f"html: {i}" for i in lint_html(v)]
         if "issues" in data and not isinstance(data["issues"], list):
             errors.append('"issues" must be a list')
+        if "detectedWeaknesses" in data and data["detectedWeaknesses"] is not None:
+            dw = data["detectedWeaknesses"]
+            if not isinstance(dw, list):
+                errors.append('"detectedWeaknesses" must be a list')
+            else:
+                for i, item in enumerate(dw):
+                    where = f"detectedWeaknesses[{i}]"
+                    if not isinstance(item, dict):
+                        errors.append(f"{where}: must be an object")
+                        continue
+                    for field in ("category", "concept", "summary"):
+                        _str(item, field, where, errors)
     elif kind == "prepare_solutions":
         qs = data.get("questions")
         if not isinstance(qs, list) or not qs:

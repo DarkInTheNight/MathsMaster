@@ -129,6 +129,13 @@ def job_output_schema(kind: str) -> dict | None:
                     },
                 },
                 "report": report_schema,
+                "handoff": {
+                    "type": "object",
+                    "properties": {
+                        "definitionsAndNotation": {"type": "array", "items": {"type": "string"}},
+                        "completedSpillovers": {"type": "array", "items": {"type": "string"}},
+                    },
+                },
             },
             "required": ["cards", "report"],
         }
@@ -184,6 +191,18 @@ def job_output_schema(kind: str) -> dict | None:
                             "problem": {"type": "string"},
                             "suggestion": {"type": "string"},
                         },
+                    },
+                },
+                "detectedWeaknesses": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "category": {"type": "string"},
+                            "concept": {"type": "string"},
+                            "summary": {"type": "string"},
+                        },
+                        "required": ["category", "concept", "summary"],
                     },
                 },
             },
@@ -295,11 +314,16 @@ def job_task(
             "method rather than forcing them onto the reference approach.\n"
             "- Be precise, kind, and deeply Socratic: say clearly what is right, pinpoint any logical slip or "
             "missing hypothesis, and in `suggestion` give the minimum guiding question or concept nudge needed "
-            "without writing out or spoiling the rest of the proof. Do not grade for them."
+            "without writing out or spoiling the rest of the proof. Do not grade for them.\n"
+            "- Also include `detectedWeaknesses`: an array of 0–5 concise weakness entries "
+            '`{"category": "<e.g. missing_hypothesis|quantifier_error|sign_error|edge_case|proof_structure|definition_gap>", '
+            '"concept": "<topic/concept>", "summary": "<concise description of the recurring slip>"}` '
+            "(use `[]` if the attempt shows no weaknesses)."
             f"{extra_block}\n\n# Output\n\nWrite `{out}`: "
             '{"verdict": "correct|minor_issues|incomplete|incorrect", "summary": "one line", '
             '"html": "<feedback, card HTML subset + MathJax>", '
-            '"issues": [{"quote": "what they wrote", "problem": "...", "suggestion": "..."}]}'
+            '"issues": [{"quote": "what they wrote", "problem": "...", "suggestion": "..."}], '
+            '"detectedWeaknesses": [{"category": "...", "concept": "...", "summary": "..."}]}'
         )
     if kind == "prepare_solutions":
         filename = str(params.get("filename") or params.get("documentPath") or "sheet.pdf")
@@ -371,6 +395,9 @@ def pages_task(
     chunk: int,
     chunks: int,
     earlier_fronts: list[str],
+    lookahead_pages: list[int] | None = None,
+    glossary: list[str] | None = None,
+    previous_spillovers: list[str] | None = None,
 ) -> str:
     """One chunk of a scanned/handwritten PDF: the model reads the rendered page images, not the PDF."""
     out = f"runs/{run_id}/out/result.json"
@@ -378,13 +405,46 @@ def pages_task(
     extra_block = f"\n\nThe student adds: {extra}" if extra else ""
     lectures = f"\n\nOnly make cards for lectures {params['lectures']} (the notes' headings or dates tell you which lecture a page belongs to); skip pages outside that range." if params.get("lectures") else ""
     names = f"{pages_dir}/page-{first:04d}.jpg" + (f" … {pages_dir}/page-{last:04d}.jpg" if last > first else "")
-    ctx = ""
-    if context_page:
-        ctx = (
-            f"\n\n`{pages_dir}/page-{context_page:04d}.jpg` is page {context_page}, the last page of the previous part. It is there for "
-            "context only: don't make cards from content that lies wholly on it (that was done already); but if a topic starts "
-            f"there and runs on into page {first}, write it up completely from both pages."
+    la = [p for p in (lookahead_pages or []) if p > last]
+    boundary_lines: list[str] = []
+    if la:
+        la_range = f"{la[0]}–{la[-1]}" if len(la) > 1 else str(la[0])
+        la_files = ", ".join(f"`{pages_dir}/page-{p:04d}.jpg`" for p in la)
+        boundary_lines.append(
+            f"Pages {first}–{last} are your primary pages. Pages {la_range} ({la_files}) are read-only look-ahead context: "
+            "if a theorem, definition, or proof STARTS on your primary pages and continues onto the look-ahead pages, "
+            "FINISH it completely here (and list it under `handoff.completedSpillovers` so the next chunk skips it). "
+            "Do NOT start new cards for content that begins on the look-ahead pages."
         )
+    else:
+        boundary_lines.append(f"Pages {first}–{last} are your primary pages (this is the final part of the document).")
+    if context_page:
+        boundary_lines.append(
+            f"Conversely, if something started on a previous chunk's pages and only finishes on your first page(s), "
+            "SKIP it (the previous chunk already finished it). "
+            f"`{pages_dir}/page-{context_page:04d}.jpg` (page {context_page}) is read-only look-behind context so you can "
+            "see where earlier items began; do not make cards for content that started on it."
+        )
+    boundary_block = "\n\n# Boundary ownership rule\n\n" + "\n\n".join(boundary_lines)
+
+    spillovers_block = ""
+    if previous_spillovers:
+        shown_sp = "\n".join(f"- {s}" for s in previous_spillovers)
+        spillovers_block = (
+            "\n\n# Already completed across the previous boundary (SKIP these)\n\n"
+            "The previous chunk already finished these spillover items using its look-ahead pages — do NOT repeat them:\n"
+            f"{shown_sp}"
+        )
+
+    glossary_block = ""
+    if glossary:
+        shown_gl = "\n".join(f"- {g}" for g in glossary)
+        glossary_block = (
+            "\n\n# Running course glossary & notation (from earlier pages)\n\n"
+            "Keep symbols, definitions, and conventions consistent with these earlier items:\n"
+            f"{shown_gl}"
+        )
+
     earlier = ""
     if earlier_fronts:
         shown = "\n".join(f"- {f}" for f in earlier_fronts)
@@ -396,17 +456,24 @@ def pages_task(
         f"# Task: generate cards for {ws.course.name} from pages {first}–{last} of `{document}` (part {chunk} of {chunks}; the document has {total_pages} pages)\n\n"
         f"`course/{document}` is a scanned, handwritten notebook: every page is a photo with no text layer, and the file is far too large "
         "for a PDF reader. **Don't open the PDF.** The server rendered the pages of this part to images for you "
-        f"(long edge about 1600 px): {names}. The number in each file name is the page number in the PDF.\n\n"
-        f"Open every page image from {first} to {last} with Read / read_file, in order, and read it carefully: it is handwriting, so apply the "
+        f"(long edge about 1600 px): primary pages {names}. The number in each file name is the page number in the PDF.\n\n"
+        f"Open every primary page image from {first} to {last} with Read / read_file, in order, and read it carefully (open look-ahead/look-behind "
+        "context images whenever an item crosses a boundary): it is handwriting, so apply the "
         "guidelines' rules for handwritten notes in full (transcribe faithfully, keep the author's notation, and where a word or symbol "
         "can't be read with confidence write `[unclear in notes: read as …]` and list it in the report's `unclear`). Zero omission "
-        "still applies to every page of this part: skipping a page means writing it under `notDone`. Write clean cards directly; "
-        f"do NOT grep or re-read `result.json` afterwards (the server checks it automatically).{ctx}{earlier}{lectures}{extra_block}\n\n"
+        "still applies to every primary page of this part: skipping a page means writing it under `notDone`. Write clean cards directly; "
+        f"do NOT grep or re-read `result.json` afterwards (the server checks it automatically).{boundary_block}{spillovers_block}{glossary_block}{earlier}{lectures}{extra_block}\n\n"
         f"Each card's `source` is `{{\"document\": \"{document}\", \"page\": <the PDF page number, as in the file name>}}`.\n\n"
+        "Also include a compact `handoff` object for the next chunk:\n"
+        "- `handoff.definitionsAndNotation`: key new definitions, symbols, and notation introduced on your primary pages "
+        '(e.g. `"G_X(s) = E[s^X] (p. 4)"`, `"Branching process Z_n (p. 12)"`).\n'
+        "- `handoff.completedSpillovers`: theorems, definitions, or proofs that started on your primary pages and were finished "
+        'using the look-ahead pages (e.g. `"Proof of Extinction Theorem (p. 55–56)"`), or `[]` if none.\n\n'
         f"# Output\n\nWrite `{out}` (or return the JSON directly when schema-constrained):\n"
         '{"cards": [{"front": "...", "back": "...", "label": "Theorem", "lecture": 14, '
         f'"source": {{"document": "{document}", "page": {first}}}, "tags": ["..."], "status": "new"}}], '
-        '"report": {"summary": "...", "possibleErrors": [], "unclear": [], "notDone": []}}'
+        '"report": {"summary": "...", "possibleErrors": [], "unclear": [], "notDone": []}, '
+        '"handoff": {"definitionsAndNotation": ["..."], "completedSpillovers": []}}'
     )
 
 

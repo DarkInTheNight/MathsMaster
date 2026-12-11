@@ -30,6 +30,10 @@ PAGE_FILE = "page-{:04d}.jpg"
 MIN_TEXT_CHARS = 40
 # Sample at most this many pages when judging the text layer: pdftotext on a 66-page photo scan is slow per page.
 SAMPLE_PAGES = 12
+DEFAULT_LOOK_BEHIND = 1
+DEFAULT_LOOK_AHEAD = 2
+MAX_GLOSSARY_ITEMS = 80
+MAX_SPILLOVER_ITEMS = 20
 
 
 class PdfToolsMissing(Exception):
@@ -140,6 +144,98 @@ def plan_chunks(pages: int, per_chunk: int) -> list[tuple[int, int]]:
         out.append((start, start + size - 1))
         start += size
     return out
+
+
+def chunk_window(
+    first: int,
+    last: int,
+    total_pages: int,
+    *,
+    look_behind: int = DEFAULT_LOOK_BEHIND,
+    look_ahead: int = DEFAULT_LOOK_AHEAD,
+) -> tuple[int | None, list[int], int, int]:
+    """Compute (context_page, lookahead_pages, render_first, render_last) for a primary chunk first..last.
+
+    Stages up to `look_behind` (1) page before `first` and up to `look_ahead` (2) pages after `last`,
+    clamped to 1..total_pages.
+    """
+    context_page = first - 1 if (look_behind > 0 and first > 1) else None
+    max_page = max(last, total_pages)
+    lookahead_pages = (
+        list(range(last + 1, min(max_page, last + max(0, look_ahead)) + 1))
+        if look_ahead > 0 and max_page > last
+        else []
+    )
+    render_first = context_page if context_page is not None else first
+    render_last = lookahead_pages[-1] if lookahead_pages else last
+    return context_page, lookahead_pages, render_first, render_last
+
+
+def _clean_handoff_items(raw: object, *, limit: int, max_chars: int = 220) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        text = " ".join(item.split()).strip()[:max_chars]
+        if not text:
+            continue
+        key = text.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(text)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def extract_handoff(data: dict | None) -> tuple[list[str], list[str]]:
+    """Extract (definitionsAndNotation, completedSpillovers) from a chunk result's optional `handoff` object."""
+    if not isinstance(data, dict):
+        return [], []
+    handoff = data.get("handoff")
+    if not isinstance(handoff, dict):
+        return [], []
+    defs = _clean_handoff_items(handoff.get("definitionsAndNotation"), limit=MAX_GLOSSARY_ITEMS)
+    spillovers = _clean_handoff_items(handoff.get("completedSpillovers"), limit=MAX_SPILLOVER_ITEMS)
+    return defs, spillovers
+
+
+def accumulate_glossary(
+    existing: list[str],
+    incoming: list[str],
+    *,
+    limit: int = MAX_GLOSSARY_ITEMS,
+) -> list[str]:
+    """Append new glossary/notation entries deduplicated case-insensitively and capped to `limit`.
+
+    When a long course exceeds `limit`, keeps the earliest half (foundational course definitions)
+    plus the most recent half (active chapter notation).
+    """
+    merged: list[str] = []
+    seen: set[str] = set()
+    for source in (existing or [], incoming or []):
+        for item in source:
+            if not isinstance(item, str):
+                continue
+            text = " ".join(item.split()).strip()[:220]
+            if not text:
+                continue
+            key = text.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(text)
+    if limit <= 0:
+        return []
+    if len(merged) <= limit:
+        return merged
+    head = limit // 2
+    tail = limit - head
+    return merged[:head] + (merged[-tail:] if tail > 0 else [])
 
 
 # ------------------------------------------------------------------ merging
