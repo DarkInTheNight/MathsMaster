@@ -36,6 +36,7 @@ from typing import Any, Sequence
 INDEX_URL = "https://www.maths.cam.ac.uk/undergrad/pastpapers/"
 USER_AGENT = "MathsMaster-TriposIndexer/1.0 (+https://github.com/DarkInTheNight/MathsMaster)"
 VALID_PARTS = ("IA", "IB", "II")
+DEFAULT_MOCK_LOCK_MIN_YEAR = 2024
 
 # Official MathsMaster course catalogue (aligned with MathsMaster2.swiftpm/Core/Logic/PartIBTemplate.swift).
 OFFICIAL_COURSES: dict[str, list[str]] = {
@@ -550,6 +551,11 @@ def pdf_rel_path_for(part: str, year: int, paper_number: int) -> str:
     return f"Part {part}/Part_{part}_{year}_Paper_{paper_number}.pdf"
 
 
+def default_mock_lock_years(available_years: Sequence[int]) -> set[int]:
+    """Default years locked as full mocks: every available year >= 2024 (2024, 2025, 2026, ...)."""
+    return {int(y) for y in available_years if int(y) >= DEFAULT_MOCK_LOCK_MIN_YEAR}
+
+
 def parse_year_spec(spec: str | None, available_years: Sequence[int]) -> list[int]:
     if not available_years:
         return []
@@ -616,7 +622,7 @@ def run_fetch_and_index(
     discovered_pdfs.sort(key=lambda d: (d.year, VALID_PARTS.index(d.part), d.paper_number))
     all_years = sorted({d.year for d in discovered_pdfs})
     latest_year = max(all_years) if all_years else None
-    locked_years = set(mock_lock_years) if mock_lock_years is not None else ({latest_year} if latest_year else set())
+    locked_years = set(mock_lock_years) if mock_lock_years is not None else default_mock_lock_years(all_years)
 
     downloaded = 0
     skipped = 0
@@ -705,7 +711,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--mock-lock-years",
         default=None,
-        help="Comma-separated years to mark mockLocked=true (default: latest available year)",
+        help="Comma-separated years to mark mockLocked=true (default: year >= 2024, i.e. 2024, 2025, 2026)",
     )
     parser.add_argument("--delay", type=float, default=0.15, help="Polite delay in seconds between HTTP requests")
     parser.add_argument("--reindex-only", action="store_true", help="Skip network fetches and re-index PDFs already in --dest")
