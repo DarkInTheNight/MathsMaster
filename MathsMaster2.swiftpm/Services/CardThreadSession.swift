@@ -29,16 +29,19 @@ final class CardThreadSession {
 
     @ObservationIgnored private let cardStore: CardStore
     @ObservationIgnored private let library: LibraryStore
+    @ObservationIgnored private let coachingStore: CoachingStore?
     @ObservationIgnored private let clientProvider: @MainActor () throws -> VPSClient
     @ObservationIgnored private var storage: CardThreadStorage?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var recordedRun: String?
 
     init(cardID: UUID, cardStore: CardStore, library: LibraryStore,
+         coachingStore: CoachingStore? = nil,
          clientProvider: @escaping @MainActor () throws -> VPSClient = { try VPSConnection.shared.makeClient() }) {
         self.cardID = cardID
         self.cardStore = cardStore
         self.library = library
+        self.coachingStore = coachingStore
         self.clientProvider = clientProvider
     }
 
@@ -238,6 +241,9 @@ final class CardThreadSession {
         guard !state.messages.contains(where: { $0.id == message.id }) else { return }
         state.messages.append(message)
         await storage?.append(.message(message), cardID: threadID)
+        if let detected = entry.detectedWeaknesses, !detected.isEmpty, let courseID = card?.courseID {
+            await coachingStore?.recordDetectedWeaknesses(detected, courseID: courseID)
+        }
     }
 
     private func handle(_ error: Error, for message: ThreadMessage) async {

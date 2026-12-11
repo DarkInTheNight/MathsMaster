@@ -800,12 +800,14 @@ final class LocalIndexCache: @unchecked Sendable {
     /// Convenience helper to turn a live `Card` into a `SearchIndexItem`.
     static func searchItem(for card: Card) -> SearchIndexItem {
         let tagParts = [card.label.rawValue] + card.tags + (card.lecture.map { ["lecture \($0)"] } ?? [])
+        let titlePlain = UnifiedSearch.normalizeForSearch(card.front)
+        let bodyPlain = UnifiedSearch.normalizeForSearch(card.back)
         return SearchIndexItem(
             entityID: card.id,
             entityType: .card,
             courseID: card.courseID,
-            title: plainText(fromHTML: card.front),
-            body: plainText(fromHTML: card.back),
+            title: titlePlain.isEmpty ? plainText(fromHTML: card.front) : titlePlain,
+            body: bodyPlain.isEmpty ? plainText(fromHTML: card.back) : bodyPlain,
             tags: tagParts.joined(separator: " ")
         )
     }

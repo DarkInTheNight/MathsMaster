@@ -574,24 +574,40 @@ private struct CardBrowserRow: View {
     let onThread: () -> Void
     let onDelete: (_ afterMenu: Bool) -> Void
     @Environment(CardStore.self) private var store
+    @Environment(LibraryStore.self) private var library
+    @Environment(\.openRoute) private var openRoute
 
     var body: some View {
-        Button(action: onEdit) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text(card.label.displayName).font(.caption.weight(.bold)).foregroundStyle(Theme.accent)
-                    if card.starred { Image(systemName: "star.fill").foregroundStyle(Theme.hard) }
-                    if card.flagged { Image(systemName: "flag.fill").foregroundStyle(Theme.hard) }
-                    if card.suspended { Image(systemName: "pause.circle").foregroundStyle(Theme.ink2) }
-                    Spacer()
-                    Text(courseName).font(.caption).foregroundStyle(Theme.ink2)
+        VStack(alignment: .leading, spacing: 6) {
+            Button(action: onEdit) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(card.label.displayName).font(.caption.weight(.bold)).foregroundStyle(Theme.accent)
+                        if card.starred { Image(systemName: "star.fill").foregroundStyle(Theme.hard) }
+                        if card.flagged { Image(systemName: "flag.fill").foregroundStyle(Theme.hard) }
+                        if card.suspended { Image(systemName: "pause.circle").foregroundStyle(Theme.ink2) }
+                        Spacer()
+                        Text(courseName).font(.caption).foregroundStyle(Theme.ink2)
+                    }
+                    Text(CardText.plainPreview(card.front)).font(.headline).lineLimit(2)
+                    Text(CardText.plainPreview(card.back)).font(.subheadline).foregroundStyle(Theme.ink2).lineLimit(2)
                 }
-                Text(CardText.plainPreview(card.front)).font(.headline).lineLimit(2)
-                Text(CardText.plainPreview(card.back)).font(.subheadline).foregroundStyle(Theme.ink2).lineLimit(2)
+            }
+            .buttonStyle(.plain)
+
+            if let anchor = card.source {
+                SourceJumpButton(anchor: anchor, compact: true)
             }
         }
-        .buttonStyle(.plain)
         .contextMenu {
+            if let anchor = card.source, let doc = library.document(anchor.documentID) {
+                Button {
+                    openRoute(.documentPage(doc, pageID: anchor.pageID, pageIndex: nil))
+                } label: {
+                    let pageSuffix = library.cachedSourcePageNumber(for: anchor).map { " (p. \($0))" } ?? ""
+                    Label("Open in notes\(pageSuffix)", systemImage: "doc.text.magnifyingglass")
+                }
+            }
             Button(action: onThread) { Label("Talk to Claude about this card", systemImage: "bubble.left.and.bubble.right") }
             Button { toggle { $0.starred.toggle() } } label: { Label(card.starred ? "Remove star" : "Star", systemImage: card.starred ? "star.slash" : "star") }
             Button { toggle { $0.flagged.toggle() } } label: { Label(card.flagged ? "Remove flag" : "Flag", systemImage: "flag") }

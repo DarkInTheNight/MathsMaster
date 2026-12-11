@@ -19,6 +19,7 @@ enum BackupRules {
         LibraryLayout.deckFile,
         LibraryLayout.documentManifestFile,
         "card-guidelines.md",
+        LibraryLayout.coachingProfileFileName,
         LibraryLayout.serverConfigFileName,
         LibraryLayout.aiInstructionsFile,
     ]

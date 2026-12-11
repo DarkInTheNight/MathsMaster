@@ -22,9 +22,11 @@ enum AppRoute: Hashable {
     case document(DocumentSummary)
     case documentQuestion(DocumentSummary, Int)
     case triposPaper(DocumentSummary, initialQuestion: Int?, context: TriposEditorContext)
+    case documentPage(DocumentSummary, pageID: UUID?, pageIndex: Int?)
     case review(ReviewScope)
     case study(ReviewSessionRequest)
     case cardBrowser(courseID: UUID?)
+    case coaching(courseID: UUID?)
 }
 
 struct RouteDestination: View {
@@ -38,12 +40,16 @@ struct RouteDestination: View {
             DocumentEditorView(document: document, initialQuestion: question)
         case .triposPaper(let document, let question, let context):
             DocumentEditorView(document: document, initialQuestion: question, triposContext: context)
+        case .documentPage(let document, let pageID, let pageIndex):
+            DocumentEditorView(document: document, initialPageID: pageID, initialPageIndex: pageIndex)
         case .review(let scope):
             ReviewSessionView(request: .scheduled(scope))
         case .study(let request):
             ReviewSessionView(request: request)
         case .cardBrowser(let courseID):
             CardBrowserView(courseID: courseID)
+        case .coaching(let courseID):
+            CoachingView(initialCourseID: courseID)
         }
     }
 }

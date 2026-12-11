@@ -17,6 +17,7 @@ struct CardThreadView: View {
 
     @Environment(CardStore.self) private var cards
     @Environment(LibraryStore.self) private var library
+    @Environment(CoachingStore.self) private var coaching
     @Environment(\.dismiss) private var dismiss
     @State private var session: CardThreadSession?
     @State private var showCard = true
@@ -47,6 +48,7 @@ struct CardThreadView: View {
         .task {
             guard session == nil else { return }
             let s = CardThreadSession(cardID: request.cardID, cardStore: cards, library: library,
+                                      coachingStore: coaching,
                                       clientProvider: clientProvider ?? { try VPSConnection.shared.makeClient() })
             session = s
             await s.open(prefill: request.prefill)
@@ -85,9 +87,12 @@ struct CardThreadView: View {
 
     private func cardPane(_ card: Card, session: CardThreadSession, media: URL?) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
+            HStack(spacing: 8) {
                 Text(card.label.displayName).font(.caption.weight(.semibold)).padding(.horizontal, 10).padding(.vertical, 4)
                     .background(Theme.accentSoft, in: Capsule()).foregroundStyle(Theme.accent)
+                if let anchor = card.source {
+                    SourceJumpButton(anchor: anchor, compact: true, beforeNavigate: { dismiss() })
+                }
                 Spacer()
                 Label("Tap a line to ask about it", systemImage: "hand.tap").font(.caption).foregroundStyle(Theme.ink2)
             }

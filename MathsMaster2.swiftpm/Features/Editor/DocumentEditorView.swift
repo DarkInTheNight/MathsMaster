@@ -19,6 +19,8 @@ struct DocumentEditorView: View {
     let document: DocumentSummary
     var initialQuestion: Int? = nil
     var triposContext: TriposEditorContext? = nil
+    var initialPageID: UUID? = nil
+    var initialPageIndex: Int? = nil
     @State private var model: EditorModel?
 
     var body: some View {
@@ -38,6 +40,8 @@ struct DocumentEditorView: View {
                 document: document,
                 library: library,
                 initialQuestion: initialQuestion,
+                initialPageID: initialPageID,
+                initialPageIndex: initialPageIndex,
                 triposContext: triposContext,
                 triposBank: triposBank
             )
@@ -49,12 +53,16 @@ struct DocumentEditorView: View {
 
 private struct EditorScreen: View {
     @Bindable var model: EditorModel
+    @Environment(CardStore.self) private var cardStore
+    @Environment(\.openRoute) private var openRoute
     @Environment(\.scenePhase) private var scenePhase
     @State private var showingPages = false
     @State private var showingExport = false
     @State private var exportHandIn = false
     @State private var showingQuestionEditor = false
     @State private var showingPastPaperMeta = false
+    @State private var showingOutline = false
+    @State private var showingCoverage = false
     @State private var theoryTarget: SheetTheoryTarget?
     @State private var hintTarget: SocraticHintTarget?
     @State private var confirmFinishMock = false
@@ -106,6 +114,12 @@ private struct EditorScreen: View {
             .onChange(of: model.needsFormatChoice, initial: true) { _, needs in
                 model.canvasController.toolPickerEnabled = !needs
                 if needs { model.canvasController.hideToolPicker() } else { model.canvasController.activateToolPicker() }
+            }
+            .onChange(of: showingOutline) { _, open in
+                if !open && !model.needsFormatChoice { model.canvasController.activateToolPicker() }
+            }
+            .onChange(of: showingCoverage) { _, open in
+                if !open && !model.needsFormatChoice { model.canvasController.activateToolPicker() }
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase != .active {
@@ -251,6 +265,22 @@ private struct EditorScreen: View {
                 .keyboardShortcut("z", modifiers: [.command, .shift])
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
+            if model.document.kind == .lectureNotes && model.phase == .ready {
+                coveragePill
+            }
+            if model.supportsPDFOutline && model.phase == .ready {
+                Button {
+                    showingOutline = true
+                } label: {
+                    Label("Outline", systemImage: "list.bullet.indent")
+                }
+                .popover(isPresented: $showingOutline) {
+                    PDFOutlinePopover(model: model) { pdfPage in
+                        showingOutline = false
+                        model.jumpToPDFPage(pdfPage)
+                    }
+                }
+            }
             if model.isFullMockMode {
                 fullMockTimerPill
             } else if model.isPastPaper && model.sheetFormat != nil && model.currentQuestion != nil {
@@ -341,6 +371,57 @@ private struct EditorScreen: View {
                     .font(.caption.weight(.bold))
                     .foregroundStyle(Theme.good)
             }
+        }
+    }
+
+    /// Lecture Card-Coverage Gutter pill (#3): compact `Cards on this PDF: N` pill opening
+    /// a lightweight popover showing per-page card counts and FSRS health.
+    private var coveragePill: some View {
+        let entries = DocumentCoverage.compute(
+            pages: model.manifest.pages,
+            documentID: model.document.id,
+            cards: cardStore.cards,
+            states: cardStore.states,
+            fsrs: cardStore.fsrs(forCourse: model.document.courseID)
+        )
+        let summary = DocumentCoverage.summarize(entries)
+        let dotTint = DocumentCoveragePopover.healthTint(summary.overallHealth)
+
+        return Button {
+            showingCoverage = true
+        } label: {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(dotTint)
+                    .frame(width: 8, height: 8)
+                Text("Cards on this PDF: \(summary.totalCards)")
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.ink)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Theme.surface2, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showingCoverage) {
+            DocumentCoveragePopover(
+                model: model,
+                entries: entries,
+                summary: summary,
+                onJumpToPage: { pageIndex in
+                    showingCoverage = false
+                    model.goToPage(pageIndex)
+                },
+                onStudyCards: { pageCards, pageNumber in
+                    showingCoverage = false
+                    openRoute(.study(.customCards(
+                        pageCards.map(\.id),
+                        scope: .course(model.document.courseID),
+                        title: "\(model.manifest.title) · p. \(pageNumber)"
+                    )))
+                }
+            )
         }
     }
 

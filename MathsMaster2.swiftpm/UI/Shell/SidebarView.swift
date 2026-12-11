@@ -3,6 +3,7 @@ import SwiftUI
 struct SidebarView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(InboxStore.self) private var inbox
+    @Environment(CoachingStore.self) private var coaching
     @Environment(DeleteActions.self) private var actions
     @Binding var selection: SidebarItem?
     @Binding var pickedStartYear: Int?
@@ -34,6 +35,7 @@ struct SidebarView: View {
                     navRow("Planner", systemImage: "calendar", item: .planner)
                     navRow("Cards", systemImage: "rectangle.on.rectangle.angled", item: .cards)
                     navRow("Past Papers", systemImage: "graduationcap", item: .pastPapers)
+                    navRow("Coaching", systemImage: "brain.head.profile", item: .coaching, badge: coaching.unresolvedCount)
                     navRow("Search", systemImage: "magnifyingglass", item: .search)
                     navRow("Inbox", systemImage: "tray", item: .inbox, badge: inbox.pendingCardCount)
 

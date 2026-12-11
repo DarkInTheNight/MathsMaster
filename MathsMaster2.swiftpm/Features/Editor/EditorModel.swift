@@ -75,6 +75,11 @@ final class EditorModel {
     private(set) var solutionsStatus: SolutionsCacheStatus = .unknown
     private(set) var computedSheetHash: String?
 
+    // PDF Lecture Outline (#7): local `PDFOutline` first, fallback to `/v1/docs/extract-outline` cached in `manifest.outline`.
+    private(set) var outlineEntries: [DocumentOutlineEntry] = []
+    private(set) var isLoadingOutline = false
+    private(set) var outlineError: String?
+
     // The question panel (slim header). Remembered per install.
     enum PanelPosition: String { case top, side }
     var panelCollapsed: Bool {
@@ -128,6 +133,9 @@ final class EditorModel {
     @ObservationIgnored private var canvasQuestion: Int?
     @ObservationIgnored private let initialQuestion: Int?
     @ObservationIgnored private weak var triposBank: TriposBankStore?
+    @ObservationIgnored private let initialPageID: UUID?
+    @ObservationIgnored private let initialPageIndex: Int?
+    @ObservationIgnored private var outlineTask: Task<Void, Never>?
     @ObservationIgnored private var timerTask: Task<Void, Never>?
     @ObservationIgnored private var timerStartedAt: Date?
     @ObservationIgnored private var timerBaseSeconds = 0
@@ -155,12 +163,16 @@ final class EditorModel {
         document: DocumentSummary,
         library: LibraryStore,
         initialQuestion: Int? = nil,
+        initialPageID: UUID? = nil,
+        initialPageIndex: Int? = nil,
         triposContext: TriposEditorContext? = nil,
         triposBank: TriposBankStore? = nil
     ) {
         self.document = document
         self.library = library
         self.initialQuestion = initialQuestion
+        self.initialPageID = initialPageID
+        self.initialPageIndex = initialPageIndex
         self.triposContext = triposContext
         self.triposBank = triposBank
         let now = Date()
@@ -257,8 +269,25 @@ final class EditorModel {
             }
         }
 
-        let startPage = manifest.lastPosition.flatMap { pos in manifest.pages.firstIndex { $0.id == pos.pageID } } ?? 0
-        let zoom = manifest.lastPosition.map { CGFloat($0.zoom) } ?? 1
+        let startPage: Int = {
+            if let initialPageID, let idx = manifest.pages.firstIndex(where: { $0.id == initialPageID }) {
+                return idx
+            }
+            if let initialPageIndex, !manifest.pages.isEmpty {
+                if let pdfIdx = manifest.pages.firstIndex(where: {
+                    if case .pdf(_, let p) = $0.background { return p == initialPageIndex }
+                    return false
+                }) {
+                    return pdfIdx
+                }
+                return min(max(0, initialPageIndex), manifest.pages.count - 1)
+            }
+            return manifest.lastPosition.flatMap { pos in manifest.pages.firstIndex { $0.id == pos.pageID } } ?? 0
+        }()
+        let zoom = (initialPageID != nil || initialPageIndex != nil) ? 1 : (manifest.lastPosition.map { CGFloat($0.zoom) } ?? 1)
+        if let cachedOutline = manifest.outline {
+            outlineEntries = cachedOutline
+        }
         if let initialWindow = DirtyPageTracker.lazyWindow(around: startPage, totalPages: manifest.pages.count) {
             let initialIDs = initialWindow.map { manifest.pages[$0].id }
             await loadDrawingsFromDisk(forPageIDs: initialIDs, mergeOntoCanvas: false)
@@ -488,6 +517,8 @@ final class EditorModel {
     func cancelBackgroundTasks() {
         aiDetectTask?.cancel()
         aiDetectTask = nil
+        outlineTask?.cancel()
+        outlineTask = nil
         autoAppendTask?.cancel()
         autoAppendTask = nil
         prewarmDrawingsTask?.cancel()
@@ -1649,6 +1680,136 @@ final class EditorModel {
         } catch {
             AppLog.shared.error("Couldn't open \(candidate.title) as a reference: \(error.localizedDescription)")
         }
+    }
+
+    // MARK: PDF Outline (#7)
+
+    var supportsPDFOutline: Bool {
+        document.kind == .lectureNotes || isExampleSheet
+    }
+
+    /// 0-based PDF page index of the currently visible page (if backed by a PDF).
+    var currentPDFPageIndex: Int? {
+        guard manifest.pages.indices.contains(currentPageIndex) else { return nil }
+        if case .pdf(_, let pageIndex) = manifest.pages[currentPageIndex].background {
+            return pageIndex
+        }
+        return nil
+    }
+
+    /// Jumps straight to a 0-based PDF page index (used by the PDF Outline drawer & Unified Search).
+    func jumpToPDFPage(_ pdfPageIndex: Int) {
+        if isExampleSheet {
+            if let questionsPDF {
+                referencePDF = questionsPDF
+                referenceTitle = "Questions"
+                showReference = true
+                referenceTarget = ReferenceTarget(pageIndex: max(0, min(pdfPageIndex, max(0, questionsPDF.pageCount - 1))), topY: nil)
+            }
+            return
+        }
+        if let idx = manifest.pages.firstIndex(where: {
+            if case .pdf(_, let p) = $0.background { return p == pdfPageIndex }
+            return false
+        }) {
+            goToPage(idx)
+            return
+        }
+        guard !manifest.pages.isEmpty else { return }
+        goToPage(min(max(0, pdfPageIndex), manifest.pages.count - 1))
+    }
+
+    /// Loads the PDF's outline: checks cached `manifest.outline`, then local `PDFOutline` (instant!),
+    /// then falls back to `POST /v1/docs/extract-outline` and caches the entries in `document.json`.
+    func loadOutline(forceRefresh: Bool = false) async {
+        guard supportsPDFOutline else { return }
+        if !forceRefresh {
+            if !outlineEntries.isEmpty { return }
+            if let cached = manifest.outline, !cached.isEmpty {
+                outlineEntries = cached
+                return
+            }
+        }
+
+        isLoadingOutline = true
+        outlineError = nil
+        defer { isLoadingOutline = false }
+
+        // 1. Instant local PDFKit bookmark extraction.
+        let localPDF: PDFDocument?
+        if isExampleSheet {
+            localPDF = questionsPDF
+        } else if let store = library.fileStore, let data = try? await store.readData(at: document.fileURL) {
+            localPDF = PDFDocument(data: data)
+        } else {
+            localPDF = nil
+        }
+
+        if !forceRefresh, let localPDF {
+            let localEntries = Self.extractLocalPDFOutline(from: localPDF)
+            if !localEntries.isEmpty {
+                outlineEntries = localEntries
+                if manifest.outline != localEntries {
+                    manifest.outline = localEntries
+                    manifestDirty = true
+                    await saveManifest()
+                }
+                return
+            }
+        }
+
+        // 2. Fallback to `POST /v1/docs/extract-outline` (caches in `manifest.outline` so it's one-time).
+        do {
+            let client = try VPSConnection.shared.makeClient()
+            let relPath = "\(LibraryLayout.Shelf(kind: document.kind).rawValue)/\(document.fileURL.lastPathComponent)"
+            let pageTexts: [String]? = localPDF.map { pdf in
+                (0..<min(pdf.pageCount, 400)).map { pdf.page(at: $0)?.string ?? "" }
+            }
+            let response = try await client.extractDocumentOutline(
+                courseId: document.courseID.uuidString,
+                relativePath: relPath,
+                pages: pageTexts,
+                timeout: 30
+            )
+            outlineEntries = response.entries
+            manifest.outline = response.entries
+            manifestDirty = true
+            await saveManifest()
+        } catch {
+            // If refresh failed but local bookmarks exist, still keep local bookmarks.
+            if let localPDF {
+                let localEntries = Self.extractLocalPDFOutline(from: localPDF)
+                if !localEntries.isEmpty {
+                    outlineEntries = localEntries
+                    return
+                }
+            }
+            outlineError = VPSError.from(error).userMessage
+        }
+    }
+
+    private static func extractLocalPDFOutline(from pdf: PDFDocument) -> [DocumentOutlineEntry] {
+        guard let root = pdf.outlineRoot else { return [] }
+        var entries: [DocumentOutlineEntry] = []
+
+        func walk(_ node: PDFOutline, level: Int) {
+            for i in 0..<node.numberOfChildren {
+                guard entries.count < 500, let child = node.child(at: i) else { continue }
+                let rawTitle = (child.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !rawTitle.isEmpty, let destPage = child.destination?.page {
+                    let pageIdx = pdf.index(for: destPage)
+                    if pageIdx != NSNotFound && pageIdx >= 0 {
+                        entries.append(DocumentOutlineEntry(title: rawTitle, page: pageIdx, level: level))
+                    }
+                }
+                if child.numberOfChildren > 0 {
+                    walk(child, level: level + 1)
+                }
+            }
+        }
+
+        walk(root, level: 0)
+        return entries
     }
 }
 
