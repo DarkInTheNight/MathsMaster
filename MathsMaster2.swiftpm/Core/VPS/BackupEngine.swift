@@ -10,6 +10,7 @@ enum BackupRules {
         LibraryLayout.manifestFile,
         LibraryLayout.settingsFile,
         LibraryLayout.devicesFile,
+        LibraryLayout.scheduleFile,
         LibraryLayout.courseFile,
         LibraryLayout.deckFile,
         LibraryLayout.documentManifestFile,

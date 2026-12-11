@@ -5,13 +5,15 @@ struct MathsMasterApp: App {
     @State private var library: LibraryStore
     @State private var cardStore: CardStore
     @State private var inbox: InboxStore
+    @State private var scheduleStore: ScheduleStore
     @State private var deleteActions: DeleteActions
 
     init() {
-        let library = LibraryStore(), cardStore = CardStore(), inbox = InboxStore()
+        let library = LibraryStore(), cardStore = CardStore(), inbox = InboxStore(), scheduleStore = ScheduleStore()
         _library = State(initialValue: library)
         _cardStore = State(initialValue: cardStore)
         _inbox = State(initialValue: inbox)
+        _scheduleStore = State(initialValue: scheduleStore)
         _deleteActions = State(initialValue: DeleteActions(library: library, cards: cardStore, inbox: inbox))
     }
 
@@ -22,6 +24,7 @@ struct MathsMasterApp: App {
                 .environment(library)
                 .environment(cardStore)
                 .environment(inbox)
+                .environment(scheduleStore)
                 .environment(deleteActions)
                 .task { await library.start() }
         }

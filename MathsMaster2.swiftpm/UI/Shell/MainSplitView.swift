@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum SidebarItem: Hashable {
-    case today, cards, search, inbox
+    case today, planner, cards, search, inbox
     case course(UUID)
     case allDocuments, notebooks, exampleSheets
     case settings
@@ -12,6 +12,7 @@ struct MainSplitView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(CardStore.self) private var cardStore
     @Environment(InboxStore.self) private var inbox
+    @Environment(ScheduleStore.self) private var scheduleStore
     @State private var selection: SidebarItem? = .today
     @State private var pickedStartYear: Int?
     @State private var path: [AppRoute] = []
@@ -48,6 +49,7 @@ struct MainSplitView: View {
         .task {
             await cardStore.load(from: library)
             await inbox.load(library: library, cardStore: cardStore)
+            await scheduleStore.load(from: library)
             await applySmokeScreen()
         }
         .onChange(of: path.isEmpty) { if path.isEmpty { Task { await cardStore.load(from: library) } } }
@@ -75,6 +77,7 @@ struct MainSplitView: View {
             try? await Task.sleep(for: .milliseconds(400))
             columnVisibility = .all
         case "course", "typing": if let course { selection = .course(course.id) }
+        case "planner": selection = .planner
         case "cards", "anki": selection = .cards
         case "inbox": selection = .inbox
         case "settings": selection = .settings
@@ -117,6 +120,8 @@ struct MainSplitView: View {
         switch selection ?? .today {
         case .today:
             TodayView(selection: $selection)
+        case .planner:
+            PlannerView(selection: $selection)
         case .cards:
             CardsHomeView()
         case .search:
