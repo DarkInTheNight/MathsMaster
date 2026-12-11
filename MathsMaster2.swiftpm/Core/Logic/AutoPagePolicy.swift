@@ -20,7 +20,7 @@ enum AutoPagePolicy {
     static let maximumPages = 1000
 
     static func grows(_ kind: DocumentKind) -> Bool {
-        kind == .notebook || kind == .exampleSheet
+        kind == .notebook || kind.isQuestionDocument
     }
 
     static func isRealWriting(_ ink: InkSummary) -> Bool {

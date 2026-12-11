@@ -100,6 +100,9 @@ struct QuestionStrip: View {
             step("chevron.right", label: "Next question", delta: 1)
             if let q = model.currentQuestion {
                 doneButton(q)
+                if model.isPastPaper {
+                    triposGradeMenu(q)
+                }
                 statusMenu(q)
                 theoryMenu(q)
             }
@@ -136,21 +139,27 @@ struct QuestionStrip: View {
 
     private func pill(_ question: SheetQuestion) -> some View {
         let isCurrent = model.currentQuestion == question.number
+        let grade = model.isPastPaper ? model.triposGrade(of: question.number) : nil
+        let pillTint = grade?.tint ?? question.status.tint
         return Button {
             model.goToQuestion(question.number)
         } label: {
             HStack(spacing: 4) {
-                if question.status == .stuck { Image(systemName: "flag.fill").font(.caption2) }
-                if question.status == .done { Image(systemName: "checkmark").font(.caption2.weight(.bold)) }
+                if let grade, grade == .alpha || grade == .beta {
+                    Text(grade.shortLabel).font(.caption.weight(.bold))
+                } else {
+                    if question.status == .stuck { Image(systemName: "flag.fill").font(.caption2) }
+                    if question.status == .done { Image(systemName: "checkmark").font(.caption2.weight(.bold)) }
+                }
                 Text(question.displayTitle).font(.subheadline.weight(.semibold)).monospacedDigit()
             }
             .padding(.horizontal, 11)
             .frame(height: 30)
-            .foregroundStyle(isCurrent ? Color.white : question.status.tint)
-            .background(isCurrent ? question.status.tint : question.status.tint.opacity(0.13), in: Capsule())
+            .foregroundStyle(isCurrent ? Color.white : pillTint)
+            .background(isCurrent ? pillTint : pillTint.opacity(0.13), in: Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Question \(question.number), \(question.status.displayName)")
+        .accessibilityLabel("Question \(question.number), \(grade?.displayName ?? question.status.displayName)")
     }
 
     /// One tap: done (or back to attempted).
@@ -188,8 +197,49 @@ struct QuestionStrip: View {
         }
     }
 
+    /// Cambridge Tripos self-grade selector for past-paper questions (α / β / Partial / Stuck).
+    private func triposGradeMenu(_ q: Int) -> some View {
+        let current = model.triposGrade(of: q)
+        let tint = current?.tint ?? Theme.ink2
+        return Menu {
+            ForEach(TriposGrade.allCases, id: \.self) { grade in
+                Button {
+                    model.setTriposGrade(grade, for: q)
+                } label: {
+                    if current == grade {
+                        Label(grade.displayName, systemImage: "checkmark")
+                    } else {
+                        Label(grade.displayName, systemImage: grade.symbol)
+                    }
+                }
+            }
+            if current != nil {
+                Divider()
+                Button("Clear grade", role: .destructive) {
+                    model.setTriposGrade(nil, for: q)
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                if let current {
+                    Image(systemName: current.symbol).font(.caption)
+                    Text(current.shortLabel)
+                } else {
+                    Text("α / β")
+                }
+            }
+            .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .foregroundStyle(tint)
+            .background(tint.opacity(0.13), in: Capsule())
+        }
+        .accessibilityLabel(current.map { "Tripos grade \($0.displayName)" } ?? "Set Tripos grade")
+    }
+
     private func theoryMenu(_ q: Int) -> some View {
-        Menu {
+        let noun = model.isPastPaper ? "paper" : "sheet"
+        return Menu {
             Button {
                 onTheory(.question(q))
             } label: {
@@ -198,7 +248,7 @@ struct QuestionStrip: View {
             Button {
                 onTheory(.wholeSheet)
             } label: {
-                Label("For whole sheet", systemImage: "rectangle.stack")
+                Label("For whole \(noun)", systemImage: "rectangle.stack")
             }
         } label: {
             Label("Theory", systemImage: "sparkles")
@@ -208,13 +258,16 @@ struct QuestionStrip: View {
                 .foregroundStyle(Theme.accent)
                 .background(Theme.accentSoft, in: Capsule())
         }
-        .accessibilityLabel("Theory flashcards for question \(q) or whole sheet")
+        .accessibilityLabel("Theory flashcards for question \(q) or whole \(noun)")
     }
 
     private var optionsMenu: some View {
         Menu {
             if let line = model.manifest.sheet?.progressLine {
                 Text(line)
+            }
+            if model.isPastPaper, let grades = model.pastPaperMeta.gradeSummary {
+                Text(grades)
             }
             Section("Question image") {
                 Button {
@@ -228,7 +281,7 @@ struct QuestionStrip: View {
                     Label("Beside the page", systemImage: model.panelPosition == .side ? "checkmark" : "rectangle.lefthalf.inset.filled")
                 }
             }
-            Button("Whole sheet", systemImage: "doc.text") {
+            Button(model.isPastPaper ? "Whole paper" : "Whole sheet", systemImage: "doc.text") {
                 model.showReference.toggle()
             }
             Button("Select or edit questions…", systemImage: "scissors", action: onEdit)
@@ -280,13 +333,13 @@ struct QuestionImageArea: View {
 
     private var missing: some View {
         VStack(spacing: 8) {
-            Text("Question \(number) isn't marked on the sheet yet.")
+            Text("Question \(number) isn't marked on the \(model.isPastPaper ? "paper" : "sheet") yet.")
                 .font(.subheadline)
                 .foregroundStyle(Theme.ink2)
             HStack(spacing: 12) {
                 Button("Mark questions…", action: onEdit)
                     .buttonStyle(.borderedProminent)
-                Button("Show the whole sheet") { model.showReference = true }
+                Button(model.isPastPaper ? "Show the whole paper" : "Show the whole sheet") { model.showReference = true }
                     .buttonStyle(.bordered)
             }
             .controlSize(.small)

@@ -16,6 +16,7 @@ import PDFKit
 struct DocumentEditorView: View {
     @Environment(LibraryStore.self) private var library
     let document: DocumentSummary
+    var initialQuestion: Int? = nil
     @State private var model: EditorModel?
 
     var body: some View {
@@ -31,7 +32,7 @@ struct DocumentEditorView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task {
             guard model == nil else { return }
-            let m = EditorModel(document: document, library: library)
+            let m = EditorModel(document: document, library: library, initialQuestion: initialQuestion)
             model = m
             await m.load()
         }
@@ -45,6 +46,7 @@ private struct EditorScreen: View {
     @State private var showingExport = false
     @State private var exportHandIn = false
     @State private var showingQuestionEditor = false
+    @State private var showingPastPaperMeta = false
     @State private var theoryTarget: SheetTheoryTarget?
     @State private var confirmCopyAnswers = false
     @State private var pendingDelete: DeleteRequest?
@@ -68,6 +70,9 @@ private struct EditorScreen: View {
             .sheet(item: $theoryTarget, onDismiss: { model.canvasController.activateToolPicker() }) { target in
                 SheetTheorySheet(model: model, target: target)
             }
+            .sheet(isPresented: $showingPastPaperMeta, onDismiss: { model.canvasController.activateToolPicker() }) {
+                PastPaperMetaSheet(model: model)
+            }
             .confirmationDialog("Copy your per-question answers into the Print pages?", isPresented: $confirmCopyAnswers, titleVisibility: .visible) {
                 Button("Copy them across") { model.copyAnswersToPrint() }
             } message: {
@@ -79,9 +84,13 @@ private struct EditorScreen: View {
                 if needs { model.canvasController.hideToolPicker() } else { model.canvasController.activateToolPicker() }
             }
             .onChange(of: scenePhase) { _, phase in
-                if phase != .active { flushInBackground() }
+                if phase != .active {
+                    model.pauseExamTimer(persist: false)
+                    flushInBackground()
+                }
             }
             .onDisappear {
+                model.pauseExamTimer(persist: false)
                 model.cancelBackgroundTasks()
                 model.canvasController.hideToolPicker()
                 flushInBackground(rememberPosition: true)
@@ -211,6 +220,9 @@ private struct EditorScreen: View {
                 .keyboardShortcut("z", modifiers: [.command, .shift])
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
+            if model.isPastPaper && model.sheetFormat != nil && model.currentQuestion != nil {
+                examTimerPill
+            }
             if model.isExampleSheet { sheetMenu }
             referenceMenu
             Button { showingPages = true } label: { Label("Pages", systemImage: "square.grid.2x2") }
@@ -223,12 +235,65 @@ private struct EditorScreen: View {
         var line = "p. \(model.currentPageIndex + 1) / \(model.pageCount)"
         if model.isExampleSheet, model.sheetFormat == .perQuestion, let q = model.currentQuestion { line = "Q\(q) · " + line }
         if model.isExampleSheet, let format = model.sheetFormat, format == .print { line = "Print · " + line }
+        if model.isPastPaper, let badge = model.pastPaperMeta.badgeText { line = badge + " · " + line }
         return line
     }
 
-    /// Example sheets: how they are answered, and where the questions start.
+    /// Past paper exam timer pill: tap to start/pause; reset button appears when paused with elapsed time.
+    private var examTimerPill: some View {
+        HStack(spacing: 4) {
+            Button {
+                model.toggleExamTimer()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: model.examTimerRunning ? "pause.fill" : (model.activeQuestionElapsedSeconds > 0 ? "play.fill" : "timer"))
+                        .font(.caption.weight(.semibold))
+                    Text(PastPaperMeta.formatTimer(model.activeQuestionElapsedSeconds))
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .foregroundStyle(model.examTimerRunning ? Color.white : Theme.ink)
+                .background(model.examTimerRunning ? Theme.accent : Theme.surface2, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(model.examTimerRunning ? "Pause exam timer" : "Start exam timer")
+            .contextMenu {
+                Button(model.examTimerRunning ? "Pause timer" : "Start timer", systemImage: model.examTimerRunning ? "pause" : "play") {
+                    model.toggleExamTimer()
+                }
+                if model.activeQuestionElapsedSeconds > 0 {
+                    Button("Reset timer for Q\(model.currentQuestion ?? 1)", systemImage: "arrow.counterclockwise", role: .destructive) {
+                        model.resetExamTimer()
+                    }
+                }
+                Divider()
+                Button("Edit paper details…", systemImage: "tag") {
+                    showingPastPaperMeta = true
+                }
+            }
+
+            if !model.examTimerRunning && model.activeQuestionElapsedSeconds > 0 {
+                Button {
+                    model.resetExamTimer()
+                } label: {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.ink2)
+                        .frame(width: 26, height: 26)
+                        .background(Theme.surface2, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Reset timer")
+            }
+        }
+    }
+
+    /// Example sheets and past papers: answer format, theory cards, question cropping, and paper details.
     private var sheetMenu: some View {
-        Menu {
+        let noun = model.isPastPaper ? "paper" : "sheet"
+        return Menu {
             Section("Answer format") {
                 ForEach(AnswerFormat.allCases, id: \.self) { format in
                     Button {
@@ -251,14 +316,31 @@ private struct EditorScreen: View {
                     if let q = model.currentQuestion { theoryTarget = .question(q) }
                 }
                 .disabled(model.currentQuestion == nil)
-                Button("For whole sheet", systemImage: "rectangle.stack") {
+                Button("For whole \(noun)", systemImage: "rectangle.stack") {
                     theoryTarget = .wholeSheet
+                }
+            }
+            if model.isPastPaper {
+                Divider()
+                Section("Exam practice") {
+                    Button(model.examTimerRunning ? "Pause timer" : "Start timer", systemImage: model.examTimerRunning ? "pause.circle" : "timer") {
+                        model.toggleExamTimer()
+                    }
+                    .disabled(model.currentQuestion == nil)
+                    if model.activeQuestionElapsedSeconds > 0 {
+                        Button("Reset question timer", systemImage: "arrow.counterclockwise") {
+                            model.resetExamTimer()
+                        }
+                    }
+                    Button("Edit paper details…", systemImage: "tag") {
+                        showingPastPaperMeta = true
+                    }
                 }
             }
             Divider()
             Button("Select or edit questions…", systemImage: "scissors") { showingQuestionEditor = true }
         } label: {
-            Label("Sheet", systemImage: "list.number")
+            Label(model.isPastPaper ? "Paper" : "Sheet", systemImage: model.isPastPaper ? "graduationcap" : "list.number")
         }
     }
 

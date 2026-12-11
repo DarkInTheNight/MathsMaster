@@ -87,6 +87,12 @@ extension DocumentManifest {
             if let last = info.lastQuestion, let target = deletedMergeTargets[last] {
                 info.lastQuestion = target
             }
+            if var meta = pastPaperMeta {
+                for (oldQ, target) in deletedMergeTargets {
+                    meta.removeQuestion(oldQ, mergingInto: target)
+                }
+                pastPaperMeta = meta
+            }
         }
 
         // 2. Simultaneously remap question numbers so reorders/swaps keep answers & statuses attached.
@@ -96,6 +102,10 @@ extension DocumentManifest {
             for i in info.printPages.indices { info.printPages[i].question = info.printPages[i].question.map(remap) }
             for i in info.questions.indices { info.questions[i].number = remap(info.questions[i].number) }
             info.lastQuestion = info.lastQuestion.map(remap)
+            if var meta = pastPaperMeta {
+                meta.remapQuestions(remap)
+                pastPaperMeta = meta
+            }
         }
 
         // 3. Drop deleted questions (after their pages were merged or cleared) and any untouched single placeholder.
@@ -103,6 +113,12 @@ extension DocumentManifest {
         if !deletedNumbers.isEmpty {
             let deletedAfterMap = Set(deletedNumbers.filter { renumberMap[$0] == nil })
             info.questions.removeAll { deletedAfterMap.contains($0.number) && !bandNumbers.contains($0.number) }
+            if var meta = pastPaperMeta {
+                for q in deletedAfterMap where !bandNumbers.contains(q) && deletedMergeTargets[q] == nil {
+                    meta.removeQuestion(q)
+                }
+                pastPaperMeta = meta
+            }
         }
         if !bandNumbers.isEmpty,
            info.questions.count == 1,
@@ -187,6 +203,10 @@ extension DocumentManifest {
         info.layout = layout
         info.questions.removeAll { $0.number == number }
         if info.lastQuestion == number { info.lastQuestion = target }
+        if var meta = pastPaperMeta {
+            meta.removeQuestion(number, mergingInto: target)
+            pastPaperMeta = meta
+        }
         info.syncQuestions()
         sheet = info
         // Keep the pages of one question together, in question order.
@@ -217,6 +237,10 @@ extension DocumentManifest {
         if var layout = info.layout {
             layout.renumber(map)
             info.layout = layout
+        }
+        if var meta = pastPaperMeta {
+            meta.remapQuestions(map)
+            pastPaperMeta = meta
         }
         sheet = info
     }

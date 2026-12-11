@@ -1,14 +1,21 @@
 import Foundation
 
 enum DocumentKind: String, Codable, CaseIterable, Hashable, Sendable {
-    case lectureNotes, exampleSheet, notebook
+    case lectureNotes, exampleSheet, pastPaper, notebook
 
     var displayName: String {
         switch self {
         case .lectureNotes: return "Lecture notes"
         case .exampleSheet: return "Example sheet"
+        case .pastPaper: return "Past paper"
         case .notebook: return "Notebook"
         }
+    }
+
+    /// True for documents backed by a question PDF with cropped question panels and answer pages
+    /// (example sheets and past papers).
+    var isQuestionDocument: Bool {
+        self == .exampleSheet || self == .pastPaper
     }
 }
 
@@ -33,8 +40,10 @@ struct DocumentManifest: Codable, Hashable, Identifiable, Sendable {
     var bookmarks: [Bookmark] = []
     var tags: [String] = []
     var lastPosition: PagePosition?
-    /// Example sheets only.
+    /// Example sheets and past papers.
     var sheet: ExampleSheetInfo?
+    /// Past papers only (exam year, paper, section, timed practice, Tripos α/β grading).
+    var pastPaperMeta: PastPaperMeta? = nil
     var createdAt: Date
     var updatedAt: Date
 

@@ -62,6 +62,7 @@ struct SidebarView: View {
                     navRow("All documents", systemImage: "doc.on.doc", item: .allDocuments)
                     navRow("Notebooks", systemImage: "book.closed", item: .notebooks)
                     navRow("Example sheets", systemImage: "list.number", item: .exampleSheets)
+                    navRow("Past papers", systemImage: "graduationcap", item: .pastPapers)
 
                     Divider()
                         .padding(.horizontal, 10)

@@ -9,7 +9,7 @@ struct AnswerFormatChooser: View {
         ScrollView {
             VStack(spacing: 26) {
                 VStack(spacing: 8) {
-                    Text("How will you answer this sheet?")
+                    Text(model.isPastPaper ? "How will you work through this paper?" : "How will you answer this sheet?")
                         .font(.largeTitle.bold())
                         .multilineTextAlignment(.center)
                     if model.isDetectingQuestions {
@@ -42,8 +42,9 @@ struct AnswerFormatChooser: View {
     }
 
     private var foundLine: String {
+        let noun = model.isPastPaper ? "paper" : "sheet"
         let found = model.layout?.questionNumbers.count ?? 0
-        if found > 0 { return "\(model.document.title): found \(found) question\(found == 1 ? "" : "s") on the sheet." }
+        if found > 0 { return "\(model.document.title): found \(found) question\(found == 1 ? "" : "s") on the \(noun)." }
         return "\(model.document.title): no questions were found automatically; you can drag to mark them in a moment."
     }
 

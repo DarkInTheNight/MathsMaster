@@ -12,7 +12,7 @@ struct DocumentListView: View {
             VStack(alignment: .leading, spacing: 30) {
                 let courses = library.manifest.courses.filter { !$0.archived }
                 ForEach(courses) { course in
-                    let documents = (library.documentsByCourse[course.id] ?? []).filter { kind == nil || $0.kind == kind }
+                    let documents = kind.map { library.documents(in: course, kind: $0) } ?? (library.documentsByCourse[course.id] ?? [])
                     if !documents.isEmpty {
                         VStack(alignment: .leading, spacing: 14) {
                             CourseRow(course: course).font(.title3.bold())

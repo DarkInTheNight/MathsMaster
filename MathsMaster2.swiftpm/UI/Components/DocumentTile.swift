@@ -44,11 +44,20 @@ struct DocumentTile: View {
         switch document.kind {
         case .lectureNotes: return "doc.richtext"
         case .exampleSheet: return "list.number"
+        case .pastPaper: return "graduationcap"
         case .notebook: return "pencil.and.scribble"
         }
     }
 
     private var meta: String {
+        if document.kind == .pastPaper {
+            var parts: [String] = []
+            if let badge = document.pastPaperMeta?.badgeText { parts.append(badge) }
+            if let summary = PastPaperRevision.progressSummary(sheet: document.sheet, meta: document.pastPaperMeta) {
+                parts.append(summary)
+            }
+            if !parts.isEmpty { return parts.joined(separator: " · ") }
+        }
         var parts = ["\(document.pageCount) page\(document.pageCount == 1 ? "" : "s")"]
         if let sheet = document.sheet {
             if !sheet.questions.isEmpty {

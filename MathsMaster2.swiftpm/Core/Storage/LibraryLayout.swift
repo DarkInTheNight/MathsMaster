@@ -37,16 +37,18 @@ enum LibraryLayout {
     /// Top-level folders created in a new library.
     static let standardDirectories = [coursesDir, reviewsDir, importDir, jobsDir, exportsDir, logsDir, aiDir, trashDir]
 
-    /// The three shelves of a course, as folders.
+    /// The four shelves of a course, as folders.
     enum Shelf: String, CaseIterable, Hashable, Sendable {
         case lectureNotes = "Lecture notes"
         case exampleSheets = "Example sheets"
+        case pastPapers = "Past papers"
         case notebooks = "Notebooks"
 
         var kind: DocumentKind {
             switch self {
             case .lectureNotes: return .lectureNotes
             case .exampleSheets: return .exampleSheet
+            case .pastPapers: return .pastPaper
             case .notebooks: return .notebook
             }
         }
@@ -55,6 +57,7 @@ enum LibraryLayout {
             switch kind {
             case .lectureNotes: self = .lectureNotes
             case .exampleSheet: self = .exampleSheets
+            case .pastPaper: self = .pastPapers
             case .notebook: self = .notebooks
             }
         }
@@ -68,7 +71,7 @@ enum LibraryLayout {
     static func manifestFolderName(kind: DocumentKind, fileName: String) -> String {
         switch kind {
         case .lectureNotes: return fileName + pdfSidecarSuffix                      // "LA notes.pdf.ink"
-        case .exampleSheet: return stripExtension(fileName) + "." + sheetExtension   // "Sheet 3.sheet"
+        case .exampleSheet, .pastPaper: return stripExtension(fileName) + "." + sheetExtension   // "Sheet 3.sheet"
         case .notebook: return fileName.hasSuffix("." + notebookExtension) ? fileName : fileName + "." + notebookExtension
         }
     }
