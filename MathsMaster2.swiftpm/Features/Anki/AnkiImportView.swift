@@ -69,16 +69,20 @@ struct AnkiImportView: View {
             Panel { HStack { ProgressView(); Text("Checking the server…").foregroundStyle(Theme.ink2) } }
         case .notConfigured:
             Panel {
-                Label("Server not connected", systemImage: "wifi.slash").font(.headline)
-                Text("Importing goes through your VPS, which unpacks the Anki file and keeps the review history. Add the server address and token in Settings › Server first.")
-                    .foregroundStyle(Theme.ink2)
-                Button("Check again") { Task { await controller.checkServer(connection: connection) } }.buttonStyle(.bordered)
+                VStack(alignment: .leading, spacing: 10) {
+                    Label("Server not connected", systemImage: "wifi.slash").font(.headline)
+                    Text("Importing goes through your VPS, which unpacks the Anki file and keeps the review history. Add the server address and token in Settings › Server first.")
+                        .foregroundStyle(Theme.ink2)
+                    Button("Check again") { Task { await controller.checkServer(connection: connection) } }.buttonStyle(.bordered)
+                }
             }
         case .failed(let message):
             Panel {
-                Label("Can't reach the server", systemImage: "exclamationmark.triangle").font(.headline).foregroundStyle(Theme.again)
-                Text(message).foregroundStyle(Theme.ink2)
-                Button("Try again") { Task { await controller.checkServer(connection: connection) } }.buttonStyle(.bordered)
+                VStack(alignment: .leading, spacing: 10) {
+                    Label("Can't reach the server", systemImage: "exclamationmark.triangle").font(.headline).foregroundStyle(Theme.again)
+                    Text(message).foregroundStyle(Theme.ink2)
+                    Button("Try again") { Task { await controller.checkServer(connection: connection) } }.buttonStyle(.bordered)
+                }
             }
         case .ready(let version, let claude):
             Label(claude ? "Server connected (v\(version))" : "Server connected (v\(version)). Claude isn't signed in there, but importing doesn't need it.",
@@ -93,12 +97,14 @@ struct AnkiImportView: View {
 
     private var idlePanel: some View {
         Panel {
-            Text("Bring in an Anki deck").font(.title3.bold())
-            Text("Pick an .apkg or .colpkg exported from Anki (include scheduling information). Your cards, images and full review history come across, and FSRS carries on where Anki left off. Importing the same file again never duplicates cards.")
-                .foregroundStyle(Theme.ink2)
-            Button { picking = true } label: { Label("Choose Anki file…", systemImage: "doc.badge.plus") }
-                .buttonStyle(.borderedProminent)
-                .disabled(!serverReady || library.fileStore == nil)
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Bring in an Anki deck").font(.title3.bold())
+                Text("Pick an .apkg or .colpkg exported from Anki (include scheduling information). Your cards, images and full review history come across, and FSRS carries on where Anki left off. Importing the same file again never duplicates cards.")
+                    .foregroundStyle(Theme.ink2)
+                Button { picking = true } label: { Label("Choose Anki file…", systemImage: "doc.badge.plus") }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!serverReady || library.fileStore == nil)
+            }
         }
     }
 
@@ -117,20 +123,24 @@ struct AnkiImportView: View {
 
     private func busyPanel(title: String, detail: String, fraction: Double?, allowCancel: Bool) -> some View {
         Panel {
-            Text(title).font(.title3.bold())
-            if let fraction { ProgressView(value: fraction) } else { ProgressView() }
-            Text(detail).foregroundStyle(Theme.ink2)
-            if allowCancel {
-                Button("Cancel", role: .cancel) { controller.cancel() }.buttonStyle(.bordered)
+            VStack(alignment: .leading, spacing: 10) {
+                Text(title).font(.title3.bold())
+                if let fraction { ProgressView(value: fraction) } else { ProgressView() }
+                Text(detail).foregroundStyle(Theme.ink2)
+                if allowCancel {
+                    Button("Cancel", role: .cancel) { controller.cancel() }.buttonStyle(.bordered)
+                }
             }
         }
     }
 
     private func failedPanel(_ message: String) -> some View {
         Panel {
-            Label("Import didn't finish", systemImage: "xmark.octagon").font(.headline).foregroundStyle(Theme.again)
-            Text(message).foregroundStyle(Theme.ink2)
-            Button("Start again") { controller.reset(); Task { await controller.checkServer(connection: connection) } }.buttonStyle(.bordered)
+            VStack(alignment: .leading, spacing: 10) {
+                Label("Import didn't finish", systemImage: "xmark.octagon").font(.headline).foregroundStyle(Theme.again)
+                Text(message).foregroundStyle(Theme.ink2)
+                Button("Start again") { controller.reset(); Task { await controller.checkServer(connection: connection) } }.buttonStyle(.bordered)
+            }
         }
     }
 
@@ -233,26 +243,28 @@ private struct DonePanel: View {
 
     var body: some View {
         Panel {
-            Label(headline, systemImage: "checkmark.seal").font(.title3.bold()).foregroundStyle(Theme.good)
-            row("Cards added", summary.cardsAdded)
-            if summary.cardsAlreadyThere > 0 { row("Already in your library", summary.cardsAlreadyThere) }
-            if summary.cardsDeletedLocally > 0 { row("Skipped (you deleted them earlier)", summary.cardsDeletedLocally) }
-            if summary.cardsSkipped > 0 { row("Skipped (decks you left out, unreadable)", summary.cardsSkipped) }
-            Divider()
-            row("Reviews added", summary.reviewsAdded)
-            if summary.reviewsAlreadyThere > 0 { row("Reviews already stored", summary.reviewsAlreadyThere) }
-            if summary.reviewsSkipped > 0 { row("Reviews skipped", summary.reviewsSkipped) }
-            Divider()
-            row("Images stored", summary.mediaStored)
-            if summary.mediaFailed > 0 { row("Images that couldn't be fetched", summary.mediaFailed) }
-            if summary.cardsWithoutHistory > 0 {
-                Text("\(summary.cardsWithoutHistory) cards were scheduled in Anki but the file has no review history for them, so they start as new.")
-                    .font(.footnote).foregroundStyle(Theme.ink2)
-            }
-            let perCourse = summary.cardsPerCourse.compactMap { id, n in courses.first { $0.id == id }.map { ($0.name, n) } }.sorted { $0.0 < $1.0 }
-            if !perCourse.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Label(headline, systemImage: "checkmark.seal").font(.title3.bold()).foregroundStyle(Theme.good)
+                row("Cards added", summary.cardsAdded)
+                if summary.cardsAlreadyThere > 0 { row("Already in your library", summary.cardsAlreadyThere) }
+                if summary.cardsDeletedLocally > 0 { row("Skipped (you deleted them earlier)", summary.cardsDeletedLocally) }
+                if summary.cardsSkipped > 0 { row("Skipped (decks you left out, unreadable)", summary.cardsSkipped) }
                 Divider()
-                ForEach(perCourse, id: \.0) { name, n in row(name, n) }
+                row("Reviews added", summary.reviewsAdded)
+                if summary.reviewsAlreadyThere > 0 { row("Reviews already stored", summary.reviewsAlreadyThere) }
+                if summary.reviewsSkipped > 0 { row("Reviews skipped", summary.reviewsSkipped) }
+                Divider()
+                row("Images stored", summary.mediaStored)
+                if summary.mediaFailed > 0 { row("Images that couldn't be fetched", summary.mediaFailed) }
+                if summary.cardsWithoutHistory > 0 {
+                    Text("\(summary.cardsWithoutHistory) cards were scheduled in Anki but the file has no review history for them, so they start as new.")
+                        .font(.footnote).foregroundStyle(Theme.ink2)
+                }
+                let perCourse = summary.cardsPerCourse.compactMap { id, n in courses.first { $0.id == id }.map { ($0.name, n) } }.sorted { $0.0 < $1.0 }
+                if !perCourse.isEmpty {
+                    Divider()
+                    ForEach(perCourse, id: \.0) { name, n in row(name, n) }
+                }
             }
         }
     }
