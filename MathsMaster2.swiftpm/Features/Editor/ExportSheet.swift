@@ -7,6 +7,7 @@ struct ExportSheet: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage(editorHandInNameKey) private var name = ""
     @State private var options = ExportOptions()
+    @State private var pageCount = 0
     @State private var working = false
     @State private var result: EditorModel.ExportResult?
 
@@ -66,7 +67,11 @@ struct ExportSheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } }
             }
-            .onChange(of: options) { result = nil }
+            .onAppear { refreshPageCount() }
+            .onChange(of: options) {
+                result = nil
+                refreshPageCount()
+            }
         }
     }
 
@@ -78,8 +83,8 @@ struct ExportSheet: View {
         }
     }
 
-    private var pageCount: Int {
-        sheetFormat == nil ? model.pageIndices(for: options).count : model.sheetEntries(for: options).count
+    private func refreshPageCount() {
+        pageCount = sheetFormat == nil ? model.pageIndices(for: options).count : model.sheetEntries(for: options).count
     }
 
     // MARK: Lecture notes, notebooks

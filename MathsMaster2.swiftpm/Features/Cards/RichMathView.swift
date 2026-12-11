@@ -66,7 +66,7 @@ struct RichMathView: View {
     }
 }
 
-/// Low-level `WKWebView` wrapper shared by `RichMathView`, `CardWebView`, and `RichHTMLView`.
+/// Low-level `WKWebView` wrapper shared by `RichMathView` and `CardWebView`.
 /// Loads the offline MathJax shell once and pushes content updates via `setContent(...)`.
 struct RichMathWebView: UIViewRepresentable {
     var content: String

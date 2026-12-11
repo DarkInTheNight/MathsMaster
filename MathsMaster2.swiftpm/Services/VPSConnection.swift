@@ -26,7 +26,7 @@ final class VPSConnection {
     private(set) var testState: TestState = .idle
     private(set) var lastTested: Date?
     /// Builds the transport for new clients (tests and previews swap in a mock).
-    @ObservationIgnored var transportFactory: @Sendable () -> VPSTransport = { URLSessionTransport() }
+    @ObservationIgnored var transportFactory: @Sendable () -> VPSTransport = { URLSessionTransport.shared }
 
     private init() {
         urlText = UserDefaults.standard.string(forKey: Self.urlKey) ?? ""

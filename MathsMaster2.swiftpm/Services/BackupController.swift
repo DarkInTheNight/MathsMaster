@@ -98,6 +98,10 @@ final class BackupController {
             let first = report.failures[0]
             record(error: "\(report.failures.count) file(s) couldn't be uploaded, e.g. \(first.path): \(first.message)")
         }
+        if !report.skippedConflicts.isEmpty {
+            let sample = report.skippedConflicts.prefix(5).joined(separator: ", ")
+            AppLog.shared.info("Backup skipped \(report.skippedConflicts.count) iCloud conflict copy/copies: \(sample)")
+        }
         AppLog.shared.info("Backup: \(report.summary)")
     }
 

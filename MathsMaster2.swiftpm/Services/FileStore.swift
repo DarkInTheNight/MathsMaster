@@ -28,6 +28,27 @@ actor FileStore {
         FileManager.default.fileExists(atPath: url.path)
     }
 
+    /// True when `url` is evicted in iCloud Drive (present only as `.<name>.icloud`).
+    /// Triggers `startDownloadingUbiquitousItem` so iCloud brings the file back.
+    func isEvictedPlaceholder(_ url: URL) -> Bool {
+        let fm = FileManager.default
+        guard !fm.fileExists(atPath: url.path) else { return false }
+        let placeholder = LibraryLayout.iCloudPlaceholderURL(for: url)
+        guard fm.fileExists(atPath: placeholder.path) else { return false }
+        try? fm.startDownloadingUbiquitousItem(at: url)
+        return true
+    }
+
+    /// True if `url` exists locally or as an evicted iCloud placeholder (`.<name>.icloud`).
+    func existsOrEvicted(_ url: URL) -> Bool {
+        exists(url) || isEvictedPlaceholder(url)
+    }
+
+    /// Opens an existing library or creates a new one under file coordination (off `@MainActor`).
+    func openOrCreateLibrary() throws -> (manifest: LibraryManifest, created: Bool) {
+        try LibraryBootstrap.openOrCreate(root: root)
+    }
+
     func readData(at url: URL) throws -> Data {
         var coordinationError: NSError?
         var result: Result<Data, Error> = .failure(CocoaError(.fileReadUnknown))
@@ -115,6 +136,38 @@ actor FileStore {
         if let writeError { throw writeError }
     }
 
+    /// Appends to a log file, rotating `<name>` → `<name>.1` once it would exceed `maxBytes`
+    /// so logs stay bounded on disk and in iCloud Drive.
+    func appendRotating(_ data: Data, to url: URL, maxBytes: Int) throws {
+        try ensureDirectory(url.deletingLastPathComponent())
+        let fm = FileManager.default
+        if let attrs = try? fm.attributesOfItem(atPath: url.path),
+           let size = attrs[.size] as? NSNumber,
+           size.intValue > 0,
+           size.intValue + data.count > maxBytes {
+            let rotated = url.appendingPathExtension("1")
+            var coordinationError: NSError?
+            var rotateError: Error?
+            NSFileCoordinator(filePresenter: nil).coordinate(
+                writingItemAt: url, options: .forMoving,
+                writingItemAt: rotated, options: .forReplacing,
+                error: &coordinationError
+            ) { from, to in
+                do {
+                    if fm.fileExists(atPath: to.path) { try fm.removeItem(at: to) }
+                    try fm.moveItem(at: from, to: to)
+                } catch {
+                    rotateError = error
+                }
+            }
+            if coordinationError != nil || rotateError != nil {
+                try writeData(data, to: url)
+                return
+            }
+        }
+        try append(data, to: url)
+    }
+
     /// Copies a file into the library (e.g. an imported PDF), picking a free name. Returns the destination.
     func importFile(from source: URL, into directory: URL, preferredName: String? = nil) throws -> URL {
         try ensureDirectory(directory)
@@ -134,7 +187,7 @@ actor FileStore {
     func moveToTrash(_ url: URL) throws {
         let trash = self.url(LibraryLayout.trashDir)
         try ensureDirectory(trash)
-        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        let stamp = Date().ISO8601Format().replacingOccurrences(of: ":", with: "-")
         let destination = freeURL(in: trash, name: "\(stamp) \(url.lastPathComponent)")
         try Self.coordinatedMove(url, destination)
     }

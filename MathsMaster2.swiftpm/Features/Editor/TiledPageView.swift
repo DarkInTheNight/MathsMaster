@@ -40,21 +40,36 @@ final class TiledPageView: UIView {
         super.init(frame: CGRect(origin: .zero, size: source.size))
         isUserInteractionEnabled = false
         isOpaque = true
-        let screenScale = UIScreen.main.scale
-        tileLayer.tileSize = CGSize(width: 512 * screenScale, height: 512 * screenScale)
+        applyDisplayScale(traitCollection.displayScale)
         // 2^4 = 16× magnified detail covers 400 % zoom on a 2× screen with headroom.
         tileLayer.levelsOfDetail = 6
         tileLayer.levelsOfDetailBias = 4
-        tileLayer.contentsScale = screenScale
         layer.shadowColor = UIColor.black.cgColor
         layer.shadowOpacity = 0.12
         layer.shadowRadius = 3
         layer.shadowOffset = CGSize(width: 0, height: 1)
         layer.shadowPath = UIBezierPath(rect: bounds).cgPath
+        registerForTraitChanges([UITraitDisplayScale.self]) { (view: TiledPageView, _) in
+            view.applyDisplayScale(view.traitCollection.displayScale)
+        }
         setSource(source)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : (window?.windowScene?.screen.scale ?? 2)
+        applyDisplayScale(scale)
+    }
+
+    private func applyDisplayScale(_ rawScale: CGFloat) {
+        let scale = rawScale > 0 ? rawScale : 2
+        let tileSize = CGSize(width: 512 * scale, height: 512 * scale)
+        guard tileLayer.contentsScale != scale || tileLayer.tileSize != tileSize else { return }
+        tileLayer.tileSize = tileSize
+        tileLayer.contentsScale = scale
+    }
 
     func setSource(_ source: PageBackgroundSource) {
         tileLayer.source = source

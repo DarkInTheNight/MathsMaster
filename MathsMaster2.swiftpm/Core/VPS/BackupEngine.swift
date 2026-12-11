@@ -6,6 +6,36 @@ enum BackupRules {
     /// Top-level folders that are generated or per-install noise.
     static let excludedTopLevel: Set<String> = ["Logs", "Exports"]
 
+    private static let canonicalLibraryFiles: [String] = [
+        LibraryLayout.manifestFile,
+        LibraryLayout.settingsFile,
+        LibraryLayout.devicesFile,
+        LibraryLayout.courseFile,
+        LibraryLayout.deckFile,
+        LibraryLayout.documentManifestFile,
+        "card-guidelines.md",
+        LibraryLayout.aiInstructionsFile,
+    ]
+
+    /// True when a relative path refers to an iCloud conflict copy of an app-managed file
+    /// (e.g. `library(1).json`, `cards (1).json`, `cards 2.json`, `document(1).json`, `<uuid> 2.drawing`,
+    /// `2026-11(1).jsonl`). User-named PDFs like `Sheet 2.pdf` or `Notes (1).pdf` are not flagged.
+    static func isConflictCopy(_ path: String) -> Bool {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard let name = parts.last else { return false }
+        if canonicalLibraryFiles.contains(where: { DeckMerge.isConflictCopy(fileName: name, of: $0) }) {
+            return true
+        }
+        let ext = (name as NSString).pathExtension.lowercased()
+        if ext == LibraryLayout.drawingExtension || ext == "jsonl" {
+            return DeckMerge.hasConflictSuffix(LibraryLayout.stripExtension(name))
+        }
+        if ext == "json", parts.count >= 2, (parts[parts.count - 2] == "jobs" || parts[parts.count - 2] == LibraryLayout.threadsDir) {
+            return DeckMerge.hasConflictSuffix(LibraryLayout.stripExtension(name))
+        }
+        return false
+    }
+
     /// `path` is library-relative with "/" separators.
     static func shouldUpload(_ path: String) -> Bool {
         let parts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
@@ -14,6 +44,7 @@ enum BackupRules {
         // Hidden names cover .DS_Store, .trash/, .open-<install> heartbeats and iCloud placeholders.
         if parts.contains(where: { $0.hasPrefix(".") }) { return false }
         if name.hasSuffix("~") || name.hasSuffix(".tmp") || name.hasSuffix(".icloud") { return false }
+        if isConflictCopy(path) { return false }
         return true
     }
 
@@ -72,6 +103,8 @@ struct BackupReport: Hashable, Sendable {
     var skipped = 0
     /// iCloud files that weren't on the device yet (a download was requested); they're picked up next run.
     var notDownloaded = 0
+    /// iCloud conflict copies skipped instead of being uploaded to the mirror.
+    var skippedConflicts: [String] = []
     var bytesUploaded: Int64 = 0
     var failures: [Failure] = []
     var finished = Date()
@@ -142,9 +175,10 @@ actor BackupEngine {
 
     /// Lists the uploadable files under the root. iCloud placeholders are counted and asked to download.
     /// Walks directories by name (no path-prefix arithmetic, so symlinked temp/iCloud paths can't confuse it).
-    func scan() -> (files: [BackupLocalFile], notDownloaded: Int) {
+    func scan() -> (files: [BackupLocalFile], notDownloaded: Int, skippedConflicts: [String]) {
         var files: [BackupLocalFile] = []
         var notDownloaded = 0
+        var skippedConflicts: [String] = []
         let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
         var stack: [(url: URL, relative: String)] = [(root, "")]
         while let (directory, prefix) = stack.popLast() {
@@ -164,13 +198,17 @@ actor BackupEngine {
                     stack.append((url, relative))
                 } else if values?.isRegularFile == true {
                     let path = relative.precomposedStringWithCanonicalMapping
+                    if BackupRules.isConflictCopy(path) {
+                        skippedConflicts.append(path)
+                        continue
+                    }
                     guard BackupRules.shouldUpload(path) else { continue }
                     files.append(BackupLocalFile(path: path, url: url, size: Int64(values?.fileSize ?? 0),
                                                  modified: values?.contentModificationDate ?? Date(timeIntervalSince1970: 0)))
                 }
             }
         }
-        return (files, notDownloaded)
+        return (files, notDownloaded, skippedConflicts.sorted())
     }
 
     /// Runs one backup pass. Throws for problems that make continuing pointless (offline, unauthorised, timeout);
@@ -178,9 +216,10 @@ actor BackupEngine {
     func run(progress: @escaping @Sendable (BackupProgress) -> Void = { _ in }) async throws -> BackupReport {
         var report = BackupReport()
         progress(BackupProgress(phase: .scanning, done: 0, total: 0, currentPath: nil))
-        let (files, notDownloaded) = scan()
+        let (files, notDownloaded, skippedConflicts) = scan()
         report.scanned = files.count
         report.notDownloaded = notDownloaded
+        report.skippedConflicts = skippedConflicts
 
         let manifest = try await client.manifest()
         var remote: [String: String] = [:]

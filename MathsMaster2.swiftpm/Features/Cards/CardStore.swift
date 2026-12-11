@@ -15,6 +15,8 @@ final class CardStore {
     private(set) var desiredRetention = 0.9
     @ObservationIgnored private var schedulers: [UUID: DeckScheduler] = [:]
     @ObservationIgnored private var deckFiles: [UUID: DeckFile] = [:]
+    /// Courses whose existing/evicted `cards.json` failed to read during `load`: never overwrite them on disk.
+    @ObservationIgnored private var unreadableDecks: Set<UUID> = []
     @ObservationIgnored private weak var library: LibraryStore?
 
     var fsrs: FSRS { FSRS(FSRSParameters(desiredRetention: desiredRetention)) }
@@ -31,11 +33,23 @@ final class CardStore {
         var all: [Card] = []
         deckFiles = [:]
         schedulers = [:]
+        unreadableDecks = []
         for course in library.manifest.courses {
             guard let url = library.deckURL(course) else { continue }
             let folder = url.deletingLastPathComponent()
-            var deck = (try? await store.readJSON(DeckFile.self, at: url)) ?? DeckFile(courseID: course.id, cards: [])
-            // iCloud conflict copies (cards 2.json): merge card by card, then delete the copy.
+            var deck: DeckFile
+            if await store.existsOrEvicted(url) {
+                do {
+                    deck = try await store.readJSON(DeckFile.self, at: url)
+                } catch {
+                    AppLog.shared.error("Couldn't read deck for \(course.name) (refusing to overwrite): \(error.localizedDescription)")
+                    unreadableDecks.insert(course.id)
+                    continue
+                }
+            } else {
+                deck = DeckFile(courseID: course.id, cards: [])
+            }
+            // iCloud conflict copies (cards 2.json, cards(1).json, cards (1).json): merge card by card, then trash the copy.
             for item in (try? await store.listDirectory(folder)) ?? [] where DeckMerge.isConflictCopy(fileName: item.lastPathComponent) {
                 if let other = try? await store.readJSON(DeckFile.self, at: item) {
                     deck = DeckMerge.merge(deck, other)
@@ -147,6 +161,14 @@ final class CardStore {
     private func writeDeck(_ courseID: UUID) async {
         guard let library, let store = library.fileStore, let course = library.manifest.course(courseID),
               let url = library.deckURL(course) else { return }
+        if unreadableDecks.contains(courseID) {
+            AppLog.shared.error("Refusing to overwrite \(course.name) cards.json: existing deck failed to read")
+            return
+        }
+        if deckFiles[courseID] == nil, await store.existsOrEvicted(url) {
+            AppLog.shared.error("Refusing to overwrite \(course.name) cards.json: existing deck has not been loaded")
+            return
+        }
         var deck = deckFiles[courseID] ?? DeckFile(courseID: courseID, cards: [])
         deck.cards = DeckMerge.purgeTombstones(cards.filter { $0.courseID == courseID })
         deckFiles[courseID] = deck

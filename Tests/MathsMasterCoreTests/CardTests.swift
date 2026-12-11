@@ -127,7 +127,16 @@ struct CardTests {
         a.deletedAt = Self.t0.addingTimeInterval(120)
         #expect(DeckMerge.merge([a], [b])[0].isDeleted)
         #expect(DeckMerge.isConflictCopy(fileName: "cards 2.json"))
+        #expect(DeckMerge.isConflictCopy(fileName: "cards 12.json"))
+        #expect(DeckMerge.isConflictCopy(fileName: "cards(1).json"))
+        #expect(DeckMerge.isConflictCopy(fileName: "cards (1).json"))
+        #expect(DeckMerge.isConflictCopy(fileName: "cards (23).json"))
         #expect(!DeckMerge.isConflictCopy(fileName: "cards.json"))
+        #expect(!DeckMerge.isConflictCopy(fileName: "cards ().json"))
+        #expect(!DeckMerge.isConflictCopy(fileName: "cards (a).json"))
+        #expect(!DeckMerge.isConflictCopy(fileName: "cards backup.json"))
+        #expect(DeckMerge.isConflictCopy(fileName: "library(1).json", of: "library.json"))
+        #expect(DeckMerge.isConflictCopy(fileName: "document (2).json", of: "document.json"))
     }
 }
 

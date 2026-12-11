@@ -5,7 +5,8 @@ import PDFKit
 /// Immutable, so the tiled layers can draw it on background threads.
 final class PageBackgroundSource: @unchecked Sendable {
     enum Content {
-        case pdf(CGPDFPage)
+        /// A PDF page paired with its owning document's lock (CGPDFDocument is not thread-safe for concurrent draws).
+        case pdf(CGPDFPage, lock: NSLock)
         case template(PageTemplate)
         /// The PDF is missing or still downloading from iCloud.
         case missing
@@ -41,10 +42,10 @@ enum PageRenderer {
     static func draw(_ source: PageBackgroundSource, in ctx: CGContext, options: Options = Options(), clip: CGRect? = nil) {
         let rect = CGRect(origin: .zero, size: source.size)
         switch source.content {
-        case .pdf(let page):
+        case .pdf(let page, let lock):
             ctx.setFillColor(UIColor.white.cgColor)
             ctx.fill(rect)
-            drawPDFPage(page, in: ctx, size: source.size)
+            drawPDFPage(page, in: ctx, size: source.size, lock: lock)
         case .template(let template):
             let paper = paperColour(template.paper, forPrint: options.forPrint)
             ctx.setFillColor(paper.cgColor)
@@ -58,7 +59,9 @@ enum PageRenderer {
         }
     }
 
-    static func drawPDFPage(_ page: CGPDFPage, in ctx: CGContext, size: CGSize) {
+    static func drawPDFPage(_ page: CGPDFPage, in ctx: CGContext, size: CGSize, lock: NSLock? = nil) {
+        lock?.lock()
+        defer { lock?.unlock() }
         ctx.saveGState()
         ctx.translateBy(x: 0, y: size.height)
         ctx.scaleBy(x: 1, y: -1)
@@ -175,7 +178,12 @@ enum PageRenderer {
 /// resolves each page's background.
 @MainActor
 final class PDFSourceCache {
-    private var documents: [String: CGPDFDocument] = [:]
+    private struct LoadedPDF {
+        let document: CGPDFDocument
+        let lock = NSLock()
+    }
+
+    private var documents: [String: LoadedPDF] = [:]
     private var failed: Set<String> = []
     private let store: FileStore
     /// Lecture notes: if a page's PDF path no longer resolves (the course or file was renamed in
@@ -190,10 +198,10 @@ final class PDFSourceCache {
     func load(paths: Set<String>) async {
         for path in paths where documents[path] == nil && !failed.contains(path) {
             if let doc = await open(store.url(path)) {
-                documents[path] = doc
+                documents[path] = LoadedPDF(document: doc)
             } else if let fallbackPDF, let doc = await open(fallbackPDF) {
                 AppLog.shared.info("\(path) not found; using \(fallbackPDF.lastPathComponent)")
-                documents[path] = doc
+                documents[path] = LoadedPDF(document: doc)
             } else {
                 failed.insert(path)
             }
@@ -218,8 +226,8 @@ final class PDFSourceCache {
             return PageBackgroundSource(content: .template(template), size: size)
         case .pdf(let path, let index):
             // CGPDFDocument pages are 1-based.
-            if let cgPage = documents[path]?.page(at: index + 1) {
-                return PageBackgroundSource(content: .pdf(cgPage), size: size)
+            if let loaded = documents[path], let cgPage = loaded.document.page(at: index + 1) {
+                return PageBackgroundSource(content: .pdf(cgPage, lock: loaded.lock), size: size)
             }
             return PageBackgroundSource(content: .missing, size: size)
         }

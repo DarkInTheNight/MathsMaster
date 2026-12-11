@@ -74,15 +74,18 @@ final class LibraryStore {
     }
 
     /// "Create a new library": makes `parent/name` (or reopens it if it already exists) under the
-    /// parent's security-scoped access, then uses it. An existing library is opened, never overwritten.
+    /// parent's security-scoped access, verifies its bookmark resolves cleanly, then opens it.
+    /// An existing library is opened, never overwritten.
     func createLibrary(named name: String, in parent: URL) async {
         let scoped = parent.startAccessingSecurityScopedResource()
-        defer { if scoped { parent.stopAccessingSecurityScopedResource() } }
+        var keepParentScope = false
+        defer { if scoped && !keepParentScope { parent.stopAccessingSecurityScopedResource() } }
         do {
             let made = try LibraryFolderCreator.createFolder(named: name, in: parent)
             AppLog.shared.info(made.existed ? "Library folder already existed: opening it" : "Created library folder")
-            try location.save(pickedFolder: made.url)
-            await open(made.url)
+            let saved = try location.saveCreatedFolder(made.url, scopedParent: scoped ? parent : nil)
+            keepParentScope = saved.keepParentScope
+            await open(saved.url)
         } catch {
             AppLog.shared.error("Creating library folder failed: \(error)")
             phase = .failed("Couldn't create the library folder: \(error.localizedDescription)")
@@ -105,7 +108,7 @@ final class LibraryStore {
         AppLog.shared.attach(store)
         AppLog.shared.info("Opening library at \(root.path)")
         do {
-            let opened = try LibraryBootstrap.openOrCreate(root: root)
+            let opened = try await store.openOrCreateLibrary()
             manifest = opened.manifest
             if manifest.migrateCatalogue() {
                 AppLog.shared.info("Updated course names/terms to the 2025–26 catalogue")
@@ -257,8 +260,12 @@ final class LibraryStore {
             case .notebook:
                 for package in items where package.pathExtension == LibraryLayout.notebookExtension {
                     let manifestURL = package.appendingPathComponent(LibraryLayout.documentManifestFile)
-                    if let m = try? await store.readJSON(DocumentManifest.self, at: manifestURL) {
+                    _ = await store.existsOrEvicted(manifestURL)
+                    do {
+                        let m = try await store.readJSON(DocumentManifest.self, at: manifestURL)
                         found.append(summary(m, course: course, fileURL: package, manifestURL: manifestURL))
+                    } catch {
+                        AppLog.shared.error("Couldn't read notebook \(package.lastPathComponent): \(error.localizedDescription)")
                     }
                 }
             }
@@ -268,11 +275,20 @@ final class LibraryStore {
 
     private func summaryForPDF(_ pdf: URL, kind: DocumentKind, course: Course, store: FileStore) async -> DocumentSummary? {
         let folderName = LibraryLayout.manifestFolderName(kind: kind, fileName: pdf.lastPathComponent)
-        let manifestURL = pdf.deletingLastPathComponent()
-            .appendingPathComponent(folderName)
-            .appendingPathComponent(LibraryLayout.documentManifestFile)
-        if let m = try? await store.readJSON(DocumentManifest.self, at: manifestURL) {
-            return summary(m, course: course, fileURL: pdf, manifestURL: manifestURL)
+        let packageURL = pdf.deletingLastPathComponent().appendingPathComponent(folderName)
+        let manifestURL = packageURL.appendingPathComponent(LibraryLayout.documentManifestFile)
+        // Never overwrite an existing or iCloud-evicted document.json with a fresh UUID/manifest:
+        // that would orphan every pages/<pageID>.drawing file and wipe example-sheet bands.
+        let manifestExists = await store.existsOrEvicted(manifestURL)
+        let packageEvicted = await store.isEvictedPlaceholder(packageURL)
+        if manifestExists || packageEvicted {
+            do {
+                let m = try await store.readJSON(DocumentManifest.self, at: manifestURL)
+                return summary(m, course: course, fileURL: pdf, manifestURL: manifestURL)
+            } catch {
+                AppLog.shared.error("Couldn't read manifest for \(pdf.lastPathComponent) (skipping instead of overwriting): \(error.localizedDescription)")
+                return nil
+            }
         }
         do {
             let m = try await makeManifest(forPDF: pdf, kind: kind, store: store)

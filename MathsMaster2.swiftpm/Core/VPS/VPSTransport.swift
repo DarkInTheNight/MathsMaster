@@ -52,6 +52,10 @@ final class UploadProgressDelegate: NSObject, URLSessionTaskDelegate, @unchecked
 /// `URLSession`-backed transport. Never touches the main actor; errors are thrown as raw `URLError`s
 /// and mapped by `VPSClient`.
 struct URLSessionTransport: VPSTransport {
+    /// Shared transport reusing one ephemeral `URLSession` across clients (avoids leaking sessions during polling
+    /// and lets connections reuse TLS/HTTP-2).
+    static let shared = URLSessionTransport()
+
     let session: URLSession
 
     /// - Parameters: `protocolClasses` lets tests route traffic into a `URLProtocol` mock.

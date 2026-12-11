@@ -39,6 +39,8 @@ final class EditorModel {
     private(set) var isSwitching = false
     /// True while asking the VPS AI (or local fallback) to detect questions.
     private(set) var isDetectingQuestions = false
+    /// Cached flag: whether any per-question answer page has ink (avoids `splitDrawing()` in `View.body`).
+    private(set) var hasPerQuestionInk = false
 
     // The question panel (slim header). Remembered per install.
     enum PanelPosition: String { case top, side }
@@ -72,6 +74,8 @@ final class EditorModel {
     /// What is on disk for each page, so autosave only writes pages that changed.
     @ObservationIgnored private var savedDrawings: [UUID: PKDrawing] = [:]
     @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var inFlightSave: Task<Void, Never>?
+    @ObservationIgnored private var needsAnotherSave = false
     @ObservationIgnored private var manifestDirty = false
     @ObservationIgnored private var autoAppendTask: Task<Void, Never>?
     @ObservationIgnored private var runs = SheetRuns()
@@ -165,6 +169,7 @@ final class EditorModel {
         let zoom = manifest.lastPosition.map { CGFloat($0.zoom) } ?? 1
         currentPageIndex = startPage
         reloadCanvas(drawings: shownDrawings(), scrollTo: startPage, relativeZoom: zoom)
+        updateHasPerQuestionInk()
         phase = .ready
         library.noteOpened(document, pageIndex: startPage)
         if manifestDirty { await saveManifest() }
@@ -219,27 +224,55 @@ final class EditorModel {
         }
     }
 
-    /// Writes the pages whose ink changed. Encoding happens here on the main actor;
-    /// the coordinated, atomic writes happen on the FileStore actor.
+    /// Writes the pages whose ink changed, serialized so overlapping autosave / `flush()` calls
+    /// never race and overwrite newer strokes with older ones.
     func saveInk() async {
-        guard let store = library.fileStore, phase == .ready else { return }
-        let current = canvasController.splitDrawing()
-        var writes: [(UUID, Data)] = []
-        for (id, drawing) in current where drawing != (savedDrawings[id] ?? PKDrawing()) {
-            writes.append((id, drawing.dataRepresentation()))
-            savedDrawings[id] = drawing
+        guard library.fileStore != nil, phase == .ready else { return }
+        if let active = inFlightSave {
+            needsAnotherSave = true
+            await active.value
+            return
         }
-        hasUnsavedInk = false
-        for (id, data) in writes {
-            let url = document.pagesURL.appendingPathComponent(LibraryLayout.pageInkFileName(pageID: id))
-            do {
-                try await store.writeData(data, to: url)
-            } catch {
-                savedDrawings[id] = nil
-                hasUnsavedInk = true
-                AppLog.shared.error("Saving ink in \(document.title) failed: \(error.localizedDescription)")
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.runSerializedSaveInk()
+        }
+        inFlightSave = task
+        await task.value
+    }
+
+    private func runSerializedSaveInk() async {
+        defer { inFlightSave = nil }
+        repeat {
+            needsAnotherSave = false
+            guard let store = library.fileStore, phase == .ready else { return }
+            let current = canvasController.splitDrawing()
+            var writes: [(UUID, PKDrawing, Data)] = []
+            for (id, drawing) in current where drawing != (savedDrawings[id] ?? PKDrawing()) {
+                writes.append((id, drawing, drawing.dataRepresentation()))
+                savedDrawings[id] = drawing
             }
-        }
+            updateHasPerQuestionInk()
+            hasUnsavedInk = false
+            for (id, drawing, data) in writes {
+                let url = document.pagesURL.appendingPathComponent(LibraryLayout.pageInkFileName(pageID: id))
+                do {
+                    try await store.writeData(data, to: url)
+                } catch {
+                    if savedDrawings[id] == drawing { savedDrawings[id] = nil }
+                    hasUnsavedInk = true
+                    AppLog.shared.error("Saving ink in \(document.title) failed: \(error.localizedDescription)")
+                }
+            }
+        } while needsAnotherSave
+    }
+
+    /// Cancels in-flight background work (such as AI question detection) when the editor dismisses.
+    func cancelBackgroundTasks() {
+        aiDetectTask?.cancel()
+        aiDetectTask = nil
+        autoAppendTask?.cancel()
+        autoAppendTask = nil
     }
 
     /// Saves everything now (page change, backgrounding, closing).
@@ -310,6 +343,7 @@ final class EditorModel {
         let scrollIndex = target?(manifest) ?? currentID.flatMap { id in manifest.pages.firstIndex { $0.id == id } } ?? 0
         currentPageIndex = min(scrollIndex, max(0, manifest.pages.count - 1))
         reloadCanvas(drawings: drawings, scrollTo: currentPageIndex)
+        updateHasPerQuestionInk()
         manifestDirty = true
         Task {
             await sources?.load(paths: pdfPaths())
@@ -488,7 +522,7 @@ final class EditorModel {
             guard !Task.isCancelled, !rendered.isEmpty else { return }
 
             do {
-                let response = try await client.detectSheetQuestions(filename: filename, pages: rendered, timeout: 15)
+                let response = try await client.detectSheetQuestions(filename: filename, pages: rendered, timeout: 45)
                 guard !Task.isCancelled else { return }
                 let aiLayout = response.toSheetLayout(pageBands: pageBands)
                 guard !aiLayout.resolvedBands.isEmpty else { return }
@@ -497,6 +531,7 @@ final class EditorModel {
                 await self.applySheetEdit { $0.applyDetectedLayout(aiLayout) }
                 AppLog.shared.info("\(self.document.title): AI detected \(aiLayout.resolvedBands.count) questions")
             } catch {
+                guard !Task.isCancelled else { return }
                 AppLog.shared.info("\(self.document.title): AI sheet detection unavailable (\(error.localizedDescription)); keeping local layout")
             }
         }
@@ -634,6 +669,7 @@ final class EditorModel {
             installShownRun()
             currentPageIndex = 0
             reloadCanvas(drawings: shownDrawings(), scrollTo: 0)
+            updateHasPerQuestionInk()
             var sheet = manifest.sheet ?? ExampleSheetInfo()
             sheet.lastQuestion = number
             manifest.sheet = sheet
@@ -661,20 +697,32 @@ final class EditorModel {
         installShownRun()
         currentPageIndex = 0
         reloadCanvas(drawings: shownDrawings(), scrollTo: 0)
+        updateHasPerQuestionInk()
         manifestDirty = true
         await flush()
     }
 
     /// True when per-question answers exist that the Print run could start from.
+    /// Pure read of cached state: zero `splitDrawing()` and zero state mutation inside `View.body`.
     var canCopyAnswersToPrint: Bool {
         guard isExampleSheet, sheetFormat != nil else { return false }
-        let drawings = currentDrawings()
-        return allQuestionPages().contains { !(drawings[$0.id]?.strokes.isEmpty ?? true) }
+        return hasPerQuestionInk
     }
 
-    private func allQuestionPages() -> [Page] {
-        commitShownRun()
-        return runs.questionPages
+    private func updateHasPerQuestionInk() {
+        guard isExampleSheet else {
+            hasPerQuestionInk = false
+            return
+        }
+        if sheetFormat == .perQuestion, !canvasController.pagesWithInk().isEmpty {
+            hasPerQuestionInk = true
+            return
+        }
+        let shownIDs: Set<UUID> = sheetFormat == .perQuestion ? Set(manifest.pages.map(\.id)) : []
+        hasPerQuestionInk = runs.questionPages.contains { page in
+            if shownIDs.contains(page.id) { return false }
+            return !(savedDrawings[page.id]?.strokes.isEmpty ?? true)
+        }
     }
 
     /// Copies the per-question answers, in question order without their unused trailing pages, into the Print
@@ -738,6 +786,7 @@ final class EditorModel {
             currentPageIndex = 0
             reloadCanvas(drawings: shownDrawings(), scrollTo: 0)
         }
+        updateHasPerQuestionInk()
         manifestDirty = true
         await flush()
     }
@@ -799,7 +848,7 @@ final class EditorModel {
             }.value
             if !rendered.isEmpty {
                 do {
-                    let response = try await client.detectSheetQuestions(filename: filename, pages: rendered, timeout: 15)
+                    let response = try await client.detectSheetQuestions(filename: filename, pages: rendered, timeout: 45)
                     let aiLayout = response.toSheetLayout(pageBands: pageBands)
                     let aiBands = aiLayout.resolvedBands
                     if !aiBands.isEmpty {

@@ -99,6 +99,77 @@ import Testing
         #expect(read(root, restored[1] + "/document.json") == "{}")
     }
 
+    @Test func renamedDocumentRestoreRewritesPDFLinksInManifest() throws {
+        let root = try tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let oldPDF = "Courses/LA/Lecture notes/Notes.pdf"
+        let oldSidecar = "Courses/LA/Lecture notes/Notes.pdf.ink"
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let manifest = DocumentManifest(
+            id: UUID(),
+            kind: .lectureNotes,
+            title: "Notes",
+            sourcePDF: "Notes.pdf",
+            pages: [
+                Page(background: .pdf(path: oldPDF, pageIndex: 0)),
+                Page(background: .template(.default)),
+                Page(background: .pdf(path: oldPDF, pageIndex: 1)),
+            ],
+            createdAt: now,
+            updatedAt: now
+        )
+        try write("old pdf", to: root, oldPDF)
+        let manifestURL = root.appendingPathComponent(oldSidecar).appendingPathComponent("document.json")
+        try FileManager.default.createDirectory(at: manifestURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONCoding.encode(manifest).write(to: manifestURL)
+
+        let trash = LibraryTrash(root: root)
+        let record = try trash.trash(kind: .document, title: "Notes", detail: "", relativePaths: [oldPDF, oldSidecar])
+        // A different Notes.pdf takes the original slot before restore.
+        try write("new pdf", to: root, oldPDF)
+
+        let restored = try trash.restore(record)
+        #expect(restored == ["Courses/LA/Lecture notes/Notes 2.pdf", "Courses/LA/Lecture notes/Notes 2.pdf.ink"])
+
+        let restoredManifestURL = root.appendingPathComponent(restored[1]).appendingPathComponent("document.json")
+        let updated = try JSONCoding.decode(DocumentManifest.self, from: try Data(contentsOf: restoredManifestURL))
+        #expect(updated.sourcePDF == "Notes 2.pdf")
+        #expect(updated.pages[0].background == .pdf(path: "Courses/LA/Lecture notes/Notes 2.pdf", pageIndex: 0))
+        #expect(updated.pages[1].background == .template(.default))
+        #expect(updated.pages[2].background == .pdf(path: "Courses/LA/Lecture notes/Notes 2.pdf", pageIndex: 1))
+    }
+
+    @Test func renamedCourseRestoreRewritesDocumentPDFPrefixes() throws {
+        let root = try tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let manifest = DocumentManifest(
+            id: UUID(),
+            kind: .lectureNotes,
+            title: "Notes",
+            sourcePDF: "Notes.pdf",
+            pages: [Page(background: .pdf(path: "Courses/Groups/Lecture notes/Notes.pdf", pageIndex: 0))],
+            createdAt: now,
+            updatedAt: now
+        )
+        let manifestURL = root.appendingPathComponent("Courses/Groups/Lecture notes/Notes.pdf.ink/document.json")
+        try FileManager.default.createDirectory(at: manifestURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONCoding.encode(manifest).write(to: manifestURL)
+
+        let trash = LibraryTrash(root: root)
+        var lib = LibraryManifest.makeNew()
+        let old = course("Groups", in: lib)
+        lib.courses = [old]
+        try trash.trash(kind: .course, title: "Groups", detail: "", relativePaths: [old.folder], course: old, courseID: old.id)
+        try write("new", to: root, "Courses/Groups/cards.json")
+
+        let paths = try trash.restore(try #require(trash.list().first))
+        #expect(paths == ["Courses/Groups 2"])
+        let updatedURL = root.appendingPathComponent("Courses/Groups 2/Lecture notes/Notes.pdf.ink/document.json")
+        let updated = try JSONCoding.decode(DocumentManifest.self, from: try Data(contentsOf: updatedURL))
+        #expect(updated.pages[0].background == .pdf(path: "Courses/Groups 2/Lecture notes/Notes.pdf", pageIndex: 0))
+    }
+
     @Test func aCourseFolderIsDeletedWithEverythingInItAndRestoredWhole() throws {
         let root = try tempRoot()
         defer { try? FileManager.default.removeItem(at: root) }
