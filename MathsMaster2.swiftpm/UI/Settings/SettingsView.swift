@@ -74,6 +74,8 @@ struct SettingsView: View {
                 }
             }
 
+            FlashcardSettingsSection()
+
             TypingSettingsSection()
 
             ServerSettingsSection()
@@ -108,6 +110,59 @@ struct SettingsView: View {
 
     private func format(_ date: CalendarDate) -> String {
         date.date().formatted(.dateTime.day().month(.abbreviated).year())
+    }
+}
+
+/// Settings › Flashcards: daily new-card limit & FSRS-6 desired retention (saved to settings.json).
+struct FlashcardSettingsSection: View {
+    @Environment(CardStore.self) private var cardStore
+    @State private var newPerDay: Int = 15
+    @State private var retentionPercent: Double = 90
+    @State private var synced = false
+
+    var body: some View {
+        Section {
+            Stepper(value: $newPerDay, in: 0...100, step: 1) {
+                HStack {
+                    Text("New cards per day")
+                    Spacer()
+                    Text("\(newPerDay)").foregroundStyle(Theme.ink2).monospacedDigit()
+                }
+            }
+            .onChange(of: newPerDay) { _, value in
+                guard synced else { return }
+                Task { await cardStore.updateSettings(newCardsPerDay: value, desiredRetention: retentionPercent / 100.0) }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Desired retention")
+                    Spacer()
+                    Text("\(Int(retentionPercent.rounded()))%").foregroundStyle(Theme.ink2).monospacedDigit()
+                }
+                Slider(value: $retentionPercent, in: 80...97, step: 1) { editing in
+                    if !editing && synced {
+                        Task { await cardStore.updateSettings(newCardsPerDay: newPerDay, desiredRetention: retentionPercent / 100.0) }
+                    }
+                }
+            }
+        } header: {
+            Text("Flashcards")
+        } footer: {
+            Text("Saved to settings.json in your library. Higher retention schedules more frequent reviews (90% is the FSRS-6 default).")
+        }
+        .onAppear {
+            newPerDay = cardStore.newPerDay
+            retentionPercent = min(max((cardStore.desiredRetention * 100).rounded(), 80), 97)
+            synced = true
+        }
+        .onChange(of: cardStore.newPerDay) { _, value in
+            if newPerDay != value { newPerDay = value }
+        }
+        .onChange(of: cardStore.desiredRetention) { _, value in
+            let pct = min(max((value * 100).rounded(), 80), 97)
+            if abs(retentionPercent - pct) >= 1 { retentionPercent = pct }
+        }
     }
 }
 

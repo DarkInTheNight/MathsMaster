@@ -78,6 +78,8 @@ struct VPSStatus: Codable, Hashable, Sendable {
     /// Vision-based example sheet question detection capability.
     struct Sheets: Codable, Hashable, Sendable { var aiDetect: Bool?; var provider: String? }
     var sheets: Sheets?
+    /// Fast AI study helpers (`POST /v1/cards/gather-topic`, `POST /v1/sheets/theory-cards`).
+    var aiStudy: Bool?
 
     /// Claude features need a signed-in Claude Code plus the mirrored library and guidelines.
     var claudeReady: Bool { (claude?.available ?? false) && (library ?? false) && (guidelines ?? false) }
@@ -406,5 +408,106 @@ struct VPSSheetDetectResponse: Codable, Hashable, Sendable {
             return QuestionBand(number: q.number, label: cleanLabel, regions: valid)
         }.sorted { $0.number < $1.number }
         return SheetLayout(pages: pageBands, bands: bands, edited: false, source: .ai)
+    }
+}
+
+// MARK: AI study helpers (topic gather & example-sheet theory cards)
+
+/// Compact flashcard summary sent to `/v1/cards/gather-topic` and `/v1/sheets/theory-cards`.
+struct VPSStudyCardSummary: Codable, Hashable, Sendable {
+    var id: String
+    var courseId: String?
+    var front: String
+    var tags: [String]
+
+    init(id: String, courseId: String? = nil, front: String, tags: [String] = []) {
+        self.id = String(id.prefix(128))
+        self.courseId = courseId.map { String($0.prefix(128)) }
+        self.front = String(front.prefix(2000))
+        self.tags = Array(tags.prefix(50))
+    }
+
+    init(card: Card) {
+        self.init(
+            id: card.id.uuidString,
+            courseId: card.courseID.uuidString,
+            front: card.front,
+            tags: card.tags
+        )
+    }
+}
+
+/// Request body for `POST /v1/cards/gather-topic`.
+struct VPSTopicGatherRequest: Codable, Hashable, Sendable {
+    var topic: String
+    var courseName: String?
+    var cards: [VPSStudyCardSummary]
+}
+
+/// One cropped question image or sheet page sent to `POST /v1/sheets/theory-cards`.
+struct VPSSheetTheoryPage: Codable, Hashable, Sendable {
+    var pageIndex: Int
+    var mediaType: String
+    var data: String
+
+    init(pageIndex: Int = 0, mediaType: String = "image/jpeg", data: String) {
+        self.pageIndex = pageIndex
+        self.mediaType = mediaType
+        self.data = data
+    }
+
+    init(pageIndex: Int = 0, jpegData: Data) {
+        self.pageIndex = pageIndex
+        self.mediaType = "image/jpeg"
+        self.data = jpegData.base64EncodedString()
+    }
+
+    init(pageIndex: Int = 0, pngData: Data) {
+        self.pageIndex = pageIndex
+        self.mediaType = "image/png"
+        self.data = pngData.base64EncodedString()
+    }
+}
+
+/// Request body for `POST /v1/sheets/theory-cards`.
+struct VPSSheetTheoryRequest: Codable, Hashable, Sendable {
+    var filename: String
+    var questionNumber: Int?
+    var questionText: String?
+    var pages: [VPSSheetTheoryPage]
+    var cards: [VPSStudyCardSummary]
+}
+
+/// Shared response body for `POST /v1/cards/gather-topic` and `POST /v1/sheets/theory-cards`.
+struct VPSStudyCardsResponse: Codable, Hashable, Sendable {
+    var provider: String?
+    var model: String?
+    var durationMs: Int?
+    var cardIds: [String]
+    var summary: String
+    var missingConcepts: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case provider, model, durationMs, cardIds, summary, missingConcepts
+    }
+
+    init(provider: String? = nil, model: String? = nil, durationMs: Int? = nil,
+         cardIds: [String], summary: String, missingConcepts: [String] = []) {
+        self.provider = provider
+        self.model = model
+        self.durationMs = durationMs
+        self.cardIds = cardIds
+        self.summary = summary
+        self.missingConcepts = missingConcepts
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        provider = try c.decodeIfPresent(String.self, forKey: .provider)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        durationMs = try c.decodeIfPresent(Int.self, forKey: .durationMs)
+        cardIds = (try? c.decode([String].self, forKey: .cardIds)) ?? []
+        summary = (try? c.decode(String.self, forKey: .summary)) ?? ""
+        missingConcepts = (try? c.decode([String].self, forKey: .missingConcepts)) ?? []
     }
 }

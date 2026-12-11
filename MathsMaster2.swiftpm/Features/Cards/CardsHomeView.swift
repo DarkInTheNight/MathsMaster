@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Sidebar → Cards: decks, review-all, browser and stats.
+/// Sidebar → Cards: decks, review-all, flexible Quizlet-style Free Study, AI topic-gather, browser and stats.
 struct CardsHomeView: View {
     @Environment(CardStore.self) private var store
     @Environment(LibraryStore.self) private var library
@@ -8,34 +8,21 @@ struct CardsHomeView: View {
     @Environment(\.openRoute) private var openRoute
     // CI screenshots only: MM_SMOKE_SCREEN=anki opens the import sheet.
     @State private var showingAnkiImport = ProcessInfo.processInfo.environment["MM_SMOKE_SCREEN"] == "anki"
+    @State private var showingTopicGather = false
+    @State private var topicGatherCourseID: UUID?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 ReviewHeroCard()
+                flexibleStudyBar
                 Text("Decks").font(.title2.bold())
                 let courses = library.manifest.courses.filter { !$0.archived }
                 if courses.isEmpty {
                     Panel { Text("Add courses first; each course gets a deck.").foregroundStyle(Theme.ink2) }
                 }
                 ForEach(courses) { course in
-                    Panel {
-                        HStack {
-                            Circle().fill(course.colour.color).frame(width: 12, height: 12)
-                            VStack(alignment: .leading) {
-                                Text(course.name).font(.headline)
-                                let n = store.cards(in: course.id).count
-                                let c = store.counts(scope: .course(course.id))
-                                Text("\(n) cards · \(c.review + c.learning) due · \(c.new) new").foregroundStyle(Theme.ink2)
-                            }
-                            Spacer()
-                            Button("Browse") { openRoute(.cardBrowser(courseID: course.id)) }.buttonStyle(.bordered)
-                            Button("Review") { openRoute(.review(.course(course.id))) }.buttonStyle(.borderedProminent)
-                        }
-                    }
-                    .longPressDelete(actions.request(deckOf: course)) {
-                        Button { openRoute(.cardBrowser(courseID: course.id)) } label: { Label("Browse cards", systemImage: "list.bullet.rectangle") }
-                    }
+                    courseDeckCard(course)
                 }
                 HStack {
                     Button { openRoute(.cardBrowser(courseID: nil)) } label: { Label("All cards", systemImage: "list.bullet.rectangle") }
@@ -50,13 +37,158 @@ struct CardsHomeView: View {
         .background(Theme.background)
         .navigationTitle("Cards")
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    topicGatherCourseID = nil
+                    showingTopicGather = true
+                } label: {
+                    Label("Gather by topic", systemImage: "sparkles")
+                }
                 Button { showingAnkiImport = true } label: {
                     Label("Import from Anki", systemImage: "square.and.arrow.down")
                 }
             }
         }
         .sheet(isPresented: $showingAnkiImport) { AnkiImportView() }
+        .sheet(isPresented: $showingTopicGather) {
+            TopicGatherSheet(initialCourseID: topicGatherCourseID) { request in
+                openRoute(.study(request))
+            }
+        }
+    }
+
+    private var flexibleStudyBar: some View {
+        let allCount = store.cards(in: nil).filter { !$0.suspended }.count
+        let starredCount = store.starredCount(scope: .all)
+        let strugglingCount = store.strugglingCount(scope: .all)
+        let dueCounts = store.counts(scope: .all)
+        return Panel {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("FLEXIBLE STUDY").font(.caption.weight(.bold)).tracking(1).foregroundStyle(Theme.accent)
+                    Spacer()
+                    Text("Free Study never alters your FSRS schedule").font(.caption).foregroundStyle(Theme.ink2)
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        Button {
+                            openRoute(.review(.all))
+                        } label: {
+                            Label("Due (\(dueCounts.total))", systemImage: "clock.badge.checkmark")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(dueCounts.total == 0)
+
+                        Button {
+                            openRoute(.study(.freeStudy(.all, filter: .all)))
+                        } label: {
+                            Label("Free Study (All · \(allCount))", systemImage: "rectangle.stack")
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(allCount == 0)
+
+                        Button {
+                            openRoute(.study(.freeStudy(.all, filter: .starred)))
+                        } label: {
+                            Label("Starred (\(starredCount))", systemImage: "star.fill")
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(Theme.hard)
+                        .disabled(starredCount == 0)
+
+                        if strugglingCount > 0 {
+                            Button {
+                                openRoute(.study(.freeStudy(.all, filter: .struggling)))
+                            } label: {
+                                Label("Struggling (\(strugglingCount))", systemImage: "flame")
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(Theme.again)
+                        }
+
+                        Button {
+                            openRoute(.study(.freeStudy(.all, filter: .all, shuffled: true)))
+                        } label: {
+                            Label("Shuffle", systemImage: "shuffle")
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(allCount == 0)
+
+                        Button {
+                            topicGatherCourseID = nil
+                            showingTopicGather = true
+                        } label: {
+                            Label("Gather by topic (AI)", systemImage: "sparkles")
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(Theme.accent)
+                        .disabled(allCount == 0)
+                    }
+                }
+            }
+        }
+    }
+
+    private func courseDeckCard(_ course: Course) -> some View {
+        let n = store.cards(in: course.id).count
+        let studyableCount = store.cards(in: course.id).filter { !$0.suspended }.count
+        let starred = store.starredCount(scope: .course(course.id))
+        let struggling = store.strugglingCount(scope: .course(course.id))
+        let c = store.counts(scope: .course(course.id))
+        return Panel {
+            HStack {
+                Circle().fill(course.colour.color).frame(width: 12, height: 12)
+                VStack(alignment: .leading) {
+                    Text(course.name).font(.headline)
+                    let starSuffix = starred > 0 ? " · \(starred) ★" : ""
+                    Text("\(n) cards · \(c.review + c.learning) due · \(c.new) new\(starSuffix)")
+                        .foregroundStyle(Theme.ink2)
+                }
+                Spacer()
+                Menu {
+                    Button {
+                        openRoute(.study(.freeStudy(.course(course.id), filter: .all)))
+                    } label: {
+                        Label("Free Study (All)", systemImage: "rectangle.stack")
+                    }
+                    Button {
+                        openRoute(.study(.freeStudy(.course(course.id), filter: .starred)))
+                    } label: {
+                        Label("Starred (\(starred))", systemImage: "star.fill")
+                    }
+                    .disabled(starred == 0)
+                    if struggling > 0 {
+                        Button {
+                            openRoute(.study(.freeStudy(.course(course.id), filter: .struggling)))
+                        } label: {
+                            Label("Struggling (\(struggling))", systemImage: "flame")
+                        }
+                    }
+                    Button {
+                        openRoute(.study(.freeStudy(.course(course.id), filter: .all, shuffled: true)))
+                    } label: {
+                        Label("Shuffle all", systemImage: "shuffle")
+                    }
+                    Divider()
+                    Button {
+                        topicGatherCourseID = course.id
+                        showingTopicGather = true
+                    } label: {
+                        Label("Gather by topic (AI)…", systemImage: "sparkles")
+                    }
+                } label: {
+                    Label("Study", systemImage: "bolt.circle")
+                }
+                .buttonStyle(.bordered)
+                .disabled(studyableCount == 0)
+
+                Button("Browse") { openRoute(.cardBrowser(courseID: course.id)) }.buttonStyle(.bordered)
+                Button("Review") { openRoute(.review(.course(course.id))) }.buttonStyle(.borderedProminent)
+            }
+        }
+        .longPressDelete(actions.request(deckOf: course)) {
+            Button { openRoute(.cardBrowser(courseID: course.id)) } label: { Label("Browse cards", systemImage: "list.bullet.rectangle") }
+        }
     }
 }
 
@@ -68,49 +200,115 @@ struct CourseDeckSummaryView: View {
     @Environment(\.openRoute) private var openRoute
     @State private var newCard: Card?
     @State private var showingAnkiImport = false
+    @State private var showingTopicGather = false
 
     var body: some View {
-        Panel {
-            HStack(spacing: 14) {
-                Image(systemName: "rectangle.on.rectangle.angled").font(.title2).foregroundStyle(course.colour.color)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("\(course.name) deck").font(.headline)
-                    let c = store.counts(scope: .course(course.id))
-                    Text("\(store.cards(in: course.id).count) cards · \(c.review + c.learning) due · \(c.new) new")
-                        .foregroundStyle(Theme.ink2)
+        let totalCount = store.cards(in: course.id).count
+        let studyableCount = store.cards(in: course.id).filter { !$0.suspended }.count
+        let starredCount = store.starredCount(scope: .course(course.id))
+        let c = store.counts(scope: .course(course.id))
+        return Panel {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 14) {
+                    Image(systemName: "rectangle.on.rectangle.angled").font(.title2).foregroundStyle(course.colour.color)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("\(course.name) deck").font(.headline)
+                        let starSuffix = starredCount > 0 ? " · \(starredCount) ★" : ""
+                        Text("\(totalCount) cards · \(c.review + c.learning) due · \(c.new) new\(starSuffix)")
+                            .foregroundStyle(Theme.ink2)
+                    }
+                    Spacer()
+                    Button { showingAnkiImport = true } label: { Label("Import Anki", systemImage: "square.and.arrow.down") }
+                        .buttonStyle(.bordered)
+                    Button { newCard = Card.new(courseID: course.id, front: "", back: "") } label: { Label("New", systemImage: "plus") }
+                        .buttonStyle(.bordered)
+                    Button("Browse") { openRoute(.cardBrowser(courseID: course.id)) }.buttonStyle(.bordered)
                 }
-                Spacer()
-                Button { showingAnkiImport = true } label: { Label("Import Anki", systemImage: "square.and.arrow.down") }
-                    .buttonStyle(.bordered)
-                Button { newCard = Card.new(courseID: course.id, front: "", back: "") } label: { Label("New", systemImage: "plus") }
-                    .buttonStyle(.bordered)
-                Button("Browse") { openRoute(.cardBrowser(courseID: course.id)) }.buttonStyle(.bordered)
+
+                if studyableCount > 0 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            Button {
+                                openRoute(.review(.course(course.id)))
+                            } label: {
+                                Label("Due (\(c.total))", systemImage: "clock.badge.checkmark")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(c.total == 0)
+
+                            Button {
+                                openRoute(.study(.freeStudy(.course(course.id), filter: .all)))
+                            } label: {
+                                Label("Free Study (All)", systemImage: "rectangle.stack")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button {
+                                openRoute(.study(.freeStudy(.course(course.id), filter: .starred)))
+                            } label: {
+                                Label("Starred (\(starredCount))", systemImage: "star.fill")
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(Theme.hard)
+                            .controlSize(.small)
+                            .disabled(starredCount == 0)
+
+                            Button {
+                                openRoute(.study(.freeStudy(.course(course.id), filter: .all, shuffled: true)))
+                            } label: {
+                                Label("Shuffle", systemImage: "shuffle")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button {
+                                showingTopicGather = true
+                            } label: {
+                                Label("Gather by topic (AI)", systemImage: "sparkles")
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(Theme.accent)
+                            .controlSize(.small)
+                        }
+                    }
+                }
             }
         }
         .longPressDelete(actions.request(deckOf: course))
         .sheet(item: $newCard) { card in CardEditorView(card: card) { _ in } }
         .sheet(isPresented: $showingAnkiImport) { AnkiImportView(preferredCourseID: course.id) }
+        .sheet(isPresented: $showingTopicGather) {
+            TopicGatherSheet(initialCourseID: course.id) { request in
+                openRoute(.study(request))
+            }
+        }
     }
 }
 
-/// Searchable list of cards, with edit, flag, suspend and delete.
+/// Searchable list of cards, with edit, star, flag, suspend, delete and Free Study launch.
 struct CardBrowserView: View {
     let courseID: UUID?
     @Environment(CardStore.self) private var store
     @Environment(LibraryStore.self) private var library
     @Environment(DeleteActions.self) private var actions
+    @Environment(\.openRoute) private var openRoute
     @State private var search = ""
     @State private var editing: Card?
     @State private var thread: ThreadRequest?
     @State private var filter: Filter = .all
     /// Hoisted out of `ForEach` rows so no `List` cell hosts its own `.alert` modifier.
     @State private var pendingDelete: DeleteRequest?
-    enum Filter: String, CaseIterable { case all = "All", flagged = "Flagged", suspended = "Suspended", new = "New" }
+    enum Filter: String, CaseIterable {
+        case all = "All", starred = "Starred", flagged = "Flagged", suspended = "Suspended", new = "New"
+    }
 
     private var shown: [Card] {
         store.cards(in: courseID).filter { card in
             switch filter {
             case .all: break
+            case .starred: if !card.starred { return false }
             case .flagged: if !card.flagged { return false }
             case .suspended: if !card.suspended { return false }
             case .new: if !store.state(of: card).isNew { return false }
@@ -139,10 +337,21 @@ struct CardBrowserView: View {
         }
         .navigationTitle(courseID.flatMap { library.manifest.course($0)?.name } ?? "All cards")
         .toolbar {
-            Button { editing = Card.new(courseID: courseID ?? library.manifest.courses.first?.id ?? UUID(), front: "", back: "") } label: {
-                Label("New card", systemImage: "plus")
+            ToolbarItemGroup(placement: .primaryAction) {
+                if !shown.isEmpty {
+                    Button {
+                        let scope: ReviewScope = courseID.map { .course($0) } ?? .all
+                        let title = search.isEmpty ? "\(filter.rawValue) cards" : "Search: \(search)"
+                        openRoute(.study(.customCards(shown.map(\.id), scope: scope, title: title)))
+                    } label: {
+                        Label("Free Study (\(shown.count))", systemImage: "rectangle.stack")
+                    }
+                }
+                Button { editing = Card.new(courseID: courseID ?? library.manifest.courses.first?.id ?? UUID(), front: "", back: "") } label: {
+                    Label("New card", systemImage: "plus")
+                }
+                .disabled(library.manifest.courses.isEmpty)
             }
-            .disabled(library.manifest.courses.isEmpty)
         }
         .sheet(item: $editing) { card in CardEditorView(card: card) { _ in } }
         .fullScreenCover(item: $thread) { CardThreadView(request: $0) }
@@ -175,6 +384,7 @@ private struct CardBrowserRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text(card.label.displayName).font(.caption.weight(.bold)).foregroundStyle(Theme.accent)
+                    if card.starred { Image(systemName: "star.fill").foregroundStyle(Theme.hard) }
                     if card.flagged { Image(systemName: "flag.fill").foregroundStyle(Theme.hard) }
                     if card.suspended { Image(systemName: "pause.circle").foregroundStyle(Theme.ink2) }
                     Spacer()
@@ -187,6 +397,7 @@ private struct CardBrowserRow: View {
         .buttonStyle(.plain)
         .contextMenu {
             Button(action: onThread) { Label("Talk to Claude about this card", systemImage: "bubble.left.and.bubble.right") }
+            Button { toggle { $0.starred.toggle() } } label: { Label(card.starred ? "Remove star" : "Star", systemImage: card.starred ? "star.slash" : "star") }
             Button { toggle { $0.flagged.toggle() } } label: { Label(card.flagged ? "Remove flag" : "Flag", systemImage: "flag") }
             Button { toggle { $0.suspended.toggle() } } label: { Label(card.suspended ? "Unsuspend" : "Suspend", systemImage: "pause") }
             Button(role: .destructive) { onDelete(true) } label: { Label("Delete", systemImage: "trash") }
@@ -196,7 +407,7 @@ private struct CardBrowserRow: View {
             // Not role: .destructive: the card stays until the confirmation is accepted.
             Button { onDelete(false) } label: { Label("Delete", systemImage: "trash") }.tint(.red)
             Button { toggle { $0.suspended.toggle() } } label: { Label("Suspend", systemImage: "pause") }
-            Button { toggle { $0.flagged.toggle() } } label: { Label("Flag", systemImage: "flag") }.tint(Theme.hard)
+            Button { toggle { $0.starred.toggle() } } label: { Label("Star", systemImage: "star") }.tint(Theme.hard)
         }
     }
 
@@ -214,7 +425,7 @@ struct ReviewHeroCard: View {
 
     var body: some View {
         let c = store.counts(scope: .all)
-        let streak = Stats.streak(reviews: store.effectiveReviews)
+        let streak = store.streak
         Panel {
             HStack(alignment: .center, spacing: 20) {
                 VStack(alignment: .leading, spacing: 6) {

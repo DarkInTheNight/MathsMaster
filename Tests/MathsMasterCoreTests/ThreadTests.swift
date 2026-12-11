@@ -306,6 +306,28 @@ import Testing
         #expect(ThreadPrompts.wireText(question: "why", quote: nil, hasInk: false) == "why")
         #expect(ThreadPrompts.plainText(fromHTML: "Let \\(x\\) be<br>real &lt; 1<b>!</b>") == "Let \\(x\\) be\nreal < 1!")
     }
+
+    @Test func proposalRevisionLookupMatchesExactProposalID() throws {
+        var c = card(back: "Original.")
+        let p1 = CardProposal(id: "prop-1", cardId: c.id.uuidString, back: "Original.<br>Added 1.", summary: "first edit")
+        let p2 = CardProposal(id: "prop-2", cardId: c.id.uuidString, back: "Original.<br>Added 1.<br>Added 2.", summary: "second edit")
+
+        var after1 = try #require(ProposalPolicy.apply(p1, to: c, confirmed: false))
+        after1.revisions[after1.revisions.count - 1].note = ProposalPolicy.revisionNote(for: p1)
+        var after2 = try #require(ProposalPolicy.apply(p2, to: after1, confirmed: false))
+        after2.revisions[after2.revisions.count - 1].note = ProposalPolicy.revisionNote(for: p2)
+
+        // Undoing p1 finds p1's pre-edit revision ("Original."), not p2's ("Original.<br>Added 1.").
+        let rev1 = try #require(ProposalPolicy.revision(for: p1, in: after2.revisions))
+        #expect(rev1.back == "Original.")
+        let rev2 = try #require(ProposalPolicy.revision(for: p2, in: after2.revisions))
+        #expect(rev2.back == "Original.<br>Added 1.")
+
+        // Legacy fallback when revisions lack [proposal:...] tags.
+        c.edit(front: c.front, back: "Legacy edit", by: .claude, note: "legacy note")
+        let fallback = try #require(ProposalPolicy.revision(for: p1, in: c.revisions))
+        #expect(fallback.back == "Original.")
+    }
 }
 
 /// Collects streamed texts from the `@Sendable` update callback.

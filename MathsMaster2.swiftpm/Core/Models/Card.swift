@@ -17,6 +17,7 @@ struct Card: Codable, Hashable, Identifiable, Sendable {
     var frontInk: String?
     var backInk: String?
     var flagged: Bool = false
+    var starred: Bool = false
     var suspended: Bool = false
     var origin: CardOrigin
     var revisions: [CardRevision] = []
@@ -35,7 +36,7 @@ struct Card: Codable, Hashable, Identifiable, Sendable {
 extension Card {
     enum CodingKeys: String, CodingKey {
         case id, courseID, front, back, label, lecture, tags, source, image, frontInk, backInk
-        case flagged, suspended, origin, revisions, createdAt, updatedAt, deletedAt
+        case flagged, starred, suspended, origin, revisions, createdAt, updatedAt, deletedAt
     }
 
     /// Tolerant decoding: only `id` is required, so cards written by other tools (or older builds) still load.
@@ -53,6 +54,7 @@ extension Card {
         frontInk = try? c.decodeIfPresent(String.self, forKey: .frontInk)
         backInk = try? c.decodeIfPresent(String.self, forKey: .backInk)
         flagged = (try? c.decodeIfPresent(Bool.self, forKey: .flagged)) ?? false
+        starred = (try? c.decodeIfPresent(Bool.self, forKey: .starred)) ?? false
         suspended = (try? c.decodeIfPresent(Bool.self, forKey: .suspended)) ?? false
         origin = (try? c.decodeIfPresent(CardOrigin.self, forKey: .origin)) ?? CardOrigin(kind: .you)
         revisions = (try? c.decodeIfPresent([CardRevision].self, forKey: .revisions)) ?? []

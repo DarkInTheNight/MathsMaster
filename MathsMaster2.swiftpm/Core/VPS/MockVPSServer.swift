@@ -41,6 +41,12 @@ final class MockVPSServer: @unchecked Sendable {
     var sheetDetectAvailable = true
     /// Custom response for `POST /v1/sheets/detect-questions` (nil returns a sample 2-question response).
     var sheetDetectResponse: VPSSheetDetectResponse?
+    /// Whether `POST /v1/cards/gather-topic` and `POST /v1/sheets/theory-cards` are available.
+    var aiStudyAvailable = true
+    /// Custom response for `POST /v1/cards/gather-topic`.
+    var topicGatherResponse: VPSStudyCardsResponse?
+    /// Custom response for `POST /v1/sheets/theory-cards`.
+    var sheetTheoryResponse: VPSStudyCardsResponse?
 
     init(token: String = "mm_test_token") { self.token = token }
 
@@ -107,6 +113,10 @@ final class MockVPSServer: @unchecked Sendable {
             return imports.removeValue(forKey: parts[2]) == nil ? error(404, "not_found", "No such import.") : Reply(status: 204)
         case ("POST", ["v1", "sheets", "detect-questions"]):
             return detectSheetQuestions(body)
+        case ("POST", ["v1", "sheets", "theory-cards"]):
+            return sheetTheoryCards(body)
+        case ("POST", ["v1", "cards", "gather-topic"]):
+            return gatherTopicCards(body)
         default: return error(404, "not_found", "No such endpoint.")
         }
     }
@@ -121,7 +131,8 @@ final class MockVPSServer: @unchecked Sendable {
          "library": \(files["library.json"] != nil), "guidelines": \(files["AI/card-guidelines.md"] != nil),
          "claude": {"runner": "cli", "available": \(claudeAvailable), "model": "claude-opus-5-5"},
          "jobs": {"queued": 0, "running": 0}, "pdf": {"renderer": \(pdfRenderer)},
-         "sheets": {"aiDetect": \(sheetDetectAvailable), "provider": "mock"}}
+         "sheets": {"aiDetect": \(sheetDetectAvailable), "provider": "mock"},
+         "aiStudy": \(aiStudyAvailable)}
         """)
     }
 
@@ -140,6 +151,46 @@ final class MockVPSServer: @unchecked Sendable {
                 VPSSheetDetectedQuestion(number: 1, label: "1.", regions: [VPSSheetDetectedRegion(page: 0, x: 58, y: 160, width: 480, height: 80)]),
                 VPSSheetDetectedQuestion(number: 2, label: "2*", regions: [VPSSheetDetectedRegion(page: 0, x: 58, y: 250, width: 480, height: 110)]),
             ]
+        )
+        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        return Reply(status: 200, body: data)
+    }
+
+    private func gatherTopicCards(_ body: Data?) -> Reply {
+        guard aiStudyAvailable else {
+            return error(503, "ai_unavailable", "AI study helpers are not enabled on this server.")
+        }
+        guard let body, let req = try? JSONCoding.decode(VPSTopicGatherRequest.self, from: body),
+              !req.topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return error(422, "invalid_request", "topic must be non-empty")
+        }
+        let response = topicGatherResponse ?? VPSStudyCardsResponse(
+            provider: "mock",
+            model: "mock-fast",
+            durationMs: 95,
+            cardIds: req.cards.prefix(2).map(\.id),
+            summary: "Matched \(min(2, req.cards.count)) cards for \(req.topic).",
+            missingConcepts: ["Worked examples"]
+        )
+        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        return Reply(status: 200, body: data)
+    }
+
+    private func sheetTheoryCards(_ body: Data?) -> Reply {
+        guard aiStudyAvailable else {
+            return error(503, "ai_unavailable", "AI study helpers are not enabled on this server.")
+        }
+        guard let body, let req = try? JSONCoding.decode(VPSSheetTheoryRequest.self, from: body),
+              (!req.pages.isEmpty || !(req.questionText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)) else {
+            return error(400, "empty_input", "Provide at least one page image or questionText.")
+        }
+        let response = sheetTheoryResponse ?? VPSStudyCardsResponse(
+            provider: "mock",
+            model: "mock-fast",
+            durationMs: 110,
+            cardIds: req.cards.prefix(2).map(\.id),
+            summary: "Key definitions and theorems needed for \(req.filename).",
+            missingConcepts: ["Boundary case lemma"]
         )
         let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
         return Reply(status: 200, body: data)

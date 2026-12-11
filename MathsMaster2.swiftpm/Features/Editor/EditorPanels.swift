@@ -76,6 +76,7 @@ struct ReferencePDFView: UIViewRepresentable {
 struct QuestionStrip: View {
     let model: EditorModel
     let onEdit: () -> Void
+    var onTheory: (SheetTheoryTarget) -> Void = { _ in }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -100,6 +101,7 @@ struct QuestionStrip: View {
             if let q = model.currentQuestion {
                 doneButton(q)
                 statusMenu(q)
+                theoryMenu(q)
             }
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) { model.panelCollapsed.toggle() }
@@ -184,6 +186,29 @@ struct QuestionStrip: View {
                 .foregroundStyle(status.tint)
                 .background(status.tint.opacity(0.13), in: Capsule())
         }
+    }
+
+    private func theoryMenu(_ q: Int) -> some View {
+        Menu {
+            Button {
+                onTheory(.question(q))
+            } label: {
+                Label("For Q\(q)", systemImage: "sparkles")
+            }
+            Button {
+                onTheory(.wholeSheet)
+            } label: {
+                Label("For whole sheet", systemImage: "rectangle.stack")
+            }
+        } label: {
+            Label("Theory", systemImage: "sparkles")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .foregroundStyle(Theme.accent)
+                .background(Theme.accentSoft, in: Capsule())
+        }
+        .accessibilityLabel("Theory flashcards for question \(q) or whole sheet")
     }
 
     private var optionsMenu: some View {

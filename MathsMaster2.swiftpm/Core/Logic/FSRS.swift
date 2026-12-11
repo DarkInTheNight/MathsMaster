@@ -126,7 +126,7 @@ struct FSRS: Sendable {
 
     func shortTermStability(_ s: Double, _ rating: Rating) -> Double {
         var increase = exp(p.w[17] * (Double(rating.rawValue) - 3 + p.w[18])) * pow(s, -p.w[19])
-        if rating != .again { increase = max(increase, 1) }
+        if rating == .good || rating == .easy { increase = max(increase, 1) }
         return max(s * increase, FSRSParameters.stabilityMin)
     }
 
@@ -247,7 +247,7 @@ struct FSRS: Sendable {
         if card.phase == .review, var hard = result[.hard], var good = result[.good], var easy = result[.easy],
            hard.phase == .review, good.phase == .review, easy.phase == .review {
             hard.intervalDays = min(hard.intervalDays, good.intervalDays)
-            good.intervalDays = max(good.intervalDays, hard.intervalDays + 1)
+            good.intervalDays = max(good.intervalDays, hard.intervalDays)
             easy.intervalDays = max(easy.intervalDays, good.intervalDays + 1)
             let adjusted: [(Rating, CardSchedule)] = [(.hard, hard), (.good, good), (.easy, easy)]
             for (rating, outcome) in adjusted {
@@ -306,6 +306,27 @@ struct FSRS: Sendable {
             .sorted { $0.t != $1.t ? $0.t < $1.t : $0.id.uuidString < $1.id.uuidString }
     }
 
+    /// Applies one non-undo, non-cram review log line to a card's current schedule in O(1).
+    func apply(_ entry: ReviewEntry, to before: CardSchedule,
+               onReview: ((ReviewEntry, CardSchedule, CardSchedule) -> Void)? = nil) -> CardSchedule {
+        guard entry.kind != .undo && entry.kind != .cram else { return before }
+        var state = before
+        if let rating = entry.rating {
+            state = schedule(state, rating: rating, at: entry.t, fuzz: FSRS.fuzzValue(for: entry.id))
+            state.totalMs += max(entry.ms, 0)
+            onReview?(entry, before, state)
+        } else if entry.kind == .manual || entry.kind == .reschedule {
+            let days = entry.anki?.intervalDays ?? 0
+            if entry.kind == .manual && days == 0 {
+                state = .new                                      // Anki "Forget"
+            } else if days > 0 && !state.isNew {
+                state.due = entry.t.addingTimeInterval(Double(days) * 86_400)
+                state.intervalDays = days
+            }
+        }
+        return state
+    }
+
     /// Folds review logs into card states. Entries may come from several files in any order:
     /// they are de-duplicated by id, `undo` lines cancel their target, and cram lines are ignored.
     /// - Parameters:
@@ -317,28 +338,14 @@ struct FSRS: Sendable {
         var schedulers: [UUID: FSRS] = [:]
         for entry in FSRS.effective(entries) where entry.kind != .cram {
             let before = states[entry.card] ?? .new
-            var state = before
-            if let rating = entry.rating {
-                let scheduler: FSRS
-                if let cached = schedulers[entry.card] {
-                    scheduler = cached
-                } else {
-                    scheduler = parameters?(entry.card).map { FSRS($0) } ?? self
-                    schedulers[entry.card] = scheduler
-                }
-                state = scheduler.schedule(state, rating: rating, at: entry.t, fuzz: FSRS.fuzzValue(for: entry.id))
-                state.totalMs += max(entry.ms, 0)
-                onReview?(entry, before, state)
-            } else if entry.kind == .manual || entry.kind == .reschedule {
-                let days = entry.anki?.intervalDays ?? 0
-                if entry.kind == .manual && days == 0 {
-                    state = .new                                      // Anki "Forget"
-                } else if days > 0 && !state.isNew {
-                    state.due = entry.t.addingTimeInterval(Double(days) * 86_400)
-                    state.intervalDays = days
-                }
+            let scheduler: FSRS
+            if let cached = schedulers[entry.card] {
+                scheduler = cached
+            } else {
+                scheduler = parameters?(entry.card).map { FSRS($0) } ?? self
+                schedulers[entry.card] = scheduler
             }
-            states[entry.card] = state
+            states[entry.card] = scheduler.apply(entry, to: before, onReview: onReview)
         }
         return states
     }

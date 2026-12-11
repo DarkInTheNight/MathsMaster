@@ -78,6 +78,89 @@ struct CardTests {
         let c = try JSONCoding.decode(Card.self, from: Data(json.utf8))
         #expect(c.label == .theorem)
         #expect(c.tags.isEmpty)
+        #expect(c.starred == false)
+
+        let starredJSON = #"{"id":"57a4c06b-625f-5089-bea8-408fd4116648","front":"F","back":"B","starred":true}"#
+        let starred = try JSONCoding.decode(Card.self, from: Data(starredJSON.utf8))
+        #expect(starred.starred == true)
+        let encoded = try JSONCoding.encode(starred)
+        let roundTripped = try JSONCoding.decode(Card.self, from: encoded)
+        #expect(roundTripped.starred == true)
+    }
+
+    @Test func sameDayHardIsNotClampedToOneAndOutcomesKeepOneDayGood() {
+        let f = fsrs()
+        // Same-day Hard may shrink stability slightly (only Good and Easy clamp increase >= 1.0).
+        let hardShort = f.shortTermStability(10.0, .hard)
+        #expect(hardShort < 10.0)
+        // High-stability same-day Good and Easy remain clamped to >= s.
+        #expect(f.shortTermStability(1000.0, .good) >= 1000.0)
+        #expect(f.shortTermStability(1000.0, .easy) >= 1000.0)
+
+        // When both Hard and Good compute 1-day intervals on a review card, Good stays 1d (Hard <= Good < Easy).
+        let card = CardSchedule(
+            phase: .review,
+            step: 0,
+            stability: 0.5,
+            difficulty: 9.5,
+            due: Self.t0,
+            lastReview: Self.t0.addingTimeInterval(-86_400),
+            intervalDays: 1,
+            reps: 3,
+            lapses: 1
+        )
+        let outcomes = f.outcomes(for: card, at: Self.t0)
+        let hard = outcomes[.hard]!
+        let good = outcomes[.good]!
+        let easy = outcomes[.easy]!
+        #expect(hard.intervalDays == 1)
+        #expect(good.intervalDays == 1)
+        #expect(easy.intervalDays > good.intervalDays)
+    }
+
+    @Test func incrementalApplyMatchesReplay() {
+        let f = fsrs()
+        let id = UUID()
+        let entries = [
+            ReviewEntry(card: id, t: Self.t0, rating: .again, ms: 2000, kind: .learn),
+            ReviewEntry(card: id, t: Self.t0.addingTimeInterval(600), rating: .good, ms: 3500, kind: .learn),
+            ReviewEntry(card: id, t: Self.t0.addingTimeInterval(87_000), rating: .good, ms: 4000, kind: .review),
+            ReviewEntry(card: id, t: Self.t0.addingTimeInterval(260_000), rating: .again, ms: 5000, kind: .review),
+            ReviewEntry(card: id, t: Self.t0.addingTimeInterval(260_600), rating: .good, ms: 2500, kind: .relearn),
+        ]
+        var incremental = CardSchedule.new
+        for e in entries {
+            incremental = f.apply(e, to: incremental)
+        }
+        let replayed = f.replay(entries)[id]
+        #expect(incremental == replayed)
+    }
+
+    @Test func statsSnapshotUsesDeckSpecificParameters() {
+        let courseA = UUID()
+        let card = Card.new(courseID: courseA, front: "F", back: "B", now: Self.t0)
+        let customParams = FSRSParameters(desiredRetention: 0.95, enableFuzz: false)
+        let customFSRS = FSRS(customParams)
+        let entries = [
+            ReviewEntry(card: card.id, t: Self.t0, rating: .easy, ms: 30_000, kind: .learn),
+            ReviewEntry(card: card.id, t: Self.t0.addingTimeInterval(2 * 86_400), rating: .good, ms: 30_000, kind: .review),
+        ]
+        let states = customFSRS.replay(entries)
+        let effective = FSRS.effective(entries).filter { $0.rating != nil && $0.kind != .cram }
+        let snap = Stats.computeSnapshot(
+            cards: [card],
+            states: states,
+            entries: entries,
+            effectiveReviews: effective,
+            baseParameters: FSRSParameters(desiredRetention: 0.90, enableFuzz: false),
+            deckParameters: [courseA: customParams],
+            now: Self.t0.addingTimeInterval(2 * 86_400)
+        )
+        #expect(snap.cardCount == 1)
+        #expect(snap.total30Days == 2)
+        #expect(snap.retention30Days == 1.0)
+        #expect(snap.retentionText == "100%")
+        #expect(snap.streak == 1)
     }
 
     @Test func queueInterleavesCoursesAndLimitsNew() {
