@@ -554,17 +554,24 @@ final class LibraryStore {
         if resolved.mergedConflictCount > 0 {
             AppLog.shared.info("Merged \(resolved.mergedConflictCount) iCloud conflict copy(ies) while saving \(document.title)")
         }
-        if let course = self.manifest.course(document.courseID) {
-            let updatedDoc = summary(resolved.value, course: course, fileURL: document.fileURL, manifestURL: document.manifestURL)
-            var list = documentsByCourse[course.id] ?? []
-            if let i = list.firstIndex(where: { $0.id == updatedDoc.id || $0.manifestURL == updatedDoc.manifestURL }) {
-                list[i] = updatedDoc
-            } else {
-                list.append(updatedDoc)
-            }
-            documentsByCourse[course.id] = list.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-            if let rec = await makeCacheRecord(for: updatedDoc, store: store) {
-                indexCache?.upsertDocument(rec)
+        if let course = self.manifest.course(document.courseID),
+           let courseDir = courseFolderURL(course) {
+            let coursePrefix = courseDir.standardizedFileURL.path + "/"
+            let docPath = document.manifestURL.standardizedFileURL.path
+            // Only index into the course's shelf if the document actually lives inside that course folder
+            // (so shared Tripos Bank papers under `Past papers/` don't duplicate into the course's imported list).
+            if docPath.hasPrefix(coursePrefix) {
+                let updatedDoc = summary(resolved.value, course: course, fileURL: document.fileURL, manifestURL: document.manifestURL)
+                var list = documentsByCourse[course.id] ?? []
+                if let i = list.firstIndex(where: { $0.id == updatedDoc.id || $0.manifestURL == updatedDoc.manifestURL }) {
+                    list[i] = updatedDoc
+                } else {
+                    list.append(updatedDoc)
+                }
+                documentsByCourse[course.id] = list.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+                if let rec = await makeCacheRecord(for: updatedDoc, store: store) {
+                    indexCache?.upsertDocument(rec)
+                }
             }
         }
     }

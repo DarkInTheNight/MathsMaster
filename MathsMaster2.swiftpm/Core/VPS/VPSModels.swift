@@ -80,6 +80,10 @@ struct VPSStatus: Codable, Hashable, Sendable {
     var sheets: Sheets?
     /// Fast AI study helpers (`POST /v1/cards/gather-topic`, `POST /v1/sheets/theory-cards`).
     var aiStudy: Bool?
+    /// Hidden per-sheet `solutions.json` caching (`POST /v1/sheets/prepare-solutions`, `GET /v1/sheets/solutions-status`).
+    var solutionsCache: Bool?
+    /// Deeply Socratic multi-method hints (`POST /v1/sheets/hint`).
+    var socraticHints: Bool?
 
     /// Claude features need a signed-in Claude Code plus the mirrored library and guidelines.
     var claudeReady: Bool { (claude?.available ?? false) && (library ?? false) && (guidelines ?? false) }
@@ -129,6 +133,7 @@ enum VPSJobKind: String, Codable, Hashable, Sendable {
     case explain
     case checkAttempt = "check_attempt"
     case transcribe
+    case prepareSolutions = "prepare_solutions"
 }
 
 /// `POST /v1/jobs`.
@@ -476,6 +481,26 @@ struct VPSSheetTheoryRequest: Codable, Hashable, Sendable {
     var questionText: String?
     var pages: [VPSSheetTheoryPage]
     var cards: [VPSStudyCardSummary]
+    var sheetHash: String?
+    var courseId: String?
+
+    init(
+        filename: String,
+        questionNumber: Int? = nil,
+        questionText: String? = nil,
+        pages: [VPSSheetTheoryPage],
+        cards: [VPSStudyCardSummary],
+        sheetHash: String? = nil,
+        courseId: String? = nil
+    ) {
+        self.filename = filename
+        self.questionNumber = questionNumber
+        self.questionText = questionText
+        self.pages = pages
+        self.cards = cards
+        self.sheetHash = sheetHash
+        self.courseId = courseId
+    }
 }
 
 /// Shared response body for `POST /v1/cards/gather-topic` and `POST /v1/sheets/theory-cards`.
@@ -486,19 +511,22 @@ struct VPSStudyCardsResponse: Codable, Hashable, Sendable {
     var cardIds: [String]
     var summary: String
     var missingConcepts: [String]
+    var usedCachedSolutions: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case provider, model, durationMs, cardIds, summary, missingConcepts
+        case provider, model, durationMs, cardIds, summary, missingConcepts, usedCachedSolutions
     }
 
     init(provider: String? = nil, model: String? = nil, durationMs: Int? = nil,
-         cardIds: [String], summary: String, missingConcepts: [String] = []) {
+         cardIds: [String], summary: String, missingConcepts: [String] = [],
+         usedCachedSolutions: Bool? = nil) {
         self.provider = provider
         self.model = model
         self.durationMs = durationMs
         self.cardIds = cardIds
         self.summary = summary
         self.missingConcepts = missingConcepts
+        self.usedCachedSolutions = usedCachedSolutions
     }
 
     init(from decoder: Decoder) throws {
@@ -509,5 +537,322 @@ struct VPSStudyCardsResponse: Codable, Hashable, Sendable {
         cardIds = (try? c.decode([String].self, forKey: .cardIds)) ?? []
         summary = (try? c.decode(String.self, forKey: .summary)) ?? ""
         missingConcepts = (try? c.decode([String].self, forKey: .missingConcepts)) ?? []
+        usedCachedSolutions = try c.decodeIfPresent(Bool.self, forKey: .usedCachedSolutions)
     }
+}
+
+// MARK: Socratic Multi-Method Hints & Cached Solutions (`POST /v1/sheets/hint`, `/v1/sheets/prepare-solutions`, `/v1/sheets/solutions-status`)
+
+/// Progressive Socratic hint depth matching `POST /v1/sheets/hint` (`hintLevel`: 1, 2, or 3).
+enum SocraticHintLevel: Int, Codable, CaseIterable, Hashable, Sendable, Identifiable {
+    case gentleNudge = 1
+    case deeperClue = 2
+    case nextMilestone = 3
+
+    var id: Int { rawValue }
+
+    var shortTitle: String {
+        switch self {
+        case .gentleNudge: return "Hint 1"
+        case .deeperClue: return "Hint 2"
+        case .nextMilestone: return "Hint 3"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .gentleNudge: return "Hint 1: Gentle nudge"
+        case .deeperClue: return "Hint 2: Deeper clue"
+        case .nextMilestone: return "Hint 3: Next milestone"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .gentleNudge: return "Minimum guiding question or concept"
+        case .deeperClue: return "Key structural idea or subtle gap in your working"
+        case .nextMilestone: return "Concrete next milestone without giving away the algebra"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .gentleNudge: return "lightbulb"
+        case .deeperClue: return "lightbulb.max"
+        case .nextMilestone: return "signpost.right"
+        }
+    }
+}
+
+/// Request body for `POST /v1/sheets/hint`.
+struct VPSSocraticHintRequest: Codable, Hashable, Sendable {
+    var filename: String
+    var questionNumber: Int
+    var hintLevel: Int
+    var questionPages: [VPSSheetTheoryPage]
+    /// Optional base64-encoded PNG/JPEG/WebP snapshot of the student's handwritten partial working.
+    var attemptImage: String?
+    var attemptMediaType: String?
+    var questionText: String?
+    var studentMessage: String?
+    var sheetHash: String?
+    var courseId: String?
+
+    init(
+        filename: String,
+        questionNumber: Int,
+        hintLevel: Int,
+        questionPages: [VPSSheetTheoryPage] = [],
+        attemptImage: String? = nil,
+        attemptMediaType: String? = nil,
+        questionText: String? = nil,
+        studentMessage: String? = nil,
+        sheetHash: String? = nil,
+        courseId: String? = nil
+    ) {
+        self.filename = filename
+        self.questionNumber = max(1, questionNumber)
+        self.hintLevel = min(3, max(1, hintLevel))
+        self.questionPages = questionPages
+        self.attemptImage = attemptImage
+        self.attemptMediaType = attemptMediaType
+        self.questionText = questionText
+        self.studentMessage = studentMessage
+        self.sheetHash = sheetHash
+        self.courseId = courseId
+    }
+}
+
+/// Response body from `POST /v1/sheets/hint`.
+struct VPSSocraticHintResponse: Codable, Hashable, Sendable {
+    var provider: String?
+    var model: String?
+    var durationMs: Int?
+    var hint: String
+    var hintLevel: Int
+    var referencedCachedSolution: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case provider, model, durationMs, hint, hintLevel, referencedCachedSolution
+    }
+
+    init(
+        provider: String? = nil,
+        model: String? = nil,
+        durationMs: Int? = nil,
+        hint: String,
+        hintLevel: Int = 1,
+        referencedCachedSolution: Bool? = nil
+    ) {
+        self.provider = provider
+        self.model = model
+        self.durationMs = durationMs
+        self.hint = hint
+        self.hintLevel = min(3, max(1, hintLevel))
+        self.referencedCachedSolution = referencedCachedSolution
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        provider = try c.decodeIfPresent(String.self, forKey: .provider)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        durationMs = try c.decodeIfPresent(Int.self, forKey: .durationMs)
+        hint = (try? c.decode(String.self, forKey: .hint)) ?? ""
+        hintLevel = min(3, max(1, (try? c.decode(Int.self, forKey: .hintLevel)) ?? 1))
+        referencedCachedSolution = try c.decodeIfPresent(Bool.self, forKey: .referencedCachedSolution)
+    }
+}
+
+/// Request body for `POST /v1/sheets/prepare-solutions`.
+struct VPSPrepareSolutionsRequest: Codable, Hashable, Sendable {
+    var filename: String
+    var sheetHash: String?
+    var courseId: String?
+    var documentPath: String?
+    var questionText: String?
+    var questionNumbers: [Int]?
+    var pages: [VPSSheetTheoryPage]
+    var force: Bool
+
+    init(
+        filename: String,
+        sheetHash: String? = nil,
+        courseId: String? = nil,
+        documentPath: String? = nil,
+        questionText: String? = nil,
+        questionNumbers: [Int]? = nil,
+        pages: [VPSSheetTheoryPage] = [],
+        force: Bool = false
+    ) {
+        self.filename = filename
+        self.sheetHash = sheetHash
+        self.courseId = courseId
+        self.documentPath = documentPath
+        self.questionText = questionText
+        self.questionNumbers = questionNumbers
+        self.pages = pages
+        self.force = force
+    }
+}
+
+/// Response body from `POST /v1/sheets/prepare-solutions` (200 if already cached, 202 when queued/running).
+struct VPSPrepareSolutionsResponse: Codable, Hashable, Sendable {
+    var status: String
+    var cached: Bool
+    var sheetHash: String?
+    var filename: String?
+    var provider: String?
+    var model: String?
+    var generatedAt: Date?
+    var questionCount: Int?
+    var jobId: String?
+    var job: VPSJob?
+
+    enum CodingKeys: String, CodingKey {
+        case status, cached, sheetHash, filename, provider, model, generatedAt, questionCount, jobId, job
+    }
+
+    init(
+        status: String,
+        cached: Bool,
+        sheetHash: String? = nil,
+        filename: String? = nil,
+        provider: String? = nil,
+        model: String? = nil,
+        generatedAt: Date? = nil,
+        questionCount: Int? = nil,
+        jobId: String? = nil,
+        job: VPSJob? = nil
+    ) {
+        self.status = status
+        self.cached = cached
+        self.sheetHash = sheetHash
+        self.filename = filename
+        self.provider = provider
+        self.model = model
+        self.generatedAt = generatedAt
+        self.questionCount = questionCount
+        self.jobId = jobId
+        self.job = job
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        status = (try? c.decode(String.self, forKey: .status)) ?? "queued"
+        cached = (try? c.decode(Bool.self, forKey: .cached)) ?? false
+        sheetHash = try c.decodeIfPresent(String.self, forKey: .sheetHash)
+        filename = try c.decodeIfPresent(String.self, forKey: .filename)
+        provider = try c.decodeIfPresent(String.self, forKey: .provider)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        generatedAt = try? c.decodeIfPresent(Date.self, forKey: .generatedAt)
+        questionCount = try c.decodeIfPresent(Int.self, forKey: .questionCount)
+        jobId = try c.decodeIfPresent(String.self, forKey: .jobId)
+        job = try? c.decodeIfPresent(VPSJob.self, forKey: .job)
+    }
+
+    var isReady: Bool { cached || status == "ready" || status == "succeeded" }
+    var isRunning: Bool { status == "queued" || status == "running" }
+}
+
+/// Safe metadata summary for one question in `GET /v1/sheets/solutions-status` (never exposes raw solution by default).
+struct VPSSolutionsQuestionSummary: Codable, Hashable, Sendable {
+    var questionNumber: Int
+    var keyTheorems: [String]
+    var hintCount: Int
+    var isAIReference: Bool
+    var model: String?
+    var generatedAt: Date?
+
+    enum CodingKeys: String, CodingKey {
+        case questionNumber, keyTheorems, hintCount, isAIReference, model, generatedAt
+    }
+
+    init(
+        questionNumber: Int,
+        keyTheorems: [String] = [],
+        hintCount: Int = 0,
+        isAIReference: Bool = true,
+        model: String? = nil,
+        generatedAt: Date? = nil
+    ) {
+        self.questionNumber = questionNumber
+        self.keyTheorems = keyTheorems
+        self.hintCount = hintCount
+        self.isAIReference = isAIReference
+        self.model = model
+        self.generatedAt = generatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        questionNumber = (try? c.decode(Int.self, forKey: .questionNumber)) ?? 1
+        keyTheorems = (try? c.decode([String].self, forKey: .keyTheorems)) ?? []
+        hintCount = (try? c.decode(Int.self, forKey: .hintCount)) ?? 0
+        isAIReference = (try? c.decode(Bool.self, forKey: .isAIReference)) ?? true
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        generatedAt = try? c.decodeIfPresent(Date.self, forKey: .generatedAt)
+    }
+}
+
+/// Response body from `GET /v1/sheets/solutions-status`.
+struct VPSSolutionsStatusResponse: Codable, Hashable, Sendable {
+    var ready: Bool
+    var status: String
+    var sheetHash: String?
+    var filename: String?
+    var courseId: String?
+    var provider: String?
+    var model: String?
+    var generatedAt: Date?
+    var jobId: String?
+    var questionCount: Int
+    var questions: [VPSSolutionsQuestionSummary]
+
+    enum CodingKeys: String, CodingKey {
+        case ready, status, sheetHash, filename, courseId, provider, model, generatedAt, jobId, questionCount, questions
+    }
+
+    init(
+        ready: Bool,
+        status: String,
+        sheetHash: String? = nil,
+        filename: String? = nil,
+        courseId: String? = nil,
+        provider: String? = nil,
+        model: String? = nil,
+        generatedAt: Date? = nil,
+        jobId: String? = nil,
+        questionCount: Int = 0,
+        questions: [VPSSolutionsQuestionSummary] = []
+    ) {
+        self.ready = ready
+        self.status = status
+        self.sheetHash = sheetHash
+        self.filename = filename
+        self.courseId = courseId
+        self.provider = provider
+        self.model = model
+        self.generatedAt = generatedAt
+        self.jobId = jobId
+        self.questionCount = questionCount
+        self.questions = questions
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ready = (try? c.decode(Bool.self, forKey: .ready)) ?? false
+        status = (try? c.decode(String.self, forKey: .status)) ?? (ready ? "ready" : "missing")
+        sheetHash = try c.decodeIfPresent(String.self, forKey: .sheetHash)
+        filename = try c.decodeIfPresent(String.self, forKey: .filename)
+        courseId = try c.decodeIfPresent(String.self, forKey: .courseId)
+        provider = try c.decodeIfPresent(String.self, forKey: .provider)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        generatedAt = try? c.decodeIfPresent(Date.self, forKey: .generatedAt)
+        jobId = try c.decodeIfPresent(String.self, forKey: .jobId)
+        questionCount = (try? c.decode(Int.self, forKey: .questionCount)) ?? 0
+        questions = (try? c.decode([VPSSolutionsQuestionSummary].self, forKey: .questions)) ?? []
+    }
+
+    var isReady: Bool { ready || status == "ready" }
+    var isRunning: Bool { status == "queued" || status == "running" }
 }

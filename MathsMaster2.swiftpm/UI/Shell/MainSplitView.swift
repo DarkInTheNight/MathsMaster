@@ -13,6 +13,7 @@ struct MainSplitView: View {
     @Environment(CardStore.self) private var cardStore
     @Environment(InboxStore.self) private var inbox
     @Environment(ScheduleStore.self) private var scheduleStore
+    @Environment(TriposBankStore.self) private var triposBank
     @State private var selection: SidebarItem? = .today
     @State private var pickedStartYear: Int?
     @State private var path: [AppRoute] = []
@@ -50,6 +51,7 @@ struct MainSplitView: View {
             await cardStore.load(from: library)
             await inbox.load(library: library, cardStore: cardStore)
             await scheduleStore.load(from: library)
+            await triposBank.load(from: library)
             await applySmokeScreen()
         }
         .modifier(ThreadSmokeHook())
@@ -77,6 +79,7 @@ struct MainSplitView: View {
             columnVisibility = .all
         case "course", "typing": if let course { selection = .course(course.id) }
         case "planner": selection = .planner
+        case "pastpapers": selection = .pastPapers
         case "cards", "anki": selection = .cards
         case "inbox": selection = .inbox
         case "settings": selection = .settings
@@ -141,7 +144,7 @@ struct MainSplitView: View {
         case .exampleSheets:
             DocumentListView(title: "Example sheets", kind: .exampleSheet)
         case .pastPapers:
-            DocumentListView(title: "Past papers", kind: .pastPaper)
+            TriposPastPapersView()
         case .settings:
             SettingsView()
         }

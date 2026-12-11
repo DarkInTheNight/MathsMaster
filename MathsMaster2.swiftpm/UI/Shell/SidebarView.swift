@@ -33,6 +33,7 @@ struct SidebarView: View {
                     navRow("Today", systemImage: "sun.max", item: .today)
                     navRow("Planner", systemImage: "calendar", item: .planner)
                     navRow("Cards", systemImage: "rectangle.on.rectangle.angled", item: .cards)
+                    navRow("Past Papers", systemImage: "graduationcap", item: .pastPapers)
                     navRow("Search", systemImage: "magnifyingglass", item: .search)
                     navRow("Inbox", systemImage: "tray", item: .inbox, badge: inbox.pendingCardCount)
 
@@ -62,7 +63,6 @@ struct SidebarView: View {
                     navRow("All documents", systemImage: "doc.on.doc", item: .allDocuments)
                     navRow("Notebooks", systemImage: "book.closed", item: .notebooks)
                     navRow("Example sheets", systemImage: "list.number", item: .exampleSheets)
-                    navRow("Past papers", systemImage: "graduationcap", item: .pastPapers)
 
                     Divider()
                         .padding(.horizontal, 10)

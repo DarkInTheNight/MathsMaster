@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 /// A course's home: header, then the four shelves (design plan §2.4).
 struct CoursePageView: View {
     @Environment(LibraryStore.self) private var library
+    @Environment(TriposBankStore.self) private var triposBank
     @Environment(\.openRoute) private var openRoute
     @Environment(DeleteActions.self) private var actions
     let course: Course
@@ -14,6 +15,11 @@ struct CoursePageView: View {
     @State private var showingAnkiImport = false
     @State private var makeCards: MakeCardsRequest?
     @State private var pastPapersNeedsWorkOnly = false
+    @State private var bankYearFilter: Int? = nil
+    @State private var bankSectionFilter: TriposSection? = nil
+    @State private var bankStatusFilter: TriposAttemptFilter = .all
+    @State private var showAllBankQuestions = false
+    @State private var bankOpenError: String?
 
     var body: some View {
         ScrollView {
@@ -70,6 +76,11 @@ struct CoursePageView: View {
         }
         .sheet(isPresented: $showingAnkiImport) {
             AnkiImportView(preferredCourseID: course.id)
+        }
+        .alert("Couldn't open past paper", isPresented: Binding(get: { bankOpenError != nil }, set: { if !$0 { bankOpenError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(bankOpenError ?? "")
         }
         .refreshable { await library.rescan(course) }
         .task(id: course.id) {
@@ -230,7 +241,7 @@ struct CoursePageView: View {
                 .controlSize(.small)
             }
 
-            if allPapers.isEmpty {
+            if allPapers.isEmpty && triposBank.questions(forCourse: course).isEmpty {
                 Button {
                     importKind = .pastPaper
                     showingImporter = true
@@ -250,7 +261,7 @@ struct CoursePageView: View {
                     )
                 }
                 .buttonStyle(.plain)
-            } else {
+            } else if !allPapers.isEmpty {
                 if !needsWorkEntries.isEmpty {
                     pastPaperRevisionStrip(entries: needsWorkEntries, papers: allPapers)
                 }
@@ -267,6 +278,165 @@ struct CoursePageView: View {
                     }
                 }
             }
+
+            courseTriposQuestionBank
+        }
+    }
+
+    @ViewBuilder
+    private var courseTriposQuestionBank: some View {
+        let allUnlocked = triposBank.questions(forCourse: course)
+        let hiddenCount = triposBank.hiddenMockLockedCount(forCourse: course)
+        if !allUnlocked.isEmpty || hiddenCount > 0 {
+            let filtered = triposBank.questions(
+                forCourse: course,
+                year: bankYearFilter,
+                section: bankSectionFilter,
+                attemptStatus: bankStatusFilter
+            )
+            let availableYears = Array(Set(allUnlocked.map(\.year))).sorted(by: >)
+            let displayed = showAllBankQuestions ? filtered : Array(filtered.prefix(12))
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    Label("Tripos Question Bank (\(allUnlocked.count) questions)", systemImage: "books.vertical")
+                        .font(.headline)
+                        .foregroundStyle(Theme.ink)
+                    Spacer()
+                    if bankYearFilter != nil || bankSectionFilter != nil || bankStatusFilter != .all {
+                        Button("Clear filters") {
+                            bankYearFilter = nil
+                            bankSectionFilter = nil
+                            bankStatusFilter = .all
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.accent)
+                    }
+                }
+
+                if hiddenCount > 0 {
+                    HStack(spacing: 8) {
+                        Image(systemName: "lock.fill")
+                            .font(.caption)
+                            .foregroundStyle(Theme.accent)
+                        Text("\(hiddenCount) question\(hiddenCount == 1 ? "" : "s") hidden — \(triposBank.lockedPapersNote ?? "locked for Full Mock practice").")
+                            .font(.caption)
+                            .foregroundStyle(Theme.ink2)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.accentSoft.opacity(0.6), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
+                // Filters: Year, Short/Long, Attempt Status
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Menu {
+                            Button("All years") { bankYearFilter = nil }
+                            ForEach(availableYears, id: \.self) { y in
+                                Button(String(y)) { bankYearFilter = y }
+                            }
+                        } label: {
+                            Label(bankYearFilter.map(String.init) ?? "All years", systemImage: "calendar")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        bankFilterPill("All", selected: bankSectionFilter == nil) { bankSectionFilter = nil }
+                        bankFilterPill("Short (I)", selected: bankSectionFilter == .sectionI) { bankSectionFilter = .sectionI }
+                        bankFilterPill("Long (II)", selected: bankSectionFilter == .sectionII) { bankSectionFilter = .sectionII }
+
+                        Divider().frame(height: 18).padding(.horizontal, 2)
+
+                        Menu {
+                            ForEach(TriposAttemptFilter.allCases, id: \.self) { f in
+                                Button {
+                                    bankStatusFilter = f
+                                } label: {
+                                    if bankStatusFilter == f {
+                                        Label(f.rawValue, systemImage: "checkmark")
+                                    } else {
+                                        Text(f.rawValue)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Label(bankStatusFilter == .all ? "Status: All" : "Status: \(bankStatusFilter.rawValue)", systemImage: "line.3.horizontal.decrease.circle")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+
+                if filtered.isEmpty {
+                    Panel {
+                        Text("No unlocked Tripos questions match these filters.")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.ink2)
+                    }
+                } else {
+                    VStack(spacing: 8) {
+                        ForEach(displayed) { q in
+                            TriposQuestionRowCard(
+                                question: q,
+                                progress: triposBank.progress(for: q.id),
+                                showCourseBadge: false
+                            ) {
+                                openBankQuestion(q)
+                            }
+                        }
+                    }
+
+                    if filtered.count > 12 {
+                        Button {
+                            showAllBankQuestions.toggle()
+                        } label: {
+                            Text(showAllBankQuestions ? "Show fewer" : "Show all \(filtered.count) questions")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.regular)
+                    }
+                }
+            }
+            .padding(16)
+            .background(Theme.surface2.opacity(0.55), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+    }
+
+    private func bankFilterPill(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(selected ? .bold : .medium))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .foregroundStyle(selected ? Color.white : Theme.ink)
+                .background(selected ? Theme.accent : Theme.surface, in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func openBankQuestion(_ question: TriposQuestion) {
+        guard let paper = triposBank.paper(id: question.paperID) else {
+            bankOpenError = "Could not find paper \(question.paperID) in the Tripos bank."
+            return
+        }
+        Task {
+            guard let doc = await triposBank.prepareDocument(for: paper, question: question, preferredCourseID: course.id, library: library) else {
+                bankOpenError = triposBank.lastError ?? "Could not open \(paper.displayTitle)."
+                return
+            }
+            let context = TriposEditorContext(
+                paperID: paper.id,
+                questionID: question.id,
+                initialPageIndex: question.pageStartZeroBased,
+                isFullMock: false
+            )
+            openRoute(.triposPaper(doc, initialQuestion: question.questionNumber, context: context))
         }
     }
 

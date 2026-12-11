@@ -77,6 +77,7 @@ struct QuestionStrip: View {
     let model: EditorModel
     let onEdit: () -> Void
     var onTheory: (SheetTheoryTarget) -> Void = { _ in }
+    var onHint: (Int) -> Void = { _ in }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -104,8 +105,10 @@ struct QuestionStrip: View {
                     triposGradeMenu(q)
                 }
                 statusMenu(q)
+                hintButton(q)
                 theoryMenu(q)
             }
+            solutionsStatusBadge
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) { model.panelCollapsed.toggle() }
             } label: {
@@ -235,6 +238,47 @@ struct QuestionStrip: View {
             .background(tint.opacity(0.13), in: Capsule())
         }
         .accessibilityLabel(current.map { "Tripos grade \($0.displayName)" } ?? "Set Tripos grade")
+    }
+
+    private func hintButton(_ q: Int) -> some View {
+        Button {
+            onHint(q)
+        } label: {
+            Label("Hint", systemImage: "lightbulb")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .foregroundStyle(Theme.hard)
+                .background(Theme.hard.opacity(0.14), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Socratic hint for question \(q)")
+    }
+
+    @ViewBuilder
+    private var solutionsStatusBadge: some View {
+        switch model.solutionsStatus {
+        case .preparing:
+            HStack(spacing: 4) {
+                ProgressView().controlSize(.mini)
+                Text("Caching")
+                    .font(.caption2.weight(.semibold))
+            }
+            .padding(.horizontal, 7)
+            .frame(height: 24)
+            .foregroundStyle(Theme.ink2)
+            .background(Theme.surface2, in: Capsule())
+            .accessibilityLabel("Preparing background solutions")
+        case .ready:
+            Image(systemName: "bolt.fill")
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(Theme.good)
+                .frame(width: 24, height: 24)
+                .background(Theme.good.opacity(0.14), in: Circle())
+                .accessibilityLabel("Background solutions ready")
+        case .unknown, .missing, .failed:
+            EmptyView()
+        }
     }
 
     private func theoryMenu(_ q: Int) -> some View {
