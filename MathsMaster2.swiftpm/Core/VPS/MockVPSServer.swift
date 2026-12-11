@@ -47,6 +47,18 @@ final class MockVPSServer: @unchecked Sendable {
     var topicGatherResponse: VPSStudyCardsResponse?
     /// Custom response for `POST /v1/sheets/theory-cards`.
     var sheetTheoryResponse: VPSStudyCardsResponse?
+    /// Whether `POST /v1/sheets/hint` is available.
+    var socraticHintsAvailable = true
+    /// Custom response for `POST /v1/sheets/hint`.
+    var socraticHintResponse: VPSSocraticHintResponse?
+    /// Whether `POST /v1/sheets/prepare-solutions` and `GET /v1/sheets/solutions-status` are available.
+    var solutionsCacheAvailable = true
+    /// Cached solutions tracked by `sheetHash` or `filename` in the mock server.
+    private var preparedSolutions: [String: (filename: String, questionCount: Int)] = [:]
+    /// Last decoded Socratic hint request (for assertions in tests).
+    private(set) var lastHintRequest: VPSSocraticHintRequest?
+    /// Last decoded prepare-solutions request (for assertions in tests).
+    private(set) var lastPrepareSolutionsRequest: VPSPrepareSolutionsRequest?
 
     init(token: String = "mm_test_token") { self.token = token }
 
@@ -115,6 +127,12 @@ final class MockVPSServer: @unchecked Sendable {
             return detectSheetQuestions(body)
         case ("POST", ["v1", "sheets", "theory-cards"]):
             return sheetTheoryCards(body)
+        case ("POST", ["v1", "sheets", "hint"]):
+            return socraticHint(body)
+        case ("POST", ["v1", "sheets", "prepare-solutions"]):
+            return prepareSolutions(body)
+        case ("GET", ["v1", "sheets", "solutions-status"]):
+            return solutionsStatus(query)
         case ("POST", ["v1", "cards", "gather-topic"]):
             return gatherTopicCards(body)
         default: return error(404, "not_found", "No such endpoint.")
@@ -132,7 +150,9 @@ final class MockVPSServer: @unchecked Sendable {
          "claude": {"runner": "cli", "available": \(claudeAvailable), "model": "claude-opus-5-5"},
          "jobs": {"queued": 0, "running": 0}, "pdf": {"renderer": \(pdfRenderer)},
          "sheets": {"aiDetect": \(sheetDetectAvailable), "provider": "mock"},
-         "aiStudy": \(aiStudyAvailable)}
+         "aiStudy": \(aiStudyAvailable),
+         "solutionsCache": \(solutionsCacheAvailable),
+         "socraticHints": \(socraticHintsAvailable)}
         """)
     }
 
@@ -192,6 +212,112 @@ final class MockVPSServer: @unchecked Sendable {
             summary: "Key definitions and theorems needed for \(req.filename).",
             missingConcepts: ["Boundary case lemma"]
         )
+        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        return Reply(status: 200, body: data)
+    }
+
+    private func socraticHint(_ body: Data?) -> Reply {
+        guard socraticHintsAvailable else {
+            return error(503, "ai_unavailable", "Socratic hints are not enabled on this server.")
+        }
+        guard let body, let req = try? JSONCoding.decode(VPSSocraticHintRequest.self, from: body) else {
+            return error(422, "invalid_request", "Invalid Socratic hint request.")
+        }
+        lastHintRequest = req
+        let key = req.sheetHash ?? req.filename
+        let hasCached = preparedSolutions[key] != nil || preparedSolutions[req.filename] != nil
+        let defaultHint: String
+        switch req.hintLevel {
+        case 1:
+            defaultHint = "Look at your setup for Q\(req.questionNumber): what invariant or theorem connects the hypotheses to the goal?"
+        case 2:
+            defaultHint = "Check the boundary step in your working for Q\(req.questionNumber) — does the key linear map preserve dimension?"
+        default:
+            defaultHint = "Next milestone for Q\(req.questionNumber): express the subspace using a basis extended from the kernel, then count dimensions."
+        }
+        let response = socraticHintResponse ?? VPSSocraticHintResponse(
+            provider: "mock",
+            model: "mock-socratic",
+            durationMs: 140,
+            hint: defaultHint,
+            hintLevel: req.hintLevel,
+            referencedCachedSolution: hasCached
+        )
+        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        return Reply(status: 200, body: data)
+    }
+
+    private func prepareSolutions(_ body: Data?) -> Reply {
+        guard solutionsCacheAvailable else {
+            return error(503, "ai_unavailable", "Solutions cache is not enabled on this server.")
+        }
+        guard let body, let req = try? JSONCoding.decode(VPSPrepareSolutionsRequest.self, from: body) else {
+            return error(422, "invalid_request", "Invalid prepare-solutions request.")
+        }
+        lastPrepareSolutionsRequest = req
+        let hash = req.sheetHash ?? String(Self.sha(Data(req.filename.utf8)).prefix(16))
+        if !req.force, let existing = preparedSolutions[hash] ?? preparedSolutions[req.filename] {
+            let response = VPSPrepareSolutionsResponse(
+                status: "ready",
+                cached: true,
+                sheetHash: hash,
+                filename: existing.filename,
+                provider: "mock",
+                model: "mock-reasoning",
+                questionCount: existing.questionCount,
+                jobId: nil
+            )
+            let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+            return Reply(status: 200, body: data)
+        }
+        counter += 1
+        let jobId = "job_prep_\(counter)"
+        let qCount = max(1, req.questionNumbers?.count ?? 4)
+        preparedSolutions[hash] = (req.filename, qCount)
+        preparedSolutions[req.filename] = (req.filename, qCount)
+        let response = VPSPrepareSolutionsResponse(
+            status: "queued",
+            cached: false,
+            sheetHash: hash,
+            filename: req.filename,
+            questionCount: nil,
+            jobId: jobId
+        )
+        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        return Reply(status: 202, body: data)
+    }
+
+    private func solutionsStatus(_ query: [URLQueryItem]) -> Reply {
+        let hash = query.first(where: { $0.name == "sheetHash" })?.value
+        let filename = query.first(where: { $0.name == "filename" })?.value
+        guard hash != nil || filename != nil else {
+            return error(400, "bad_request", "provide sheetHash or filename")
+        }
+        let found = hash.flatMap { preparedSolutions[$0] } ?? filename.flatMap { preparedSolutions[$0] }
+        let response: VPSSolutionsStatusResponse
+        if let found {
+            response = VPSSolutionsStatusResponse(
+                ready: true,
+                status: "ready",
+                sheetHash: hash,
+                filename: found.filename,
+                provider: "mock",
+                model: "mock-reasoning",
+                questionCount: found.questionCount,
+                questions: (1...found.questionCount).map {
+                    VPSSolutionsQuestionSummary(questionNumber: $0, keyTheorems: ["Key theorem \($0)"], hintCount: 3)
+                }
+            )
+        } else {
+            response = VPSSolutionsStatusResponse(
+                ready: false,
+                status: "missing",
+                sheetHash: hash,
+                filename: filename,
+                questionCount: 0,
+                questions: []
+            )
+        }
         let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
         return Reply(status: 200, body: data)
     }
@@ -317,6 +443,7 @@ final class MockVPSServer: @unchecked Sendable {
         case .explain: return #"{"html": "Because \\(x\\) converges."}"#
         case .checkAttempt: return #"{"verdict": "correct", "summary": "Fine.", "html": "<p>Fine.</p>", "issues": []}"#
         case .transcribe: return #"{"html": "\\(x^2\\)", "unclear": []}"#
+        case .prepareSolutions: return #"{"sheetHash": "mockhash", "filename": "Sheet 1.pdf", "questionCount": 4}"#
         }
     }
 

@@ -14,6 +14,7 @@ enum BackupRules {
         LibraryLayout.settingsFile,
         LibraryLayout.devicesFile,
         LibraryLayout.scheduleFile,
+        LibraryLayout.triposBankStateFileName,
         LibraryLayout.courseFile,
         LibraryLayout.deckFile,
         LibraryLayout.documentManifestFile,

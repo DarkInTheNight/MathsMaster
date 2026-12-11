@@ -77,13 +77,15 @@ enum QuestionImageRenderer {
 
     /// Maximum pages sent in one `/v1/sheets/theory-cards` call (matches server limit of 8).
     nonisolated static let maxTheoryPages = 8
+    /// Maximum pages sent in one `/v1/sheets/prepare-solutions` call (matches server limit of 12).
+    nonisolated static let maxPrepareSolutionsPages = 12
     /// Safety cap on total decoded JPEG bytes for theory-cards requests (server limit is 15 MB).
     nonisolated static let maxTheoryTotalBytes = 12 * 1024 * 1024
 
-    /// Renders up to `maxTheoryPages` pages of an example sheet as JPEGs for `/v1/sheets/theory-cards`.
+    /// Renders up to `maxPages` pages (capped at 12) of an example sheet as JPEGs for theory-cards or prepare-solutions.
     nonisolated static func renderPagesForTheory(pdfData: Data, maxPages: Int = maxTheoryPages) -> [VPSSheetTheoryPage] {
         guard let document = PDFDocument(data: pdfData) else { return [] }
-        let count = min(document.pageCount, max(1, min(maxPages, maxTheoryPages)))
+        let count = min(document.pageCount, max(1, min(maxPages, maxPrepareSolutionsPages)))
         var out: [VPSSheetTheoryPage] = []
         out.reserveCapacity(count)
         var totalBytes = 0

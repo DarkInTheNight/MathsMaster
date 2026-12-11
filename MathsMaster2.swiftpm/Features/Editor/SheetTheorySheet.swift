@@ -311,7 +311,9 @@ struct SheetTheorySheet: View {
                     questionNumber: target.questionNumber,
                     questionText: payload.extractedText,
                     pages: payload.pages,
-                    cards: summaries
+                    cards: summaries,
+                    sheetHash: model.sheetHash,
+                    courseId: model.course?.id.uuidString
                 )
                 matchedCards = response.cardIds.compactMap { byID[$0.lowercased()] }
                 summaryText = response.summary

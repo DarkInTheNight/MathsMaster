@@ -224,6 +224,8 @@ struct VPSClient: Sendable {
         questionText: String? = nil,
         pages: [VPSSheetTheoryPage],
         cards: [VPSStudyCardSummary],
+        sheetHash: String? = nil,
+        courseId: String? = nil,
         timeout: TimeInterval = 45
     ) async throws -> VPSStudyCardsResponse {
         let cleanFilename = String(filename.trimmingCharacters(in: .whitespacesAndNewlines).prefix(255))
@@ -233,7 +235,9 @@ struct VPSClient: Sendable {
             questionNumber: questionNumber.flatMap { $0 >= 1 ? $0 : nil },
             questionText: cleanText?.isEmpty == false ? String(cleanText!.prefix(20_000)) : nil,
             pages: Array(pages.prefix(8)),
-            cards: Array(cards.prefix(1000))
+            cards: Array(cards.prefix(1000)),
+            sheetHash: Self.cleanOptional(sheetHash, maxLength: 64),
+            courseId: Self.cleanOptional(courseId, maxLength: 128)
         )
         return try await json(
             VPSStudyCardsResponse.self, "POST", "/v1/sheets/theory-cards",
@@ -241,6 +245,104 @@ struct VPSClient: Sendable {
             headers: ["Content-Type": "application/json"],
             timeout: timeout
         )
+    }
+
+    /// `POST /v1/sheets/hint`: deeply Socratic multi-method hint (levels 1/2/3) that inspects student working first (45 s timeout).
+    func requestSocraticHint(
+        filename: String,
+        questionNumber: Int,
+        hintLevel: Int,
+        questionPages: [VPSSheetTheoryPage] = [],
+        attemptImage: Data? = nil,
+        attemptMediaType: String? = nil,
+        questionText: String? = nil,
+        studentMessage: String? = nil,
+        sheetHash: String? = nil,
+        courseId: String? = nil,
+        timeout: TimeInterval = 45
+    ) async throws -> VPSSocraticHintResponse {
+        let cleanFilename = String(filename.trimmingCharacters(in: .whitespacesAndNewlines).prefix(255))
+        let payload = VPSSocraticHintRequest(
+            filename: cleanFilename.isEmpty ? "sheet.pdf" : cleanFilename,
+            questionNumber: max(1, questionNumber),
+            hintLevel: min(3, max(1, hintLevel)),
+            questionPages: Array(questionPages.prefix(8)),
+            attemptImage: attemptImage.flatMap { $0.isEmpty ? nil : $0.base64EncodedString() },
+            attemptMediaType: attemptImage != nil ? (Self.cleanOptional(attemptMediaType, maxLength: 64) ?? "image/png") : nil,
+            questionText: Self.cleanOptional(questionText, maxLength: 20_000),
+            studentMessage: Self.cleanOptional(studentMessage, maxLength: 4_000),
+            sheetHash: Self.cleanOptional(sheetHash, maxLength: 64),
+            courseId: Self.cleanOptional(courseId, maxLength: 128)
+        )
+        return try await json(
+            VPSSocraticHintResponse.self, "POST", "/v1/sheets/hint",
+            body: .data(try JSONCoding.encode(payload, pretty: false)),
+            headers: ["Content-Type": "application/json"],
+            timeout: timeout
+        )
+    }
+
+    /// `POST /v1/sheets/prepare-solutions`: queues a background job to solve a sheet/paper once and cache hidden `solutions.json`.
+    func prepareSheetSolutions(
+        filename: String,
+        pages: [VPSSheetTheoryPage] = [],
+        sheetHash: String? = nil,
+        courseId: String? = nil,
+        documentPath: String? = nil,
+        questionText: String? = nil,
+        questionNumbers: [Int]? = nil,
+        force: Bool = false,
+        timeout: TimeInterval = 45
+    ) async throws -> VPSPrepareSolutionsResponse {
+        let cleanFilename = String(filename.trimmingCharacters(in: .whitespacesAndNewlines).prefix(255))
+        let payload = VPSPrepareSolutionsRequest(
+            filename: cleanFilename.isEmpty ? "sheet.pdf" : cleanFilename,
+            sheetHash: Self.cleanOptional(sheetHash, maxLength: 64),
+            courseId: Self.cleanOptional(courseId, maxLength: 128),
+            documentPath: Self.cleanOptional(documentPath, maxLength: 512),
+            questionText: Self.cleanOptional(questionText, maxLength: 40_000),
+            questionNumbers: questionNumbers?.filter { $0 >= 1 },
+            pages: Array(pages.prefix(12)),
+            force: force
+        )
+        return try await json(
+            VPSPrepareSolutionsResponse.self, "POST", "/v1/sheets/prepare-solutions",
+            body: .data(try JSONCoding.encode(payload, pretty: false)),
+            headers: ["Content-Type": "application/json"],
+            timeout: timeout
+        )
+    }
+
+    /// `GET /v1/sheets/solutions-status`: checks whether cached `solutions.json` exists or is being prepared for a sheet.
+    func sheetSolutionsStatus(
+        filename: String? = nil,
+        sheetHash: String? = nil,
+        courseId: String? = nil,
+        questionNumber: Int? = nil,
+        timeout: TimeInterval = 20
+    ) async throws -> VPSSolutionsStatusResponse {
+        var query: [String] = []
+        if let hash = Self.cleanOptional(sheetHash, maxLength: 64) {
+            query.append("sheetHash=" + Self.encodedQuery(hash))
+        }
+        if let name = Self.cleanOptional(filename, maxLength: 255) {
+            query.append("filename=" + Self.encodedQuery(name))
+        }
+        if let cid = Self.cleanOptional(courseId, maxLength: 128) {
+            query.append("courseId=" + Self.encodedQuery(cid))
+        }
+        if let q = questionNumber, q >= 1 {
+            query.append("questionNumber=\(q)")
+        }
+        let path = query.isEmpty ? "/v1/sheets/solutions-status" : "/v1/sheets/solutions-status?" + query.joined(separator: "&")
+        return try await json(VPSSolutionsStatusResponse.self, "GET", path, timeout: timeout)
+    }
+
+    private static func cleanOptional(_ value: String?, maxLength: Int) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return String(trimmed.prefix(maxLength))
     }
 
     // MARK: Plumbing

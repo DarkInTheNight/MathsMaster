@@ -1,6 +1,7 @@
 import SwiftUI
 import PencilKit
 import PDFKit
+import CryptoKit
 
 /// State of one open document: its page list, the canvas, autosave, page edits and
 /// example-sheet questions. One per open editor; the canvas controller lives as long as it does.
@@ -45,6 +46,34 @@ final class EditorModel {
     // Past paper exam timer (per-question elapsed seconds persisted in `manifest.pastPaperMeta`).
     private(set) var examTimerRunning = false
     private(set) var activeQuestionElapsedSeconds = 0
+
+    // Full Mock (3-hour) exam timer when launched from Tripos Past Paper Bank.
+    let triposContext: TriposEditorContext?
+    private(set) var mockTimerRunning = false
+    private(set) var mockElapsedSeconds = 0
+    var mockTimerShowsCountdown = true
+    private(set) var mockCompleted = false
+
+    // Cached solutions.json status on VPS (hidden per-sheet solutions for fast Theory Cards & Socratic Hints).
+    enum SolutionsCacheStatus: Equatable {
+        case unknown
+        case missing
+        case preparing(jobId: String?)
+        case ready(questionCount: Int)
+        case failed(String)
+
+        var isReady: Bool {
+            if case .ready = self { return true }
+            return false
+        }
+
+        var isPreparing: Bool {
+            if case .preparing = self { return true }
+            return false
+        }
+    }
+    private(set) var solutionsStatus: SolutionsCacheStatus = .unknown
+    private(set) var computedSheetHash: String?
 
     // The question panel (slim header). Remembered per install.
     enum PanelPosition: String { case top, side }
@@ -98,10 +127,15 @@ final class EditorModel {
     /// moment between tapping another question and the canvas switching to it.
     @ObservationIgnored private var canvasQuestion: Int?
     @ObservationIgnored private let initialQuestion: Int?
+    @ObservationIgnored private weak var triposBank: TriposBankStore?
     @ObservationIgnored private var timerTask: Task<Void, Never>?
     @ObservationIgnored private var timerStartedAt: Date?
     @ObservationIgnored private var timerBaseSeconds = 0
     @ObservationIgnored private var timerQuestion: Int?
+    @ObservationIgnored private var mockTimerTask: Task<Void, Never>?
+    @ObservationIgnored private var mockTimerStartedAt: Date?
+    @ObservationIgnored private var mockTimerBaseSeconds = 0
+    @ObservationIgnored private var solutionsTask: Task<Void, Never>?
 
     private static let drawWithFingerKey = "editor.drawWithFinger"
     private static let panelCollapsedKey = "editor.sheet.panelCollapsed"
@@ -117,10 +151,18 @@ final class EditorModel {
         var topY: Double?
     }
 
-    init(document: DocumentSummary, library: LibraryStore, initialQuestion: Int? = nil) {
+    init(
+        document: DocumentSummary,
+        library: LibraryStore,
+        initialQuestion: Int? = nil,
+        triposContext: TriposEditorContext? = nil,
+        triposBank: TriposBankStore? = nil
+    ) {
         self.document = document
         self.library = library
         self.initialQuestion = initialQuestion
+        self.triposContext = triposContext
+        self.triposBank = triposBank
         let now = Date()
         self.manifest = DocumentManifest(id: document.id, kind: document.kind, title: document.title, sourcePDF: nil,
                                          pages: [], createdAt: now, updatedAt: now)
@@ -139,10 +181,22 @@ final class EditorModel {
     /// True for example sheets and past papers (both share the cropped-question & answer-page workspace).
     var isExampleSheet: Bool { document.kind.isQuestionDocument }
     var isPastPaper: Bool { document.kind == .pastPaper }
+    var isFullMockMode: Bool { triposContext?.isFullMock ?? false }
+    var mockDurationSeconds: Int { triposContext?.mockDurationSeconds ?? (3 * 3600) }
+    var mockRemainingSeconds: Int { max(0, mockDurationSeconds - mockElapsedSeconds) }
+    var mockOvertimeSeconds: Int { max(0, mockElapsedSeconds - mockDurationSeconds) }
     var pastPaperMeta: PastPaperMeta { manifest.pastPaperMeta ?? PastPaperMeta() }
     var pageCount: Int { manifest.pages.count }
     var course: Course? { library.course(of: document) }
     var libraryFileStore: FileStore? { library.fileStore }
+
+    /// Stable hash sent to VPS `prepare-solutions`, `solutions-status`, `theory-cards`, and `hint`.
+    var sheetHash: String {
+        if let computedSheetHash { return computedSheetHash }
+        let fallback = "\(document.fileURL.lastPathComponent)|\(document.courseID.uuidString)"
+        let digest = SHA256.hash(data: Data(fallback.utf8))
+        return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
 
     // MARK: Loading
 
@@ -165,6 +219,20 @@ final class EditorModel {
             }
             await loadQuestions(store: store)
             prepareSheetRuns()
+            if let ctx = triposContext {
+                let pageCount = questionsPDF?.pageCount ?? 1
+                let safePage = min(max(0, ctx.initialPageIndex), max(0, pageCount - 1))
+                referenceTarget = ReferenceTarget(pageIndex: safePage, topY: nil)
+                if ctx.isFullMock {
+                    let savedMock = triposBank?.state.mockElapsedSecondsByPaper[ctx.paperID] ?? 0
+                    mockElapsedSeconds = savedMock
+                    mockTimerBaseSeconds = savedMock
+                    mockCompleted = triposBank?.state.isMockCompleted(ctx.paperID) ?? false
+                    if questionsPDF != nil {
+                        showReference = true
+                    }
+                }
+            }
             if isPastPaper {
                 syncTimerForQuestion(viewedQuestion)
             }
@@ -202,7 +270,10 @@ final class EditorModel {
         library.noteOpened(document, pageIndex: startPage)
         if manifestDirty { await saveManifest() }
         startPrewarmDrawings()
-        if isExampleSheet { scheduleBackgroundAIDetectionIfEligible() }
+        if isExampleSheet {
+            scheduleBackgroundAIDetectionIfEligible()
+            scheduleSolutionsStatusCheck()
+        }
     }
 
     /// Loads `.drawing` files from disk for the given page IDs (deduplicating in-flight reads) and optionally
@@ -427,6 +498,12 @@ final class EditorModel {
         timerTask = nil
         examTimerRunning = false
         timerStartedAt = nil
+        mockTimerTask?.cancel()
+        mockTimerTask = nil
+        mockTimerRunning = false
+        mockTimerStartedAt = nil
+        solutionsTask?.cancel()
+        solutionsTask = nil
     }
 
     /// Saves everything now (page change, backgrounding, closing).
@@ -435,6 +512,9 @@ final class EditorModel {
         guard phase == .ready else { return }
         if isPastPaper && examTimerRunning {
             commitActiveTimerElapsed(to: timerQuestion)
+        }
+        if isFullMockMode && mockTimerRunning {
+            commitMockTimerElapsed()
         }
         await saveInk()
         if rememberPosition, manifest.pages.indices.contains(currentPageIndex) {
@@ -652,6 +732,8 @@ final class EditorModel {
             guard let pdf = PDFDocument(data: data) else { return }
             questionsPDF = pdf
             questionsPDFData = data
+            let digest = SHA256.hash(data: data)
+            computedSheetHash = digest.prefix(16).map { String(format: "%02x", $0) }.joined()
             referencePDF = pdf
             referenceTitle = "Questions"
             let existing = manifest.sheet?.layout
@@ -787,6 +869,9 @@ final class EditorModel {
         sheet.setStatus(status, for: question)
         manifest.sheet = sheet
         manifestDirty = true
+        if let paperID = triposContext?.paperID {
+            triposBank?.syncQuestionFromEditor(paperID: paperID, questionNumber: question, status: status)
+        }
         Task { await flush() }
     }
 
@@ -1201,6 +1286,9 @@ final class EditorModel {
             meta.setElapsedSeconds(liveSeconds, for: q)
             manifest.pastPaperMeta = meta
             manifestDirty = true
+            if let paperID = triposContext?.paperID {
+                triposBank?.syncQuestionFromEditor(paperID: paperID, questionNumber: q, elapsedSeconds: liveSeconds)
+            }
         }
     }
 
@@ -1258,7 +1346,267 @@ final class EditorModel {
             manifest.sheet = sheet
         }
         manifestDirty = true
+        if let paperID = triposContext?.paperID {
+            triposBank?.syncQuestionFromEditor(
+                paperID: paperID,
+                questionNumber: question,
+                status: manifest.sheet?.status(of: question),
+                grade: .some(grade)
+            )
+        }
         Task { await flush() }
+    }
+
+    // MARK: Full Mock 3-hour exam timer (Tripos Bank)
+
+    func toggleMockTimer() {
+        guard isFullMockMode else { return }
+        if mockTimerRunning {
+            pauseMockTimer(persist: true)
+        } else {
+            startMockTimer()
+        }
+    }
+
+    func startMockTimer() {
+        guard isFullMockMode else { return }
+        mockTimerBaseSeconds = mockElapsedSeconds
+        mockTimerStartedAt = Date()
+        mockTimerRunning = true
+        mockTimerTask?.cancel()
+        mockTimerTask = Task { [weak self] in
+            var ticks = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self, self.mockTimerRunning, let start = self.mockTimerStartedAt else { break }
+                self.mockElapsedSeconds = self.mockTimerBaseSeconds + max(0, Int(Date().timeIntervalSince(start)))
+                ticks += 1
+                if ticks % 15 == 0 {
+                    self.commitMockTimerElapsed()
+                }
+            }
+        }
+    }
+
+    func pauseMockTimer(persist: Bool = true) {
+        guard isFullMockMode else { return }
+        if mockTimerRunning {
+            commitMockTimerElapsed()
+        }
+        mockTimerTask?.cancel()
+        mockTimerTask = nil
+        mockTimerRunning = false
+        mockTimerStartedAt = nil
+        if persist {
+            Task { await flush() }
+        }
+    }
+
+    func resetMockTimer() {
+        guard isFullMockMode else { return }
+        mockTimerTask?.cancel()
+        mockTimerTask = nil
+        mockTimerRunning = false
+        mockTimerStartedAt = nil
+        mockTimerBaseSeconds = 0
+        mockElapsedSeconds = 0
+    }
+
+    private func commitMockTimerElapsed() {
+        guard let paperID = triposContext?.paperID else { return }
+        if mockTimerRunning, let start = mockTimerStartedAt {
+            mockElapsedSeconds = mockTimerBaseSeconds + max(0, Int(Date().timeIntervalSince(start)))
+        }
+        triposBank?.updateMockElapsedSeconds(mockElapsedSeconds, for: paperID)
+    }
+
+    func finishFullMock(unlockPaper: Bool) {
+        guard let paperID = triposContext?.paperID else { return }
+        pauseMockTimer(persist: false)
+        commitMockTimerElapsed()
+        mockCompleted = true
+        triposBank?.markMockCompleted(paperID: paperID, elapsedSeconds: mockElapsedSeconds, unlockPaper: unlockPaper)
+        Task { await flush() }
+    }
+
+    // MARK: Socratic Hint Canvas Snapshot & Prepare Solutions
+
+    /// Renders the student's current handwritten partial working for the active question/page onto white paper
+    /// as PNG data (light-mode ink, cropped & stacked across inked pages, capped to ~1800 px max dimension).
+    func captureCurrentWorkingPNG() -> (data: Data, mediaType: String, strokeCount: Int, pageCount: Int)? {
+        let drawings = currentDrawings()
+        let pagesToInspect: [Page]
+        if sheetFormat == .perQuestion {
+            pagesToInspect = manifest.pages
+        } else if manifest.pages.indices.contains(currentPageIndex) {
+            let lo = max(0, currentPageIndex - 1)
+            let hi = min(manifest.pages.count - 1, currentPageIndex + 1)
+            pagesToInspect = Array(manifest.pages[lo...hi])
+        } else {
+            pagesToInspect = manifest.pages
+        }
+
+        var pageImages: [UIImage] = []
+        var totalStrokes = 0
+        let maxSide: CGFloat = 1800
+
+        for page in pagesToInspect {
+            guard let drawing = drawings[page.id], !drawing.strokes.isEmpty else { continue }
+            let bounds = drawing.bounds.insetBy(dx: -28, dy: -28)
+            guard bounds.width > 1, bounds.height > 1 else { continue }
+            totalStrokes += drawing.strokes.count
+            let scale = min(2.0, max(0.35, maxSide / max(bounds.width, bounds.height)))
+            var rendered = UIImage()
+            UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+                rendered = drawing.image(from: bounds, scale: scale)
+            }
+            pageImages.append(rendered)
+            if pageImages.count >= 4 { break }
+        }
+
+        guard !pageImages.isEmpty else { return nil }
+        let gap: CGFloat = 16
+        let width = pageImages.map(\.size.width).max() ?? 1
+        let height = pageImages.reduce(CGFloat(0)) { $0 + $1.size.height } + gap * CGFloat(max(0, pageImages.count - 1))
+        let scaleDown = min(1.0, maxSide / max(width, height))
+        let targetSize = CGSize(width: max(1, (width * scaleDown).rounded()), height: max(1, (height * scaleDown).rounded()))
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let composite = UIGraphicsImageRenderer(size: targetSize, format: format).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(origin: .zero, size: targetSize))
+            var y: CGFloat = 0
+            for img in pageImages {
+                let w = img.size.width * scaleDown
+                let h = img.size.height * scaleDown
+                img.draw(in: CGRect(x: (targetSize.width - w) / 2, y: y, width: w, height: h))
+                y += h + gap * scaleDown
+            }
+        }
+
+        if let png = composite.pngData(), png.count <= 4 * 1024 * 1024 {
+            return (png, "image/png", totalStrokes, pageImages.count)
+        }
+        if let jpeg = composite.jpegData(compressionQuality: 0.85) {
+            return (jpeg, "image/jpeg", totalStrokes, pageImages.count)
+        }
+        return nil
+    }
+
+    /// Quietly checks `GET /v1/sheets/solutions-status` so the toolbar/menu can show whether cached solutions exist.
+    private func scheduleSolutionsStatusCheck() {
+        guard VPSConnection.shared.isConfigured,
+              let client = try? VPSConnection.shared.makeClient() else { return }
+        let filename = document.fileURL.lastPathComponent
+        let hash = sheetHash
+        let courseIDStr = course?.id.uuidString
+
+        solutionsTask?.cancel()
+        solutionsTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let res = try await client.sheetSolutionsStatus(filename: filename, sheetHash: hash, courseId: courseIDStr)
+                guard !Task.isCancelled else { return }
+                if res.isReady {
+                    self.solutionsStatus = .ready(questionCount: res.questionCount)
+                } else if res.isRunning {
+                    self.solutionsStatus = .preparing(jobId: res.jobId)
+                    await self.pollSolutionsUntilReady(client: client, filename: filename, hash: hash, courseId: courseIDStr)
+                } else {
+                    self.solutionsStatus = .missing
+                }
+            } catch {
+                // Silent if offline or server predates Phase 2A.
+            }
+        }
+    }
+
+    /// Triggers `POST /v1/sheets/prepare-solutions` in the background so future Theory Cards, Hints, and Attempt Checks are fast.
+    func prepareSolutionsInBackground(force: Bool = false) {
+        guard isExampleSheet else { return }
+        guard VPSConnection.shared.isConfigured,
+              let client = try? VPSConnection.shared.makeClient() else {
+            solutionsStatus = .failed("Configure the VPS server in Settings first.")
+            return
+        }
+
+        let filename = document.fileURL.lastPathComponent
+        let hash = sheetHash
+        let courseIDStr = course?.id.uuidString
+        let docRelPath: String? = library.fileStore.map { store in
+            let fullRel = store.relativePath(of: document.fileURL)
+            if let course = course, fullRel.hasPrefix(course.folder + "/") {
+                return String(fullRel.dropFirst(course.folder.count + 1))
+            }
+            return fullRel
+        }
+        let pdfData = questionsPDFData
+        let qNumbers = questions.map(\.number)
+        let extractedText: String? = {
+            guard let pdf = questionsPDF else { return nil }
+            let count = min(pdf.pageCount, 12)
+            let text = (0..<count).compactMap { pdf.page(at: $0)?.string }.joined(separator: "\n")
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : String(trimmed.prefix(35_000))
+        }()
+
+        solutionsStatus = .preparing(jobId: nil)
+        solutionsTask?.cancel()
+        solutionsTask = Task { [weak self] in
+            guard let self else { return }
+            var renderedPages: [VPSSheetTheoryPage] = []
+            if let pdfData {
+                renderedPages = await Task.detached(priority: .userInitiated) {
+                    QuestionImageRenderer.renderPagesForTheory(pdfData: pdfData, maxPages: 12)
+                }.value
+            }
+            guard !Task.isCancelled else { return }
+            do {
+                let res = try await client.prepareSheetSolutions(
+                    filename: filename,
+                    pages: renderedPages,
+                    sheetHash: hash,
+                    courseId: courseIDStr,
+                    documentPath: docRelPath,
+                    questionText: extractedText,
+                    questionNumbers: qNumbers.isEmpty ? nil : qNumbers,
+                    force: force
+                )
+                guard !Task.isCancelled else { return }
+                if res.isReady {
+                    self.solutionsStatus = .ready(questionCount: res.questionCount ?? qNumbers.count)
+                } else {
+                    self.solutionsStatus = .preparing(jobId: res.jobId)
+                    await self.pollSolutionsUntilReady(client: client, filename: filename, hash: hash, courseId: courseIDStr)
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.solutionsStatus = .failed(error.localizedDescription)
+                AppLog.shared.info("Prepare solutions failed for \(filename): \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func pollSolutionsUntilReady(client: VPSClient, filename: String, hash: String, courseId: String?) async {
+        for _ in 0..<40 {
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled else { return }
+            do {
+                let res = try await client.sheetSolutionsStatus(filename: filename, sheetHash: hash, courseId: courseId)
+                guard !Task.isCancelled else { return }
+                if res.isReady {
+                    solutionsStatus = .ready(questionCount: res.questionCount)
+                    return
+                } else if res.status == "failed" || res.status == "cancelled" {
+                    solutionsStatus = .failed("Background preparation stopped (\(res.status)).")
+                    return
+                }
+            } catch {
+                // Keep waiting gently on transient errors.
+            }
+        }
     }
 
     func updatePastPaperMeta(year: Int?, paper: String?, section: String?) {

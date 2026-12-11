@@ -15,8 +15,10 @@ import PDFKit
 
 struct DocumentEditorView: View {
     @Environment(LibraryStore.self) private var library
+    @Environment(TriposBankStore.self) private var triposBank
     let document: DocumentSummary
     var initialQuestion: Int? = nil
+    var triposContext: TriposEditorContext? = nil
     @State private var model: EditorModel?
 
     var body: some View {
@@ -32,7 +34,13 @@ struct DocumentEditorView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task {
             guard model == nil else { return }
-            let m = EditorModel(document: document, library: library, initialQuestion: initialQuestion)
+            let m = EditorModel(
+                document: document,
+                library: library,
+                initialQuestion: initialQuestion,
+                triposContext: triposContext,
+                triposBank: triposBank
+            )
             model = m
             await m.load()
         }
@@ -48,6 +56,8 @@ private struct EditorScreen: View {
     @State private var showingQuestionEditor = false
     @State private var showingPastPaperMeta = false
     @State private var theoryTarget: SheetTheoryTarget?
+    @State private var hintTarget: SocraticHintTarget?
+    @State private var confirmFinishMock = false
     @State private var confirmCopyAnswers = false
     @State private var pendingDelete: DeleteRequest?
     @State private var referenceFraction: CGFloat = 0.4
@@ -70,8 +80,22 @@ private struct EditorScreen: View {
             .sheet(item: $theoryTarget, onDismiss: { model.canvasController.activateToolPicker() }) { target in
                 SheetTheorySheet(model: model, target: target)
             }
+            .sheet(item: $hintTarget, onDismiss: { model.canvasController.activateToolPicker() }) { target in
+                SocraticHintSheet(model: model, questionNumber: target.questionNumber)
+            }
             .sheet(isPresented: $showingPastPaperMeta, onDismiss: { model.canvasController.activateToolPicker() }) {
                 PastPaperMetaSheet(model: model)
+            }
+            .confirmationDialog("Finish 3-hour Full Mock?", isPresented: $confirmFinishMock, titleVisibility: .visible) {
+                Button("Finish Mock & Unlock Paper") {
+                    model.finishFullMock(unlockPaper: true)
+                }
+                Button("Finish Mock (Keep Locked)") {
+                    model.finishFullMock(unlockPaper: false)
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Unlocking reveals this paper's questions in your Course Question Bank and surfaces any skipped questions in the Unattempted strip.")
             }
             .confirmationDialog("Copy your per-question answers into the Print pages?", isPresented: $confirmCopyAnswers, titleVisibility: .visible) {
                 Button("Copy them across") { model.copyAnswersToPrint() }
@@ -86,11 +110,13 @@ private struct EditorScreen: View {
             .onChange(of: scenePhase) { _, phase in
                 if phase != .active {
                     model.pauseExamTimer(persist: false)
+                    model.pauseMockTimer(persist: false)
                     flushInBackground()
                 }
             }
             .onDisappear {
                 model.pauseExamTimer(persist: false)
+                model.pauseMockTimer(persist: false)
                 model.cancelBackgroundTasks()
                 model.canvasController.hideToolPicker()
                 flushInBackground(rememberPosition: true)
@@ -109,7 +135,12 @@ private struct EditorScreen: View {
         case .ready:
             VStack(spacing: 0) {
                 if showsQuestionPanel {
-                    QuestionStrip(model: model, onEdit: { showingQuestionEditor = true }, onTheory: { theoryTarget = $0 })
+                    QuestionStrip(
+                        model: model,
+                        onEdit: { showingQuestionEditor = true },
+                        onTheory: { theoryTarget = $0 },
+                        onHint: { hintTarget = SocraticHintTarget(questionNumber: $0) }
+                    )
                     Divider()
                 }
                 GeometryReader { geo in
@@ -220,8 +251,17 @@ private struct EditorScreen: View {
                 .keyboardShortcut("z", modifiers: [.command, .shift])
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
-            if model.isPastPaper && model.sheetFormat != nil && model.currentQuestion != nil {
+            if model.isFullMockMode {
+                fullMockTimerPill
+            } else if model.isPastPaper && model.sheetFormat != nil && model.currentQuestion != nil {
                 examTimerPill
+            }
+            if model.isExampleSheet && model.sheetFormat != nil, let q = model.currentQuestion {
+                Button {
+                    hintTarget = SocraticHintTarget(questionNumber: q)
+                } label: {
+                    Label("Hint", systemImage: "lightbulb")
+                }
             }
             if model.isExampleSheet { sheetMenu }
             referenceMenu
@@ -237,6 +277,71 @@ private struct EditorScreen: View {
         if model.isExampleSheet, let format = model.sheetFormat, format == .print { line = "Print · " + line }
         if model.isPastPaper, let badge = model.pastPaperMeta.badgeText { line = badge + " · " + line }
         return line
+    }
+
+    /// 3-hour Full Mock countdown/elapsed timer pill with Finish Mock action.
+    private var fullMockTimerPill: some View {
+        let overtime = model.mockOvertimeSeconds > 0
+        let displayText: String = {
+            if model.mockTimerShowsCountdown {
+                return overtime
+                    ? "+\(PastPaperMeta.formatTimer(model.mockOvertimeSeconds))"
+                    : PastPaperMeta.formatTimer(model.mockRemainingSeconds)
+            } else {
+                return PastPaperMeta.formatTimer(model.mockElapsedSeconds)
+            }
+        }()
+        let pillTint: Color = {
+            if overtime { return Theme.again }
+            if model.mockTimerShowsCountdown && model.mockRemainingSeconds <= 15 * 60 { return Theme.hard }
+            return model.mockTimerRunning ? Theme.accent : Theme.surface2
+        }()
+
+        return HStack(spacing: 6) {
+            Button {
+                model.toggleMockTimer()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: model.mockTimerRunning ? "pause.fill" : "play.fill")
+                        .font(.caption.weight(.semibold))
+                    Text("Mock \(displayText)")
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .foregroundStyle((model.mockTimerRunning || overtime) ? Color.white : Theme.ink)
+                .background(pillTint, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button(model.mockTimerRunning ? "Pause 3h mock" : "Start 3h mock",
+                       systemImage: model.mockTimerRunning ? "pause" : "play") {
+                    model.toggleMockTimer()
+                }
+                Button(model.mockTimerShowsCountdown ? "Show elapsed time" : "Show 3h countdown",
+                       systemImage: "arrow.triangle.2.circlepath") {
+                    model.mockTimerShowsCountdown.toggle()
+                }
+                Button("Reset mock timer", systemImage: "arrow.counterclockwise", role: .destructive) {
+                    model.resetMockTimer()
+                }
+            }
+
+            if !model.mockCompleted {
+                Button("Finish Mock") {
+                    confirmFinishMock = true
+                }
+                .font(.caption.weight(.bold))
+                .buttonStyle(.bordered)
+                .tint(Theme.good)
+                .controlSize(.small)
+            } else {
+                Label("Done", systemImage: "checkmark.seal.fill")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Theme.good)
+            }
+        }
     }
 
     /// Past paper exam timer pill: tap to start/pause; reset button appears when paused with elapsed time.
@@ -415,8 +520,43 @@ private struct EditorScreen: View {
             TemplateMenu(title: "Paper for all pages", current: model.currentTemplate) { template in
                 model.setTemplate(template, forPageAt: nil)
             }
+            if model.isExampleSheet {
+                Divider()
+                prepareSolutionsMenuButton
+            }
         } label: {
             Label("More", systemImage: "ellipsis.circle")
+        }
+    }
+
+    @ViewBuilder
+    private var prepareSolutionsMenuButton: some View {
+        switch model.solutionsStatus {
+        case .preparing:
+            Button {
+            } label: {
+                Label("Preparing solutions in background…", systemImage: "hourglass")
+            }
+            .disabled(true)
+        case .ready(let count):
+            Button {
+                model.prepareSolutionsInBackground(force: true)
+            } label: {
+                Label("Solutions ready (\(count) Q) · Refresh", systemImage: "bolt.badge.checkmark")
+            }
+        case .failed(let reason):
+            Button {
+                model.prepareSolutionsInBackground(force: false)
+            } label: {
+                Label("Prepare solutions (retry)", systemImage: "exclamationmark.arrow.circlepath")
+            }
+            Text(reason)
+        case .unknown, .missing:
+            Button {
+                model.prepareSolutionsInBackground(force: false)
+            } label: {
+                Label("Prepare solutions in background", systemImage: "bolt.circle")
+            }
         }
     }
 

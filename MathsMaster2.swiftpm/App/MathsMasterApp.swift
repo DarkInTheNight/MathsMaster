@@ -6,14 +6,16 @@ struct MathsMasterApp: App {
     @State private var cardStore: CardStore
     @State private var inbox: InboxStore
     @State private var scheduleStore: ScheduleStore
+    @State private var triposBank: TriposBankStore
     @State private var deleteActions: DeleteActions
 
     init() {
-        let library = LibraryStore(), cardStore = CardStore(), inbox = InboxStore(), scheduleStore = ScheduleStore()
+        let library = LibraryStore(), cardStore = CardStore(), inbox = InboxStore(), scheduleStore = ScheduleStore(), triposBank = TriposBankStore()
         _library = State(initialValue: library)
         _cardStore = State(initialValue: cardStore)
         _inbox = State(initialValue: inbox)
         _scheduleStore = State(initialValue: scheduleStore)
+        _triposBank = State(initialValue: triposBank)
         _deleteActions = State(initialValue: DeleteActions(library: library, cards: cardStore, inbox: inbox))
     }
 
@@ -25,6 +27,7 @@ struct MathsMasterApp: App {
                 .environment(cardStore)
                 .environment(inbox)
                 .environment(scheduleStore)
+                .environment(triposBank)
                 .environment(deleteActions)
                 .task { await library.start() }
         }
