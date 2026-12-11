@@ -104,6 +104,10 @@ struct TextEntryField: View {
     var autoFocus = false
     /// Extra keys shown above the in-app keyboard (card editor snippets).
     var snippets: [(String, String)] = []
+    /// Show the 1-tap voice dictation microphone button when VPS is configured.
+    var showMic = true
+    /// Optional context hint sent to `POST /v1/audio/transcribe` (e.g. "Cambridge maths supervision schedule").
+    var voiceContextHint: String? = nil
     /// Return in a single-line field, or Done on the in-app keyboard.
     var onSubmit: () -> Void = {}
     /// The field started editing (either keyboard).
@@ -113,10 +117,13 @@ struct TextEntryField: View {
     @State private var keyboard = InAppKeyboard()
     @FocusState private var systemFocused: Bool
     @State private var focusGeneration = 0
+    @State private var voiceRecorder = VoiceRecorder()
     private var entry: TextEntryController { TextEntryController.shared }
+    private var vps: VPSConnection { VPSConnection.shared }
 
     init(_ placeholder: String, text: Binding<String>, kind: Kind = .plain, multiline: Bool = false,
          minHeight: CGFloat = 0, autoFocus: Bool = false, snippets: [(String, String)] = [],
+         showMic: Bool = true, voiceContextHint: String? = nil,
          onSubmit: @escaping () -> Void = {}, onBeginEditing: @escaping () -> Void = {}) {
         self.placeholder = placeholder
         self._text = text
@@ -125,16 +132,22 @@ struct TextEntryField: View {
         self.minHeight = minHeight
         self.autoFocus = autoFocus
         self.snippets = snippets
+        self.showMic = showMic
+        self.voiceContextHint = voiceContextHint
         self.onSubmit = onSubmit
         self.onBeginEditing = onBeginEditing
     }
 
     private var usingInApp: Bool { entry.activeInAppField == id }
+    private var micVisible: Bool { showMic && vps.isConfigured }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: multiline ? .top : .center, spacing: 8) {
+            HStack(alignment: multiline ? .top : .center, spacing: 6) {
                 if usingInApp { inAppDisplay } else { systemField }
+                if micVisible {
+                    voiceMicButton
+                }
                 Button {
                     if usingInApp { closeInApp() } else { openInApp(remember: true) }
                 } label: {
@@ -147,6 +160,35 @@ struct TextEntryField: View {
                 .buttonStyle(.borderless)
                 .accessibilityLabel(usingInApp ? "Hide the in-app keyboard" : "Type with the in-app keyboard")
                 .accessibilityIdentifier("textEntry.keyboardButton")
+            }
+            if voiceRecorder.isRecording {
+                recordingStrip
+            } else if voiceRecorder.isTranscribing {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("Transcribing voice…")
+                        .font(.caption)
+                        .foregroundStyle(Theme.ink2)
+                }
+            } else if let voiceError = voiceRecorder.lastError {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.again)
+                    Text(voiceError)
+                        .font(.caption)
+                        .foregroundStyle(Theme.again)
+                    Spacer(minLength: 4)
+                    Button {
+                        voiceRecorder.lastError = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2)
+                            .foregroundStyle(Theme.ink2)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
             if usingInApp {
                 InAppKeyboardView(keyboard: $keyboard, text: $text, snippets: snippets,
@@ -173,6 +215,90 @@ struct TextEntryField: View {
         }
         .onDisappear {
             if usingInApp { entry.activeInAppField = nil }
+            voiceRecorder.cancel()
+        }
+    }
+
+    private var voiceMicButton: some View {
+        Button {
+            Task { await handleMicTap() }
+        } label: {
+            ZStack {
+                if voiceRecorder.isRecording {
+                    Circle()
+                        .fill(Theme.again.opacity(0.18 + voiceRecorder.audioLevel * 0.25))
+                        .frame(width: 34, height: 34)
+                        .scaleEffect(0.92 + voiceRecorder.audioLevel * 0.22)
+                        .animation(.easeOut(duration: 0.14), value: voiceRecorder.audioLevel)
+                    Image(systemName: "stop.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(Theme.again)
+                } else if voiceRecorder.isTranscribing {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Image(systemName: "mic.fill")
+                        .font(.body)
+                        .foregroundStyle(Theme.ink2)
+                }
+            }
+            .frame(width: 34, height: 34)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .disabled(voiceRecorder.isTranscribing)
+        .accessibilityLabel(voiceRecorder.isRecording ? "Stop voice recording and transcribe" : "Dictate with voice")
+        .accessibilityIdentifier("textEntry.micButton")
+    }
+
+    private var recordingStrip: some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(Theme.again)
+                .frame(width: 8, height: 8)
+                .scaleEffect(0.85 + voiceRecorder.audioLevel * 0.5)
+                .animation(.easeOut(duration: 0.14), value: voiceRecorder.audioLevel)
+            Text("Recording \(voiceRecorder.formattedElapsed)")
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(Theme.again)
+            Spacer()
+            Button("Cancel") {
+                voiceRecorder.cancel()
+            }
+            .font(.caption.weight(.medium))
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            Button("Done") {
+                Task { await handleMicTap() }
+            }
+            .font(.caption.weight(.semibold))
+            .buttonStyle(.borderedProminent)
+            .tint(Theme.again)
+            .controlSize(.mini)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Theme.again.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func handleMicTap() async {
+        if voiceRecorder.isRecording {
+            let hint = voiceContextHint ?? (placeholder.isEmpty ? nil : placeholder)
+            if let spoken = await voiceRecorder.stopAndTranscribe(contextHint: hint), !spoken.isEmpty {
+                onBeginEditing()
+                if text.isEmpty {
+                    text = spoken
+                } else if text.hasSuffix(" ") || text.hasSuffix("\n") {
+                    text += spoken
+                } else {
+                    text += " " + spoken
+                }
+            }
+        } else if !voiceRecorder.isTranscribing {
+            systemFocused = false
+            closeInApp()
+            _ = await voiceRecorder.startRecording()
         }
     }
 

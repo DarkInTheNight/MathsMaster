@@ -1,9 +1,13 @@
 import SwiftUI
 
 /// Unified Instant Search (#1): replaces the placeholder Search screen in `MainSplitView`.
-/// Queries Phase 1B's disposable SQLite3 FTS5 index (`search_index`) combined with live
-/// LaTeX-normalized in-memory matching across flashcards, PDFs, notebooks, past papers,
-/// and cached PDF outline headings — instant (<50 ms) with zero performance strain.
+///
+/// Performance guarantees (v0.16):
+/// - ZERO disk/PDF/SQLite/regex work on `@MainActor` when opening Search or typing.
+/// - Lightweight pre-normalized in-memory index (`UnifiedSearchIndex`) is built once off `@MainActor`.
+/// - Search queries are debounced by 250 ms in a cancellable `Task.detached` (previous task cancelled
+///   immediately on every keystroke) and capped at the top 40 results.
+/// - Queries already-indexed SQLite FTS5 entries off `@MainActor` (never opens PDFs on disk).
 ///
 /// Playgrounds 4.7 rule: uses `TextEntryField` (NEVER `.searchable` or a bare `TextField`).
 struct UnifiedSearchView: View {
@@ -11,49 +15,41 @@ struct UnifiedSearchView: View {
     @Environment(CardStore.self) private var cardStore
     @Environment(\.openRoute) private var openRoute
 
+    private static let debounceMilliseconds: Int = 250
+    private static let maxRenderedResults: Int = UnifiedSearch.defaultRenderLimit
+
     @State private var query = ""
     @State private var filter: UnifiedSearchFilter = .all
+    @State private var results: [UnifiedSearchResult] = []
+    @State private var countsByFilter: [UnifiedSearchFilter: Int] = [:]
+    @State private var isSearching = false
+    @State private var hasSearched = false
+    @State private var preparedIndex: UnifiedSearchIndex?
+    @State private var searchTask: Task<Void, Never>?
+    @State private var indexTask: Task<Void, Never>?
+
     @State private var selectedCard: Card?
     @State private var editingCard: Card?
     @State private var threadRequest: ThreadRequest?
 
-    private var courseNames: [UUID: String] {
-        Dictionary(uniqueKeysWithValues: library.manifest.courses.map { ($0.id, $0.name) })
+    private struct IndexSignature: Equatable {
+        var cardCount: Int
+        var docCount: Int
+        var outlineCount: Int
+        var courseCount: Int
     }
 
-    private var searchableDocuments: [SearchableDocument] {
-        let activeIDs = Set(library.manifest.courses.filter { !$0.archived }.map(\.id))
-        return library.allDocuments.compactMap { doc in
-            guard activeIDs.contains(doc.courseID) else { return nil }
-            return SearchableDocument(
-                id: doc.id,
-                courseID: doc.courseID,
-                kind: doc.kind,
-                title: doc.title,
-                updatedAt: doc.updatedAt,
-                pastPaperBadge: doc.pastPaperMeta?.badgeText,
-                outline: library.outlinesByDocument[doc.id] ?? []
-            )
-        }
-    }
-
-    private var allMatches: [UnifiedSearchResult] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
-        let ftsHits = library.indexCache?.search(trimmed, limit: 80) ?? []
-        return UnifiedSearch.search(
-            query: trimmed,
-            filter: .all,
-            cards: cardStore.cards,
-            documents: searchableDocuments,
-            courseNames: courseNames,
-            ftsHits: ftsHits,
-            limit: 80
+    private var indexSignature: IndexSignature {
+        IndexSignature(
+            cardCount: cardStore.cards.count,
+            docCount: library.documentsByCourse.values.reduce(0) { $0 + $1.count },
+            outlineCount: library.outlinesByDocument.count,
+            courseCount: library.manifest.courses.count
         )
     }
 
-    private var filteredMatches: [UnifiedSearchResult] {
-        allMatches.filter { $0.matches(filter) }
+    private var trimmedQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     var body: some View {
@@ -61,9 +57,11 @@ struct UnifiedSearchView: View {
             VStack(alignment: .leading, spacing: 18) {
                 searchBar
                 filterBar
-                if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if trimmedQuery.isEmpty {
                     emptyQueryState
-                } else if filteredMatches.isEmpty {
+                } else if isSearching && results.isEmpty {
+                    searchingState
+                } else if results.isEmpty && hasSearched {
                     noResultsState
                 } else {
                     resultsList
@@ -76,6 +74,21 @@ struct UnifiedSearchView: View {
         .background(Theme.background)
         .navigationTitle("Search")
         .navigationBarTitleDisplayMode(.inline)
+        .task(id: indexSignature) {
+            rebuildIndexInBackground()
+        }
+        .onChange(of: query) { _, _ in
+            scheduleDebouncedSearch(immediate: false)
+        }
+        .onChange(of: filter) { _, _ in
+            scheduleDebouncedSearch(immediate: true)
+        }
+        .onDisappear {
+            searchTask?.cancel()
+            searchTask = nil
+            indexTask?.cancel()
+            indexTask = nil
+        }
         .sheet(item: $selectedCard) { card in
             SearchCardPreviewSheet(
                 card: card,
@@ -105,6 +118,113 @@ struct UnifiedSearchView: View {
         }
     }
 
+    // MARK: Non-blocking Background Indexing & Debounced Search
+
+    private func makeInputSnapshots() -> (cards: [Card], documents: [SearchableDocument], courseNames: [UUID: String]) {
+        let courseNames = Dictionary(uniqueKeysWithValues: library.manifest.courses.map { ($0.id, $0.name) })
+        let activeIDs = Set(library.manifest.courses.filter { !$0.archived }.map(\.id))
+        var docs: [SearchableDocument] = []
+        for (courseID, list) in library.documentsByCourse where activeIDs.contains(courseID) {
+            for doc in list {
+                docs.append(SearchableDocument(
+                    id: doc.id,
+                    courseID: doc.courseID,
+                    kind: doc.kind,
+                    title: doc.title,
+                    updatedAt: doc.updatedAt,
+                    pastPaperBadge: doc.pastPaperMeta?.badgeText,
+                    outline: library.outlinesByDocument[doc.id] ?? []
+                ))
+            }
+        }
+        return (cardStore.cards, docs, courseNames)
+    }
+
+    private func rebuildIndexInBackground() {
+        indexTask?.cancel()
+        let snapshots = makeInputSnapshots()
+        indexTask = Task.detached(priority: .userInitiated) {
+            let built = UnifiedSearchIndex.build(
+                cards: snapshots.cards,
+                documents: snapshots.documents,
+                courseNames: snapshots.courseNames
+            )
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                self.preparedIndex = built
+                if !self.trimmedQuery.isEmpty {
+                    self.scheduleDebouncedSearch(immediate: true)
+                }
+            }
+        }
+    }
+
+    private func scheduleDebouncedSearch(immediate: Bool) {
+        searchTask?.cancel()
+        searchTask = nil
+
+        let q = trimmedQuery
+        guard !q.isEmpty else {
+            results = []
+            countsByFilter = [:]
+            isSearching = false
+            hasSearched = false
+            return
+        }
+
+        let activeFilter = filter
+        let existingIndex = preparedIndex
+        let fallbackSnapshots = existingIndex == nil ? makeInputSnapshots() : nil
+        let indexCache = library.indexCache
+        let limit = Self.maxRenderedResults
+        let delayMs = immediate ? 0 : Self.debounceMilliseconds
+
+        isSearching = true
+        searchTask = Task.detached(priority: .userInitiated) {
+            if delayMs > 0 {
+                try? await Task.sleep(for: .milliseconds(delayMs))
+            }
+            guard !Task.isCancelled else { return }
+
+            let index: UnifiedSearchIndex
+            if let existingIndex {
+                index = existingIndex
+            } else if let snaps = fallbackSnapshots {
+                index = UnifiedSearchIndex.build(
+                    cards: snaps.cards,
+                    documents: snaps.documents,
+                    courseNames: snaps.courseNames
+                )
+            } else {
+                index = UnifiedSearchIndex(cards: [], documents: [])
+            }
+            guard !Task.isCancelled else { return }
+
+            // Query only already-indexed FTS5 entries off @MainActor (zero PDF opening on disk).
+            let ftsHits = indexCache?.search(q, limit: limit) ?? []
+            guard !Task.isCancelled else { return }
+
+            let response = UnifiedSearch.search(
+                query: q,
+                filter: activeFilter,
+                index: index,
+                ftsHits: ftsHits,
+                limit: limit
+            )
+            guard !Task.isCancelled else { return }
+
+            await MainActor.run {
+                if self.preparedIndex == nil {
+                    self.preparedIndex = index
+                }
+                self.results = response.results
+                self.countsByFilter = response.countsByFilter
+                self.isSearching = false
+                self.hasSearched = true
+            }
+        }
+    }
+
     // MARK: Search bar & filters
 
     private var searchBar: some View {
@@ -114,7 +234,16 @@ struct UnifiedSearchView: View {
                     .font(.title3)
                     .foregroundStyle(Theme.accent)
                     .padding(.top, 7)
-                TextEntryField("Search cards, notes, sheets, past papers, or LaTeX terms…", text: $query)
+                TextEntryField(
+                    "Search cards, notes, sheets, past papers, or LaTeX terms…",
+                    text: $query,
+                    voiceContextHint: "Search query for Cambridge mathematics theorems, courses, or flashcards"
+                )
+                if isSearching {
+                    ProgressView()
+                        .controlSize(.small)
+                        .padding(.top, 9)
+                }
                 if !query.isEmpty {
                     Button {
                         query = ""
@@ -132,14 +261,13 @@ struct UnifiedSearchView: View {
     }
 
     private var filterBar: some View {
-        let hasQuery = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let matches = hasQuery ? allMatches : []
+        let hasQuery = !trimmedQuery.isEmpty && hasSearched
 
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(UnifiedSearchFilter.allCases, id: \.self) { option in
                     let selected = filter == option
-                    let count = matches.filter { $0.matches(option) }.count
+                    let count = countsByFilter[option] ?? 0
                     Button {
                         filter = option
                     } label: {
@@ -163,6 +291,17 @@ struct UnifiedSearchView: View {
     }
 
     // MARK: States
+
+    private var searchingState: some View {
+        Panel {
+            HStack(spacing: 12) {
+                ProgressView()
+                Text("Searching…")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.ink2)
+            }
+        }
+    }
 
     private var emptyQueryState: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -226,17 +365,18 @@ struct UnifiedSearchView: View {
     }
 
     private var noResultsState: some View {
-        Panel {
+        let totalAll = countsByFilter[.all] ?? 0
+        return Panel {
             VStack(alignment: .leading, spacing: 8) {
-                Label("No matches for “\(query)”", systemImage: "magnifyingglass")
+                Label("No matches for “\(trimmedQuery)”", systemImage: "magnifyingglass")
                     .font(.headline)
                 Text(filter == .all
                      ? "Try a shorter stem (like “Cauchy” or “compact”) or check another spelling."
                      : "No matches in \(filter.rawValue). Try switching to All.")
                     .font(.subheadline)
                     .foregroundStyle(Theme.ink2)
-                if filter != .all {
-                    Button("Show All (\(allMatches.count))") {
+                if filter != .all && totalAll > 0 {
+                    Button("Show All (\(totalAll))") {
                         filter = .all
                     }
                     .buttonStyle(.bordered)
@@ -249,14 +389,18 @@ struct UnifiedSearchView: View {
     // MARK: Results
 
     private var resultsList: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("\(filteredMatches.count) RESULT\(filteredMatches.count == 1 ? "" : "S")")
+        let totalInFilter = countsByFilter[filter] ?? results.count
+        let capped = totalInFilter > results.count
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(capped
+                 ? "TOP \(results.count) OF \(totalInFilter) RESULTS"
+                 : "\(results.count) RESULT\(results.count == 1 ? "" : "S")")
                 .font(.caption.weight(.bold))
                 .tracking(0.8)
                 .foregroundStyle(Theme.ink2)
 
             LazyVStack(spacing: 10) {
-                ForEach(filteredMatches) { hit in
+                ForEach(results) { hit in
                     resultRow(hit)
                 }
             }

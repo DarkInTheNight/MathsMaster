@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// Calendar & Tripos Planner: imported `.ics` lectures, supervisions, exams, and study blocks.
@@ -32,6 +33,12 @@ struct PlannerView: View {
     @State private var pickingICS = false
     @State private var editorRequest: EditorSheetRequest?
     @State private var pendingDelete: DeleteRequest?
+    @State private var showingICalPanel = false
+    @State private var newICalURL = ""
+    @State private var estimatedExamsNotice: String?
+    @State private var copyingFeedURL = false
+    @State private var copiedFeedURL = false
+    @State private var feedError: String?
 
     private static let icsTypes: [UTType] = {
         var types: [UTType] = []
@@ -48,6 +55,10 @@ struct PlannerView: View {
                 headerBar
                 quickActionBar
                 bannersSection
+                if showingICalPanel || !scheduleStore.icalURLs.isEmpty {
+                    icalSubscriptionPanel
+                }
+                AISupervisionBar()
 
                 Picker("View", selection: $tab) {
                     ForEach(PlannerTab.allCases, id: \.self) { t in
@@ -75,13 +86,32 @@ struct PlannerView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                if !scheduleStore.icalURLs.isEmpty {
+                    Button {
+                        Task { _ = await scheduleStore.refreshICalFeeds(courses: library.manifest.courses) }
+                    } label: {
+                        if scheduleStore.isRefreshingICal {
+                            ProgressView()
+                        } else {
+                            Label("Refresh Lectures", systemImage: "arrow.clockwise")
+                        }
+                    }
+                    .disabled(scheduleStore.isRefreshingICal)
+                }
+
                 Button {
-                    pickingICS = true
+                    withAnimation(.snappy) { showingICalPanel.toggle() }
                 } label: {
-                    Label("Import .ics", systemImage: "square.and.arrow.down")
+                    Label("Subscribe .ical", systemImage: "link.badge.plus")
                 }
 
                 Menu {
+                    Button {
+                        pickingICS = true
+                    } label: {
+                        Label("Import .ics File", systemImage: "square.and.arrow.down")
+                    }
+                    Divider()
                     Button {
                         editorRequest = EditorSheetRequest(defaultKind: .supervision)
                     } label: {
@@ -164,17 +194,37 @@ struct PlannerView: View {
     private var quickActionBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
-                Button {
-                    pickingICS = true
-                } label: {
-                    Label("Import .ics Lectures", systemImage: "calendar.badge.plus")
+                if !scheduleStore.icalURLs.isEmpty {
+                    Button {
+                        Task { _ = await scheduleStore.refreshICalFeeds(courses: library.manifest.courses) }
+                    } label: {
+                        Label(
+                            scheduleStore.isRefreshingICal ? "Refreshing…" : "Refresh Lectures",
+                            systemImage: "arrow.clockwise"
+                        )
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(scheduleStore.isRefreshingICal)
+                } else {
+                    Button {
+                        withAnimation(.snappy) { showingICalPanel = true }
+                    } label: {
+                        Label("Subscribe to .ical URL", systemImage: "link.badge.plus")
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
-                .buttonStyle(.borderedProminent)
 
                 Button {
                     editorRequest = EditorSheetRequest(defaultKind: .supervision)
                 } label: {
                     Label("Add Supervision", systemImage: "person.2")
+                }
+                .buttonStyle(.bordered)
+
+                Button {
+                    Task { await addEstimatedExams(part: .partIB, year: 2027) }
+                } label: {
+                    Label("Add estimated Part IB 2027 exams", systemImage: "graduationcap")
                 }
                 .buttonStyle(.bordered)
 
@@ -191,6 +241,117 @@ struct PlannerView: View {
                     Label("Plan Sheet Work", systemImage: "pencil.and.outline")
                 }
                 .buttonStyle(.bordered)
+
+                Button {
+                    pickingICS = true
+                } label: {
+                    Label("Import .ics File", systemImage: "square.and.arrow.down")
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+    }
+
+    private var icalSubscriptionPanel: some View {
+        Panel {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Label("Live .ical Calendar Feeds", systemImage: "calendar.badge.clock")
+                        .font(.headline)
+                        .foregroundStyle(Theme.accent)
+                    Spacer()
+                    if !scheduleStore.icalURLs.isEmpty {
+                        Button {
+                            Task { _ = await scheduleStore.refreshICalFeeds(courses: library.manifest.courses) }
+                        } label: {
+                            if scheduleStore.isRefreshingICal {
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.mini)
+                                    Text("Refreshing…")
+                                }
+                            } else {
+                                Label("Refresh Lectures", systemImage: "arrow.clockwise")
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(scheduleStore.isRefreshingICal)
+                    }
+                    if showingICalPanel {
+                        Button {
+                            withAnimation(.snappy) { showingICalPanel = false }
+                        } label: {
+                            Image(systemName: "chevron.up")
+                                .foregroundStyle(Theme.ink2)
+                                .padding(4)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Collapse .ical panel")
+                    }
+                }
+
+                if !scheduleStore.icalURLs.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(scheduleStore.icalURLs, id: \.self) { urlStr in
+                            HStack(spacing: 8) {
+                                Image(systemName: "link")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.accent)
+                                Text(redactedFeedLabel(urlStr))
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(Theme.ink)
+                                    .lineLimit(1)
+                                Spacer()
+                                Button(role: .destructive) {
+                                    Task { await scheduleStore.removeICalURL(urlStr) }
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.caption)
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(Theme.ink2)
+                                .accessibilityLabel("Remove calendar subscription")
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(Theme.background, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                    }
+                }
+
+                if showingICalPanel || scheduleStore.icalURLs.isEmpty {
+                    HStack(alignment: .top, spacing: 10) {
+                        TextEntryField(
+                            "Paste Cambridge timetable .ical URL (https://…)",
+                            text: $newICalURL,
+                            kind: .code,
+                            showMic: false,
+                            onSubmit: { Task { await subscribeNewICalURL() } }
+                        )
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Theme.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                        Button {
+                            Task { await subscribeNewICalURL() }
+                        } label: {
+                            Label("Subscribe", systemImage: "plus")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(scheduleStore.isRefreshingICal || newICalURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    Text("Paste your timetable.cam.ac.uk .ical subscription link. Saved privately in your iCloud library’s schedule.json — never uploaded to git.")
+                        .font(.caption)
+                        .foregroundStyle(Theme.ink2)
+                } else {
+                    Button {
+                        withAnimation(.snappy) { showingICalPanel = true }
+                    } label: {
+                        Label("Add another .ical URL", systemImage: "plus.circle")
+                            .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.borderless)
+                }
             }
         }
     }
@@ -225,6 +386,26 @@ struct PlannerView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Dismiss import summary")
+                }
+            }
+        }
+
+        if let notice = estimatedExamsNotice {
+            Panel {
+                HStack(spacing: 12) {
+                    Image(systemName: "graduationcap.fill")
+                        .font(.title3)
+                        .foregroundStyle(Theme.accent)
+                    Text(notice).font(.subheadline)
+                    Spacer()
+                    Button {
+                        estimatedExamsNotice = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .foregroundStyle(Theme.ink2)
+                            .padding(6)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -395,6 +576,9 @@ struct PlannerView: View {
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
                         kindBadge(event.kind, color: color)
+                        if event.isEstimated {
+                            estimatedBadge
+                        }
                     }
 
                     HStack(spacing: 10) {
@@ -453,20 +637,27 @@ struct PlannerView: View {
             VStack(alignment: .leading, spacing: 14) {
                 Label("Your Tripos Planner is ready", systemImage: "calendar")
                     .font(.title3.bold())
-                Text("Import your Cambridge lecture timetable (.ics from timetable.cam.ac.uk), add your supervisions and exam dates, and MathsMaster will track example sheet targets and flashcard review priority.")
+                Text("Subscribe to your Cambridge lecture .ical URL (from timetable.cam.ac.uk), add supervisions with AI or voice, or seed estimated Tripos exam dates.")
                     .foregroundStyle(Theme.ink2)
                 HStack(spacing: 12) {
                     Button {
-                        pickingICS = true
+                        withAnimation(.snappy) { showingICalPanel = true }
                     } label: {
-                        Label("Import .ics Lectures", systemImage: "square.and.arrow.down")
+                        Label("Subscribe to .ical URL", systemImage: "link.badge.plus")
                     }
                     .buttonStyle(.borderedProminent)
 
                     Button {
-                        editorRequest = EditorSheetRequest(defaultKind: .supervision)
+                        Task { await addEstimatedExams(part: .partIB, year: 2027) }
                     } label: {
-                        Label("Add Supervision", systemImage: "plus")
+                        Label("Add estimated Part IB 2027 exams", systemImage: "graduationcap")
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button {
+                        pickingICS = true
+                    } label: {
+                        Label("Import .ics File", systemImage: "square.and.arrow.down")
                     }
                     .buttonStyle(.bordered)
                 }
@@ -590,6 +781,9 @@ struct PlannerView: View {
             }
         }
 
+        // 1b. Sync Supervisions to Google Calendar
+        googleCalendarSyncCard
+
         // 2. Exams
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -603,6 +797,25 @@ struct PlannerView: View {
                     .pickerStyle(.segmented)
                     .frame(width: 190)
                 }
+                Menu {
+                    Button("Part IB 2027 (Papers 1–4)") {
+                        Task { await addEstimatedExams(part: .partIB, year: 2027) }
+                    }
+                    Button("Part IA 2026 (Papers 1–4)") {
+                        Task { await addEstimatedExams(part: .partIA, year: 2026) }
+                    }
+                    Button("Part IA 2027 (Papers 1–4)") {
+                        Task { await addEstimatedExams(part: .partIA, year: 2027) }
+                    }
+                    Button("Part II 2028 (Papers 1–4)") {
+                        Task { await addEstimatedExams(part: .partII, year: 2028) }
+                    }
+                } label: {
+                    Label("Estimated Tripos", systemImage: "graduationcap")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
                 Button {
                     editorRequest = EditorSheetRequest(defaultKind: .exam)
                 } label: {
@@ -618,10 +831,27 @@ struct PlannerView: View {
 
             if displayedExams.isEmpty {
                 Panel {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 10) {
                         Text("No exams added yet").font(.headline)
-                        Text("Add your Tripos exam dates to track countdowns alongside each course's flashcard mastery and due reviews.")
+                        Text("Add your Tripos exam dates — or seed estimated Papers 1–4 in early June and tap any paper to adjust once Cambridge publishes exact dates.")
                             .foregroundStyle(Theme.ink2)
+                        HStack(spacing: 10) {
+                            Button {
+                                Task { await addEstimatedExams(part: .partIB, year: 2027) }
+                            } label: {
+                                Label("Add estimated Part IB 2027 exams", systemImage: "graduationcap")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+
+                            Menu("Other Part") {
+                                Button("Part IA 2026") { Task { await addEstimatedExams(part: .partIA, year: 2026) } }
+                                Button("Part IA 2027") { Task { await addEstimatedExams(part: .partIA, year: 2027) } }
+                                Button("Part II 2028") { Task { await addEstimatedExams(part: .partII, year: 2028) } }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
                     }
                 }
             } else {
@@ -642,7 +872,12 @@ struct PlannerView: View {
                 HStack(alignment: .top, spacing: 12) {
                     countdownBadge(days: item.daysUntil, color: color)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(item.event.title).font(.headline)
+                        HStack(spacing: 8) {
+                            Text(item.event.title).font(.headline)
+                            if item.event.isEstimated {
+                                estimatedBadge
+                            }
+                        }
                         HStack(spacing: 8) {
                             Text(item.event.start.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute()))
                             if let loc = item.event.location {
@@ -732,7 +967,12 @@ struct PlannerView: View {
                 HStack(alignment: .top, spacing: 12) {
                     countdownBadge(days: item.daysUntil, color: color)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(item.event.title).font(.headline)
+                        HStack(spacing: 8) {
+                            Text(item.event.title).font(.headline)
+                            if item.event.isEstimated {
+                                estimatedBadge
+                            }
+                        }
                         HStack(spacing: 8) {
                             Text(item.event.start.formatted(.dateTime.weekday(.abbreviated).day().month(.wide).hour().minute()))
                             if let loc = item.event.location {
@@ -889,6 +1129,145 @@ struct PlannerView: View {
         case .exam: return Theme.again
         case .studyBlock: return Theme.good
         }
+    }
+
+    private var estimatedBadge: some View {
+        Text("Estimated — tap to edit")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(Theme.hard)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(Theme.hard.opacity(0.14), in: Capsule())
+    }
+
+    private var googleCalendarSyncCard: some View {
+        let configured = VPSConnection.shared.isConfigured
+        return Panel {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .center, spacing: 10) {
+                    Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(Theme.easy)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Sync Supervisions to Google Calendar")
+                            .font(.headline)
+                        Text(googleSyncSubtitle(configured: configured))
+                            .font(.caption)
+                            .foregroundStyle(Theme.ink2)
+                    }
+                    Spacer()
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("1. Open Google Calendar on the web")
+                    Text("2. Click Other calendars (+) → From URL")
+                    Text("3. Paste the feed URL and click Add calendar")
+                }
+                .font(.caption)
+                .foregroundStyle(Theme.ink2)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                HStack(spacing: 10) {
+                    Button {
+                        Task { await copyGoogleCalendarFeedURL() }
+                    } label: {
+                        if copyingFeedURL {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.mini)
+                                Text("Fetching URL…")
+                            }
+                        } else if copiedFeedURL {
+                            Label("Copied Feed URL", systemImage: "checkmark")
+                        } else {
+                            Label("Copy Feed URL", systemImage: "doc.on.doc")
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(!configured || copyingFeedURL)
+
+                    Button {
+                        Task { _ = await scheduleStore.syncSupervisionsNow() }
+                    } label: {
+                        if scheduleStore.isSyncingSupervisions {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.mini)
+                                Text("Syncing…")
+                            }
+                        } else {
+                            Label("Sync now", systemImage: "arrow.clockwise")
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(!configured || scheduleStore.isSyncingSupervisions)
+                }
+
+                if let err = feedError ?? scheduleStore.supervisionsSyncError {
+                    Text(err)
+                        .font(.caption)
+                        .foregroundStyle(Theme.again)
+                }
+            }
+        }
+    }
+
+    private func googleSyncSubtitle(configured: Bool) -> String {
+        guard configured else {
+            return "Connect your MathsMaster server in Settings to enable auto-syncing supervisions."
+        }
+        let count = scheduleStore.supervisionCount
+        if let synced = scheduleStore.lastSupervisionsSyncAt {
+            let when = synced.formatted(.relative(presentation: .named))
+            return "\(count) supervision\(count == 1 ? "" : "s") · Last synced \(when)"
+        }
+        return "\(count) supervision\(count == 1 ? "" : "s") auto-sync whenever you add or edit one."
+    }
+
+    private func copyGoogleCalendarFeedURL() async {
+        copyingFeedURL = true
+        feedError = nil
+        defer { copyingFeedURL = false }
+        do {
+            let url = try await scheduleStore.fetchSupervisionsFeedURL()
+            UIPasteboard.general.string = url.absoluteString
+            copiedFeedURL = true
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(3))
+                copiedFeedURL = false
+            }
+        } catch {
+            feedError = VPSError.from(error).userMessage
+        }
+    }
+
+    private func subscribeNewICalURL() async {
+        let raw = newICalURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
+        if await scheduleStore.addICalURL(raw, courses: library.manifest.courses) != nil {
+            newICalURL = ""
+            showingICalPanel = false
+        }
+    }
+
+    private func addEstimatedExams(part: TriposPart, year: Int) async {
+        let added = await scheduleStore.addEstimatedTriposExams(part: part, examYear: year)
+        if added > 0 {
+            estimatedExamsNotice = "Added \(added) estimated \(part.displayName) \(year) exam paper\(added == 1 ? "" : "s") in early June. Tap any exam to edit exact dates."
+        } else {
+            estimatedExamsNotice = "Estimated \(part.displayName) \(year) exams are already in your planner."
+        }
+    }
+
+    private func redactedFeedLabel(_ raw: String) -> String {
+        guard let url = URL(string: raw), let host = url.host else { return raw }
+        let pathParts = url.pathComponents.filter { $0 != "/" }
+        if let last = pathParts.last, pathParts.count >= 2 {
+            return "\(host)/…/\(last)"
+        }
+        return host
     }
 
     private func askDelete(_ request: DeleteRequest) {
