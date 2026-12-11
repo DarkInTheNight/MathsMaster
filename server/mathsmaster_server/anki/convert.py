@@ -20,6 +20,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import unquote
 
 from ..util import iso_from_ms
 from .collection import CollectionInfo, Deck, read_collection
@@ -34,7 +35,7 @@ REVLOG_KIND = {0: "learn", 1: "review", 2: "relearn", 3: "filtered", 4: "manual"
 CARD_TYPE = {0: "new", 1: "learning", 2: "review", 3: "relearning"}
 QUEUE = {0: "new", 1: "learning", 2: "review", 3: "day-learning", 4: "preview", -1: "suspended", -2: "buried", -3: "buried"}
 
-_IMG_RE = re.compile(r"""<img[^>]*?\ssrc\s*=\s*["']?([^"' >]+)""", re.I)
+_IMG_RE = re.compile(r"""<img[^>]*?\ssrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^"' >]+))""", re.I)
 _SOUND_RE = re.compile(r"\[sound:([^\]]+)\]")
 _LECTURE_TAG = re.compile(r"(?:^|::)(?:l|lec|lecture)[ _-]?(\d{1,2})$", re.I)
 
@@ -203,7 +204,10 @@ def _convert(pkg, db: sqlite3.Connection, info: CollectionInfo, media_out: Path 
         deck_counts[home_did] = deck_counts.get(home_did, 0) + 1
 
         for value in fields.values():
-            for ref in _IMG_RE.findall(value) + _SOUND_RE.findall(value):
+            img_refs = [unquote(next(g for g in m if g)) for m in _IMG_RE.findall(value)]
+            for ref in img_refs + _SOUND_RE.findall(value):
+                if not ref or "://" in ref or ref.startswith("data:"):
+                    continue
                 media_refs.setdefault(ref, [])
                 if cid not in media_refs[ref]:
                     media_refs[ref].append(cid)

@@ -11,6 +11,7 @@ struct CoursePageView: View {
     @State private var importKind: DocumentKind = .lectureNotes
     @State private var showingImporter = false
     @State private var showingNewNotebook = false
+    @State private var showingAnkiImport = false
     @State private var makeCards: MakeCardsRequest?
 
     var body: some View {
@@ -65,6 +66,9 @@ struct CoursePageView: View {
         .sheet(item: $makeCards) { request in
             GenerateCardsSheet(course: course, preselectedDocumentPath: request.documentPath)
         }
+        .sheet(isPresented: $showingAnkiImport) {
+            AnkiImportView(preferredCourseID: course.id)
+        }
         .refreshable { await library.rescan(course) }
         .task(id: course.id) {
             await library.rescan(course)
@@ -94,6 +98,12 @@ struct CoursePageView: View {
                 showingNewNotebook = true
             } label: {
                 Label("New notebook", systemImage: "square.and.pencil")
+            }
+            Divider()
+            Button {
+                showingAnkiImport = true
+            } label: {
+                Label("Import Anki deck…", systemImage: "square.and.arrow.down")
             }
         } label: {
             Label("Add", systemImage: "plus")

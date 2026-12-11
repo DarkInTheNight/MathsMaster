@@ -156,9 +156,11 @@ struct VPSClient: Sendable {
     // MARK: Anki import
 
     /// `POST /v1/imports?filename=`: uploads an `.apkg`/`.colpkg` from disk; conversion runs on the server.
-    func startImport(package file: URL, filename: String? = nil) async throws -> VPSImportStatus {
+    func startImport(package file: URL, filename: String? = nil, timeout: TimeInterval = 300,
+                     onUploadProgress: (@Sendable (_ sent: Int64, _ total: Int64) -> Void)? = nil) async throws -> VPSImportStatus {
         try await json(VPSImportStatus.self, "POST", "/v1/imports?filename=" + Self.encodedQuery(filename ?? file.lastPathComponent),
-                       body: .file(file), headers: ["Content-Type": "application/octet-stream"])
+                       body: .file(file), headers: ["Content-Type": "application/octet-stream"],
+                       timeout: timeout, onUploadProgress: onUploadProgress)
     }
 
     func importStatus(id: String) async throws -> VPSImportStatus {

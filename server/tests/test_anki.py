@@ -242,3 +242,123 @@ def test_import_bad_upload(client, auth):
     st = wait_for(lambda: (s := client.get(f"/v1/imports/{r.json()['id']}", headers=auth).json())["status"] != "queued" and s["status"] != "running" and s)
     assert st["status"] == "failed" and st["error"]["code"] == "not_a_package"
     assert client.post("/v1/imports", content=b"", headers=auth).json()["error"]["code"] == "empty_upload"
+
+
+def test_import_synthetic_sm2_mathjax_and_spaced_media_end_to_end(client, auth, tmp_path):
+    """Build a synthetic .apkg SQLite fixture with SM-2 history (lapses, reps, ease, due),
+    MathJax ($/$$/\\(/\\[), and media with spaces, then exercise the full HTTP import lifecycle."""
+    db_path = tmp_path / "collection.anki21"
+    db = sqlite3.connect(db_path)
+    db.executescript("""
+      create table col (id integer primary key, crt integer, mod integer, scm integer, ver integer, dty integer,
+        usn integer, ls integer, conf text, models text, decks text, dconf text, tags text);
+      create table notes (id integer primary key, guid text, mid integer, mod integer, usn integer, tags text,
+        flds text, sfld text, csum integer, flags integer, data text);
+      create table cards (id integer primary key, nid integer, did integer, ord integer, mod integer, usn integer,
+        type integer, queue integer, due integer, ivl integer, factor integer, reps integer, lapses integer,
+        left integer, odue integer, odid integer, flags integer, data text);
+      create table revlog (id integer primary key, cid integer, usn integer, ease integer, ivl integer,
+        lastIvl integer, factor integer, time integer, type integer);
+    """)
+    models = {
+        "101": {
+            "id": 101,
+            "name": "Basic",
+            "type": 0,
+            "flds": [{"name": "Front", "ord": 0}, {"name": "Back", "ord": 1}],
+            "tmpls": [{"name": "Card 1", "ord": 0, "qfmt": "{{Front}}", "afmt": "{{FrontSide}}<hr id=answer>{{Back}}"}],
+        }
+    }
+    decks = {"202": {"id": 202, "name": "Part IB::Analysis II", "conf": 1, "dyn": 0}}
+    dconf = {
+        "1": {
+            "id": 1,
+            "name": "SM-2 Default",
+            "new": {"delays": [1, 10], "perDay": 20},
+            "lapse": {"delays": [10], "leechFails": 8},
+            "rev": {"perDay": 200},
+        }
+    }
+    crt = 1760000000
+    db.execute(
+        "insert into col values (1, ?, 0, 0, 11, 0, 0, 0, '{}', ?, ?, ?, '{}')",
+        (crt, json.dumps(models), json.dumps(decks), json.dumps(dconf)),
+    )
+    # Card 1: reviewed under SM-2 with a lapse, MathJax ($ and $$), and a spaced media filename
+    db.execute(
+        "insert into notes values (1760000001000, 'guid-sm2-1', 101, 1760000100, 0, ' analysis lecture_4 ', ?, '', 0, 0, '')",
+        (
+            "Statement and Proof of Uniform Convergence\x1f"
+            "If $f_n \\to f$ uniformly on $[a,b]$ then $$\\lim_{n\\to\\infty}\\int_a^b f_n = \\int_a^b f$$"
+            '<br><img src="uniform conv diagram.png">',
+        ),
+    )
+    db.execute(
+        "insert into cards values (301, 1760000001000, 202, 0, 1760000200, 0, 2, 2, 45, 18, 2350, 5, 1, 0, 0, 0, 2, '')"
+    )
+    # Card 2: new card referencing percent-encoded spaced image
+    db.execute(
+        "insert into notes values (1760000002000, 'guid-sm2-2', 101, 1760000100, 0, ' analysis ', ?, '', 0, 0, '')",
+        (
+            "Definition of Cauchy sequence\x1f"
+            "\\(\\forall \\varepsilon > 0\\, \\exists N\\) with \\(|x_m - x_n| < \\varepsilon\\)."
+            '<img src="uniform%20conv%20diagram.png">',
+        ),
+    )
+    db.execute(
+        "insert into cards values (302, 1760000002000, 202, 0, 1760000200, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, '')"
+    )
+    # SM-2 revlog for card 301: learn -> learn -> review -> lapse (Again) -> relearn
+    rev_rows = [
+        (1760001000000, 301, 0, 3, -600, -60, 2500, 14000, 0),
+        (1760002000000, 301, 0, 3, 1, -600, 2500, 9500, 0),
+        (1760100000000, 301, 0, 3, 6, 1, 2500, 18000, 1),
+        (1760600000000, 301, 0, 1, -600, 6, 2300, 27000, 1),
+        (1760601000000, 301, 0, 4, 18, -600, 2350, 11000, 2),
+    ]
+    db.executemany("insert into revlog values (?, ?, ?, ?, ?, ?, ?, ?, ?)", rev_rows)
+    db.commit()
+    db.close()
+
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
+    pkg = tmp_path / "sm2-analysis.apkg"
+    with zipfile.ZipFile(pkg, "w") as zf:
+        zf.write(db_path, "collection.anki21")
+        zf.writestr("media", json.dumps({"0": "uniform conv diagram.png"}))
+        zf.writestr("0", png_bytes)
+
+    up = client.post("/v1/imports?filename=sm2-analysis.apkg", content=pkg.read_bytes(), headers=auth)
+    assert up.status_code == 202, up.text
+    imp_id = up.json()["id"]
+    st = wait_for(
+        lambda: (s := client.get(f"/v1/imports/{imp_id}", headers=auth).json())["status"] in ("succeeded", "failed") and s
+    )
+    assert st["status"] == "succeeded", st
+    assert st["summary"]["cards"] == 2
+    assert st["summary"]["reviews"] == 5
+    assert st["summary"]["media"] == 1
+    assert st["warnings"] == []
+
+    res = client.get(f"/v1/imports/{imp_id}/result", headers=auth).json()
+    c1 = next(c for c in res["cards"] if "Uniform Convergence" in c["front"])
+    c2 = next(c for c in res["cards"] if "Cauchy sequence" in c["front"])
+    assert "\\(f_n \\to f\\)" in c1["back"]
+    assert "\\[\\lim_{n\\to\\infty}\\int_a^b f_n = \\int_a^b f\\]" in c1["back"]
+    assert "$" not in c1["back"]
+    assert c1["lecture"] == 4 and c1["flagged"] is True and c1["label"] == "Theorem"
+    assert c1["anki"]["reps"] == 5 and c1["anki"]["lapses"] == 1
+    assert c1["anki"]["intervalDays"] == 18 and c1["anki"]["easeFactor"] == pytest.approx(2.35)
+    assert "dueDate" in c1["anki"]
+
+    revs = [r for r in res["reviews"] if r["card"] == c1["id"]]
+    assert [r["rating"] for r in revs] == [3, 3, 3, 1, 4]
+    assert [r["kind"] for r in revs] == ["learn", "learn", "review", "review", "relearn"]
+    assert revs[-1]["anki"]["intervalDays"] == 18 and revs[-1]["anki"]["factor"] == 2350
+
+    # Both spaced and percent-encoded <img> references resolved to the same media file without warnings.
+    assert res["media"][0]["name"] == "uniform conv diagram.png"
+    assert set(res["media"][0]["referencedBy"]) == {c1["id"], c2["id"]}
+    media_resp = client.get(f"/v1/imports/{imp_id}/media/uniform%20conv%20diagram.png", headers=auth)
+    assert media_resp.status_code == 200 and media_resp.content == png_bytes
+
+    assert client.delete(f"/v1/imports/{imp_id}", headers=auth).status_code == 200

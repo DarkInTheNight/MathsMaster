@@ -1,62 +1,406 @@
 import SwiftUI
+import UIKit
 import PencilKit
 
-/// The writing area for a review attempt: Pencil draws, a finger scrolls, and the paper grows
-/// by another screen whenever you write near the bottom.
-struct AttemptCanvas: UIViewRepresentable {
-    @Binding var drawing: PKDrawing
-    var undoTrigger: Int = 0
+/// Dedicated `UIViewController` hosting the flashcard attempt `PKCanvasView`.
+///
+/// Why a `UIViewController` without `PKToolPicker`:
+/// - `viewDidLayoutSubviews` always keeps `canvas.contentSize >= bounds.size` so ink is never clipped
+///   to an initial `{0, 0}` content size.
+/// - `drawingPolicy` defaults to `.anyInput` so both Apple Pencil and finger draw out of the box,
+///   with `panGestureRecognizer.minimumNumberOfTouches = 2` while finger-drawing so single-finger
+///   strokes are never stolen by scroll.
+/// - Tool selection is driven directly from our always-visible inline toolbar (and Apple Pencil
+///   double-tap via `UIPencilInteraction`), never relying on `PKToolPicker` which can fail to appear
+///   or steal tool state in Swift Playgrounds 4.7.
+/// - Navigation back-swipe gestures are restricted to fingers while on screen so edge Pencil strokes
+///   register cleanly.
+@MainActor
+final class AttemptCanvasController: UIViewController, PKCanvasViewDelegate, UIPencilInteractionDelegate {
+    let canvas = PKCanvasView()
 
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    var onDrawingChange: ((_ drawing: PKDrawing, _ canUndo: Bool, _ canRedo: Bool) -> Void)?
+    var onPencilDoubleTap: ((ScratchpadPencilTapAction) -> Void)?
 
-    func makeUIView(context: Context) -> PKCanvasView {
-        let canvas = PKCanvasView()
-        canvas.drawingPolicy = .pencilOnly
+    private var currentState = ScratchpadState()
+    private var bottomInset: CGFloat = 110
+    private var isApplyingExternal = false
+    private var savedNavGestureTouchTypes: [(UIGestureRecognizer, [NSNumber])] = []
+
+    override func loadView() {
+        let root = UIView()
+        root.backgroundColor = .clear
+        view = root
+
+        canvas.frame = root.bounds
+        canvas.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         canvas.backgroundColor = .clear
         canvas.isOpaque = false
+        canvas.isUserInteractionEnabled = true
+        canvas.isMultipleTouchEnabled = true
+        canvas.isScrollEnabled = true
         canvas.alwaysBounceVertical = true
         canvas.showsVerticalScrollIndicator = true
-        canvas.delegate = context.coordinator
-        canvas.drawing = drawing
-        canvas.tool = PKInkingTool(.pen, color: .label, width: 3)
-        let picker = PKToolPicker()
-        picker.addObserver(canvas)
-        picker.setVisible(true, forFirstResponder: canvas)
-        context.coordinator.picker = picker
-        DispatchQueue.main.async { canvas.becomeFirstResponder() }
-        return canvas
+        canvas.showsHorizontalScrollIndicator = false
+        canvas.contentInsetAdjustmentBehavior = .never
+        canvas.delaysContentTouches = false
+        canvas.canCancelContentTouches = false
+        canvas.delegate = self
+        root.addSubview(canvas)
+
+        let pencilTap = UIPencilInteraction()
+        pencilTap.delegate = self
+        canvas.addInteraction(pencilTap)
+
+        applyState(currentState)
     }
 
-    func updateUIView(_ canvas: PKCanvasView, context: Context) {
-        let c = context.coordinator
-        c.parent = self
-        if canvas.drawing != drawing { canvas.drawing = drawing }
-        if canvas.bounds.height > 0 { c.ensureHeight(canvas) }
-        if undoTrigger != c.lastUndo {
-            c.lastUndo = undoTrigger
-            canvas.undoManager?.undo()
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        protectPencilFromNavigationGestures(true)
+        ensureContentSize()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        protectPencilFromNavigationGestures(false)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        ensureContentSize()
+    }
+
+    // MARK: Configuration
+
+    func applyState(_ state: ScratchpadState) {
+        currentState = state
+        guard isViewLoaded else { return }
+
+        canvas.drawingPolicy = state.allowsFingerDrawing ? .anyInput : .pencilOnly
+        canvas.panGestureRecognizer.minimumNumberOfTouches = state.panMinimumTouches
+        canvas.drawingGestureRecognizer.isEnabled = true
+
+        switch state.tool {
+        case .pen:
+            canvas.tool = PKInkingTool(.pen, color: Self.uiColor(for: state.colour), width: CGFloat(state.activeStrokeWidth))
+        case .highlighter:
+            canvas.tool = PKInkingTool(.marker, color: Self.uiColor(for: state.colour).withAlphaComponent(0.45), width: CGFloat(state.activeStrokeWidth))
+        case .eraser:
+            canvas.tool = PKEraserTool(.vector)
         }
     }
 
-    final class Coordinator: NSObject, PKCanvasViewDelegate {
-        var parent: AttemptCanvas
-        var picker: PKToolPicker?
-        var lastUndo = 0
-        init(_ parent: AttemptCanvas) { self.parent = parent }
+    func setBottomInset(_ inset: CGFloat) {
+        guard abs(bottomInset - inset) > 0.5 else { return }
+        bottomInset = inset
+        guard isViewLoaded else { return }
+        ensureContentSize()
+    }
 
-        func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
-            parent.drawing = canvasView.drawing
-            ensureHeight(canvasView)
+    // MARK: Actions
+
+    func undo() {
+        guard isViewLoaded else { return }
+        canvas.undoManager?.undo()
+        notifyChange()
+    }
+
+    func redo() {
+        guard isViewLoaded else { return }
+        canvas.undoManager?.redo()
+        notifyChange()
+    }
+
+    func clear() {
+        guard isViewLoaded else {
+            onDrawingChange?(PKDrawing(), false, false)
+            return
         }
+        isApplyingExternal = true
+        canvas.drawing = PKDrawing()
+        canvas.undoManager?.removeAllActions()
+        canvas.setContentOffset(.zero, animated: false)
+        ensureContentSize()
+        isApplyingExternal = false
+        notifyChange()
+    }
 
-        /// Always keep at least one extra screen of paper below the lowest stroke.
-        func ensureHeight(_ canvas: PKCanvasView) {
-            let screen = max(canvas.bounds.height, 400)
-            let lowest = canvas.drawing.bounds.isEmpty ? 0 : canvas.drawing.bounds.maxY
-            let needed = max(screen, lowest + screen * 0.8)
-            if canvas.contentSize.height < needed || canvas.contentSize.width != canvas.bounds.width {
-                canvas.contentSize = CGSize(width: canvas.bounds.width, height: needed)
+    // MARK: PKCanvasViewDelegate
+
+    func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+        guard !isApplyingExternal else { return }
+        ensureContentSize()
+        notifyChange()
+    }
+
+    // MARK: UIPencilInteractionDelegate
+
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) {
+        let mapped: ScratchpadPencilTapAction
+        switch UIPencilInteraction.preferredTapAction {
+        case .ignore: mapped = .ignore
+        case .switchPrevious: mapped = .switchPrevious
+        default: mapped = .switchEraser
+        }
+        onPencilDoubleTap?(mapped)
+    }
+
+    // MARK: Layout & gestures
+
+    private func notifyChange() {
+        let canUndo = canvas.undoManager?.canUndo ?? false
+        let canRedo = canvas.undoManager?.canRedo ?? false
+        onDrawingChange?(canvas.drawing, canUndo, canRedo)
+    }
+
+    private func ensureContentSize() {
+        let width = canvas.bounds.width
+        let height = canvas.bounds.height
+        guard width > 0, height > 0 else { return }
+
+        let lowest = canvas.drawing.bounds.isEmpty ? 0.0 : Double(canvas.drawing.bounds.maxY)
+        let needed = CGFloat(ScratchpadState.requiredContentHeight(
+            boundsHeight: Double(height),
+            lowestStrokeY: lowest,
+            bottomInset: Double(bottomInset)
+        ))
+        let targetSize = CGSize(width: width, height: needed)
+        if abs(canvas.contentSize.width - targetSize.width) > 0.5 || abs(canvas.contentSize.height - targetSize.height) > 0.5 {
+            canvas.contentSize = targetSize
+        }
+        let insets = UIEdgeInsets(top: 0, left: 0, bottom: bottomInset, right: 0)
+        if canvas.contentInset != insets {
+            canvas.contentInset = insets
+        }
+    }
+
+    private func protectPencilFromNavigationGestures(_ protect: Bool) {
+        if protect {
+            guard savedNavGestureTouchTypes.isEmpty, let nav = navigationController else { return }
+            for recognizer in nav.view.gestureRecognizers ?? [] {
+                savedNavGestureTouchTypes.append((recognizer, recognizer.allowedTouchTypes))
+                recognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+            }
+        } else {
+            for (recognizer, types) in savedNavGestureTouchTypes {
+                recognizer.allowedTouchTypes = types
+            }
+            savedNavGestureTouchTypes = []
+        }
+    }
+
+    static func uiColor(for colour: ScratchpadColour) -> UIColor {
+        if let hex = colour.hex {
+            return UIColor(hex: hex)
+        }
+        return .label
+    }
+}
+
+/// Wraps the persistent `AttemptCanvasController` once; SwiftUI state updates push tool/policy changes
+/// without ever recreating the `PKCanvasView`.
+struct AttemptCanvasView: UIViewControllerRepresentable {
+    let controller: AttemptCanvasController
+    let state: ScratchpadState
+    let bottomInset: CGFloat
+
+    func makeUIViewController(context: Context) -> AttemptCanvasController {
+        controller.applyState(state)
+        controller.setBottomInset(bottomInset)
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: AttemptCanvasController, context: Context) {
+        uiViewController.applyState(state)
+        uiViewController.setBottomInset(bottomInset)
+    }
+}
+
+/// Complete flashcard scratchpad: always-visible inline drawing toolbar + responsive Apple Pencil
+/// and finger canvas on a clean paper surface.
+struct AttemptScratchpadView: View {
+    let controller: AttemptCanvasController
+    @Binding var state: ScratchpadState
+    let hasInk: Bool
+    let canUndo: Bool
+    let canRedo: Bool
+    let bottomInset: CGFloat
+
+    var body: some View {
+        VStack(spacing: 0) {
+            toolbar
+            Divider()
+            ZStack(alignment: .topLeading) {
+                Theme.surface
+                AttemptCanvasView(controller: controller, state: state, bottomInset: bottomInset)
+                if !hasInk {
+                    Text(state.allowsFingerDrawing
+                         ? "Scratchpad — write with Apple Pencil or finger (2 fingers to scroll)"
+                         : "Scratchpad — write with Apple Pencil (1 finger to scroll)")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.ink2.opacity(0.7))
+                        .padding(.horizontal, 18)
+                        .padding(.top, 14)
+                        .allowsHitTesting(false)
+                }
             }
         }
+    }
+
+    private var toolbar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                // Pen & Eraser
+                toolButton(.pen)
+                toolButton(.highlighter)
+                toolButton(.eraser)
+
+                dividerBar
+
+                // Colour dots
+                ForEach(ScratchpadColour.allCases, id: \.self) { colour in
+                    colourDot(colour)
+                }
+
+                dividerBar
+
+                // Stroke width
+                Menu {
+                    ForEach(ScratchpadWidth.allCases, id: \.self) { width in
+                        Button {
+                            state.selectWidth(width)
+                        } label: {
+                            if state.width == width {
+                                Label(width.label, systemImage: "checkmark")
+                            } else {
+                                Text(width.label)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(Theme.ink)
+                            .frame(width: widthDotSize(state.width), height: widthDotSize(state.width))
+                        Image(systemName: "chevron.down").font(.caption2)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(Theme.surface2, in: Capsule())
+                    .foregroundStyle(Theme.ink)
+                }
+                .accessibilityLabel("Stroke width: \(state.width.label)")
+
+                dividerBar
+
+                // Undo / Redo / Clear
+                Button { controller.undo() } label: {
+                    Image(systemName: "arrow.uturn.backward")
+                        .frame(width: 28, height: 26)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!canUndo)
+                .accessibilityLabel("Undo stroke")
+
+                Button { controller.redo() } label: {
+                    Image(systemName: "arrow.uturn.forward")
+                        .frame(width: 28, height: 26)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!canRedo)
+                .accessibilityLabel("Redo stroke")
+
+                Button(role: .destructive) { controller.clear() } label: {
+                    Image(systemName: "trash")
+                        .frame(width: 28, height: 26)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!hasInk)
+                .accessibilityLabel("Clear scratchpad")
+
+                dividerBar
+
+                // Finger + Pencil vs Pencil-only toggle
+                Button {
+                    state.toggleInputMode()
+                } label: {
+                    Label(state.inputMode.label, systemImage: state.inputMode.systemImage)
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(state.allowsFingerDrawing ? Theme.accentSoft : Theme.surface2, in: Capsule())
+                        .foregroundStyle(state.allowsFingerDrawing ? Theme.accent : Theme.ink2)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Drawing input mode: \(state.inputMode.label)")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+        }
+        .background(.bar)
+    }
+
+    private func toolButton(_ tool: ScratchpadTool) -> some View {
+        let active = state.tool == tool
+        return Button {
+            state.selectTool(tool)
+        } label: {
+            Label(tool.label, systemImage: tool.systemImage)
+                .labelStyle(.iconOnly)
+                .font(.body.weight(active ? .semibold : .regular))
+                .frame(width: 34, height: 30)
+                .background(active ? Theme.accent : Theme.surface2, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .foregroundStyle(active ? Color.white : Theme.ink)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(tool.label)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private func colourDot(_ colour: ScratchpadColour) -> some View {
+        let active = state.tool.isInking && state.colour == colour
+        let fill: Color = colour.hex.map { Color(hex: $0) } ?? Theme.ink
+        return Button {
+            state.selectColour(colour)
+        } label: {
+            Circle()
+                .fill(fill)
+                .frame(width: 22, height: 22)
+                .overlay {
+                    if active {
+                        Circle()
+                            .strokeBorder(Theme.surface, lineWidth: 2)
+                            .padding(2)
+                    }
+                }
+                .padding(3)
+                .overlay {
+                    if active {
+                        Circle().stroke(Theme.accent, lineWidth: 2)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(colour.label) ink")
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private func widthDotSize(_ width: ScratchpadWidth) -> CGFloat {
+        switch width {
+        case .fine: return 5
+        case .medium: return 8
+        case .bold: return 11
+        }
+    }
+
+    private var dividerBar: some View {
+        Rectangle()
+            .fill(Theme.line)
+            .frame(width: 1, height: 20)
+            .padding(.horizontal, 2)
     }
 }

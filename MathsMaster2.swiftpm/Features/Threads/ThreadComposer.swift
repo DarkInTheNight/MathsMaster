@@ -6,6 +6,7 @@ import PencilKit
 struct ThreadComposer: View {
     @Bindable var session: CardThreadSession
     @State private var ink = PKDrawing()
+    @State private var inkState = ScratchpadState()
     @State private var showInk = false
     @State private var undoTrigger = 0
 
@@ -43,18 +44,39 @@ struct ThreadComposer: View {
 
     private var inkPad: some View {
         VStack(alignment: .leading, spacing: 8) {
-            InkNoteCanvas(drawing: $ink, undoTrigger: undoTrigger)
+            InkNoteCanvas(
+                drawing: $ink,
+                tool: inkState.tool,
+                inputMode: inkState.inputMode,
+                undoTrigger: undoTrigger,
+                onPencilDoubleTap: { inkState.handlePencilDoubleTap($0) }
+            )
                 .frame(height: 170)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.line))
                 .overlay(alignment: .topLeading) {
                     if ink.strokes.isEmpty {
-                        Text("Write your question with the Pencil").font(.footnote).foregroundStyle(.gray).padding(10).allowsHitTesting(false)
+                        Text(inkState.allowsFingerDrawing
+                             ? "Write your question with Apple Pencil or finger"
+                             : "Write your question with Apple Pencil")
+                            .font(.footnote).foregroundStyle(.gray).padding(10).allowsHitTesting(false)
                     }
                 }
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Button { inkState.selectTool(.pen) } label: { Image(systemName: "pencil.tip") }
+                    .buttonStyle(.bordered)
+                    .tint(inkState.tool.isInking ? Theme.accent : nil)
+                Button { inkState.selectTool(.eraser) } label: { Image(systemName: "eraser") }
+                    .buttonStyle(.bordered)
+                    .tint(inkState.tool == .eraser ? Theme.accent : nil)
                 Button { undoTrigger += 1 } label: { Image(systemName: "arrow.uturn.backward") }.buttonStyle(.bordered)
                 Button { ink = PKDrawing() } label: { Image(systemName: "trash") }.buttonStyle(.bordered)
+                Button { inkState.toggleInputMode() } label: {
+                    Image(systemName: inkState.inputMode.systemImage)
+                }
+                .buttonStyle(.bordered)
+                .tint(inkState.allowsFingerDrawing ? Theme.accent : nil)
+                .accessibilityLabel(inkState.inputMode.label)
                 Spacer()
                 if session.transcribing { ProgressView() }
                 Button { Task { await transcribe() } } label: { Label("Read into text", systemImage: "text.viewfinder") }

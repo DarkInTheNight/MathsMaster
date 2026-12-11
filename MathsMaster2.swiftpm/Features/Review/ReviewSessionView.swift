@@ -15,7 +15,10 @@ struct ReviewSessionView: View {
     @State private var started = false
     @State private var revealed = false
     @State private var drawing = PKDrawing()
-    @State private var undoTrigger = 0
+    @State private var scratchpad = ScratchpadState()
+    @State private var canvasController = AttemptCanvasController()
+    @State private var canUndoInk = false
+    @State private var canRedoInk = false
     @State private var shownAt = Date()
     @State private var session = UUID()
     @State private var done: [ReviewEntry] = []
@@ -43,7 +46,16 @@ struct ReviewSessionView: View {
         .background(Theme.background)
         .navigationBarBackButtonHidden()
         .toolbar(.hidden, for: .navigationBar)
+        .defersSystemGestures(on: .all)
         .task {
+            canvasController.onDrawingChange = { updated, canUndo, canRedo in
+                drawing = updated
+                canUndoInk = canUndo
+                canRedoInk = canRedo
+            }
+            canvasController.onPencilDoubleTap = { action in
+                scratchpad.handlePencilDoubleTap(action)
+            }
             guard !started else { return }
             queue = store.queue(scope: scope)
             started = true
@@ -98,27 +110,28 @@ struct ReviewSessionView: View {
         let media = store.mediaFolder(for: card.courseID)
         return GeometryReader { geo in
             let landscape = geo.size.width > geo.size.height
-            let compare = revealed && (landscape || sideBySide)
+            let horizontal = landscape || sideBySide
+            let bottomClearance: CGFloat = revealed ? 150 : 104
+            let layout = horizontal ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
             VStack(spacing: 0) {
                 frontPane(card, media: media)
                     .frame(height: min(max(geo.size.height * 0.22, 120), 240))
+                    .clipped()
                 Divider()
                 ZStack(alignment: .bottom) {
-                    Group {
-                        if !revealed {
-                            AttemptCanvas(drawing: $drawing, undoTrigger: undoTrigger)
-                        } else if compare {
-                            HStack(spacing: 0) {
-                                AttemptCanvas(drawing: $drawing, undoTrigger: undoTrigger)
-                                Divider()
-                                answerPane(card, media: media)
-                            }
-                        } else {
-                            VStack(spacing: 0) {
-                                AttemptCanvas(drawing: $drawing, undoTrigger: undoTrigger).frame(height: geo.size.height * 0.28)
-                                Divider()
-                                answerPane(card, media: media)
-                            }
+                    layout {
+                        AttemptScratchpadView(
+                            controller: canvasController,
+                            state: $scratchpad,
+                            hasInk: !drawing.strokes.isEmpty,
+                            canUndo: canUndoInk,
+                            canRedo: canRedoInk,
+                            bottomInset: (!horizontal && revealed) ? 24 : bottomClearance
+                        )
+                        .frame(height: (!horizontal && revealed) ? max(220, geo.size.height * 0.34) : nil)
+                        if revealed {
+                            Divider()
+                            answerPane(card, media: media)
                         }
                     }
                     bottomBar(card, portrait: !landscape)
@@ -200,8 +213,12 @@ struct ReviewSessionView: View {
     private func mainBar(_ card: Card, portrait: Bool) -> some View {
         HStack(spacing: 12) {
             if !revealed {
-                Button { drawing = PKDrawing() } label: { Image(systemName: "trash") }.buttonStyle(.bordered)
-                Button { undoTrigger += 1 } label: { Image(systemName: "arrow.uturn.backward.circle") }.buttonStyle(.bordered)
+                Button { canvasController.clear() } label: { Image(systemName: "trash") }
+                    .buttonStyle(.bordered)
+                    .disabled(drawing.strokes.isEmpty)
+                Button { canvasController.undo() } label: { Image(systemName: "arrow.uturn.backward.circle") }
+                    .buttonStyle(.bordered)
+                    .disabled(!canUndoInk)
                 Spacer()
                 Button { reveal() } label: { Label("Show answer", systemImage: "eye").padding(.horizontal, 12) }
                     .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.space, modifiers: [])
@@ -280,7 +297,7 @@ struct ReviewSessionView: View {
         checker.reset()
         index += 1
         revealed = false
-        drawing = PKDrawing()
+        canvasController.clear()
         shownAt = Date()
         section = nil
     }
@@ -294,7 +311,7 @@ struct ReviewSessionView: View {
         checker.reset()
         index = last.2
         revealed = false
-        drawing = PKDrawing()
+        canvasController.clear()
         shownAt = Date()
     }
 

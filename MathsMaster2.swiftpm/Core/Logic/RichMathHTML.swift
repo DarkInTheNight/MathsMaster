@@ -1144,7 +1144,9 @@ public enum RichMathHTML {
             root.querySelectorAll('img').forEach(function (img) {
               var s = img.getAttribute('src') || '';
               if (s && !/^(mm|data|https?):/.test(s)) {
-                img.setAttribute('src', 'mm://app/media/' + encodeURIComponent(decodeURIComponent(s)));
+                var decoded = s;
+                try { decoded = decodeURIComponent(s); } catch (e) {}
+                img.setAttribute('src', 'mm://app/media/' + encodeURIComponent(decoded));
               }
               img.addEventListener('load', scheduleReport, { once: true });
             });
