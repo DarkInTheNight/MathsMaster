@@ -647,6 +647,14 @@ Response:
 }
 ```
 
+### `GET /v1/calendar/gcal-status`
+
+Is instant Google Calendar push configured? `{"configured": true, "mode": "apps_script"|"service_account"|"none", "calendarName": "MathsMaster Supervisions"}`.
+
+### `POST /v1/calendar/gcal-sync`
+
+Body `{"supervisions": [...]}` (same event shape as `PUT /v1/calendar/supervisions`; omit to use the mirrored `schedule.json`). Full reconcile into Google Calendar (~1s). Returns `{"ok": true, "configured": true, "mode", "created", "updated", "deleted", "unchanged", "syncedAt"}`. If unconfigured: HTTP 200 `{"ok": false, "configured": false, "mode": "none", "error": "..."}`. Upstream failures: 502/504. Setup: `deploy/google-apps-script-gcal-bridge.js` (`MM_GCAL_WEBHOOK_URL`/`_SECRET`) or a service account (`MM_GCAL_SERVICE_ACCOUNT_FILE`/`MM_GCAL_CALENDAR_ID`).
+
 ### `GET /v1/calendar/supervisions-feed-info`
 
 Returns the stable subscription `feedPath` (generating `calendar_token.txt` on first call if needed) and current supervision `eventCount` so the iPad app can display a 1-tap copyable URL for Google Calendar (*Other calendars → From URL*).

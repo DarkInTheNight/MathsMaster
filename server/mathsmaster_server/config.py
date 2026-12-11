@@ -72,6 +72,13 @@ class Settings:
     gemini_transcribe_model: str = "gemini-2.5-flash"
     audio_timeout_s: int = 45
 
+    # Instant Google Calendar push sync (see gcal.py): apps_script and/or service_account
+    gcal_webhook_url: str = ""
+    gcal_webhook_secret: str = ""
+    gcal_calendar_name: str = "MathsMaster Supervisions"
+    gcal_service_account_file: str = ""
+    gcal_calendar_id: str = ""
+
     job_timeout_s: int = 6 * 3600
     thread_timeout_s: int = 30 * 60
     sheets_timeout_s: int = 45
@@ -163,6 +170,11 @@ class Settings:
             gemini_api_key=_str("MM_GEMINI_API_KEY", ""),
             gemini_transcribe_model=_str("MM_GEMINI_TRANSCRIBE_MODEL", "gemini-2.5-flash"),
             audio_timeout_s=_int("MM_AUDIO_TIMEOUT_S", 45),
+            gcal_webhook_url=_str("MM_GCAL_WEBHOOK_URL", ""),
+            gcal_webhook_secret=_str("MM_GCAL_WEBHOOK_SECRET", ""),
+            gcal_calendar_name=_str("MM_GCAL_CALENDAR_NAME", "MathsMaster Supervisions"),
+            gcal_service_account_file=_str("MM_GCAL_SERVICE_ACCOUNT_FILE", ""),
+            gcal_calendar_id=_str("MM_GCAL_CALENDAR_ID", ""),
             job_timeout_s=_int("MM_JOB_TIMEOUT_S", 6 * 3600),
             thread_timeout_s=_int("MM_THREAD_TIMEOUT_S", 30 * 60),
             sheets_timeout_s=_int("MM_SHEETS_TIMEOUT_S", 45),
