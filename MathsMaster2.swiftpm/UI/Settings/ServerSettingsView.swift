@@ -38,7 +38,7 @@ struct ServerSettingsSection: View {
         } header: {
             Text("Server (Claude)")
         } footer: {
-            Text("Your own server runs Claude for cards, explanations and checking attempts, and keeps a copy of your library. The token is stored in the Keychain on this device only. Without a server everything else in the app works as usual.")
+            Text("Your own server runs Claude for cards, explanations and checking attempts, and keeps a copy of your library. Your address and token are stored in this device's Keychain and saved in AI/server-config.json inside your library folder (excluded from server backups) so new builds pick them up automatically. Without a server everything else in the app works as usual.")
         }
 
         Section {

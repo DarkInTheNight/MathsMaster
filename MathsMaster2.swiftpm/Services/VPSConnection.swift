@@ -2,7 +2,8 @@ import Foundation
 import Observation
 
 /// The app's link to the owner's VPS: the saved address and token, and the "Test connection" result.
-/// The address lives in the app defaults (per install); the token only in the Keychain. Nothing here logs the token.
+/// Stored locally in UserDefaults + Keychain, and mirrored to `<libraryRoot>/AI/server-config.json`
+/// (excluded from VPS backups, never logged in `AppLog`) so new Playgrounds builds pick it up automatically.
 @MainActor
 @Observable
 final class VPSConnection {
@@ -19,6 +20,7 @@ final class VPSConnection {
     private static let tokenAccount = "vps-token"
     private let keychain = KeychainStore(service: "com.darkinthenight.mathsmaster.vps")
     private let defaults = UserDefaults.standard
+    @ObservationIgnored private var libraryFileStore: FileStore?
 
     /// The address as typed (saved when you tap Save or Test).
     var urlText: String
@@ -36,11 +38,45 @@ final class VPSConnection {
     var baseURL: URL? { VPSConfiguration.parseBaseURL(urlText) }
     var isConfigured: Bool { baseURL != nil && hasToken }
 
+    /// Attaches the currently open library folder:
+    /// - If Keychain/UserDefaults is missing URL or token and `AI/server-config.json` exists, loads them seamlessly.
+    /// - If this device already has a config and `AI/server-config.json` doesn't exist yet, writes it for future builds.
+    func syncWithLibrary(_ store: FileStore) async {
+        libraryFileStore = store
+        let configURL = store.url(LibraryLayout.serverConfigFile)
+        let hasFile = await store.existsOrEvicted(configURL)
+
+        if !isConfigured, hasFile {
+            if let file = try? await store.readJSON(ServerConfigFile.self, at: configURL) {
+                let decision = ServerConfigSync.autoLoad(localURL: urlText, hasLocalToken: hasToken, from: file)
+                if let adoptedURL = decision.adoptURL {
+                    defaults.set(adoptedURL, forKey: Self.urlKey)
+                    urlText = adoptedURL
+                }
+                if let adoptedToken = decision.adoptToken {
+                    if (try? keychain.write(adoptedToken, account: Self.tokenAccount)) != nil {
+                        hasToken = true
+                    }
+                }
+                if decision.shouldApply {
+                    testState = .idle
+                }
+            }
+        } else if !hasFile, (!urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasToken) {
+            await persistToLibrary(store)
+        }
+    }
+
+    func detachLibrary() {
+        libraryFileStore = nil
+    }
+
     func saveURL() {
         let trimmed = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { defaults.removeObject(forKey: Self.urlKey) } else { defaults.set(trimmed, forKey: Self.urlKey) }
         urlText = trimmed
         testState = .idle
+        scheduleLibraryPersist()
     }
 
     /// Stores a new token (whitespace and a pasted "Bearer " prefix are dropped).
@@ -51,12 +87,27 @@ final class VPSConnection {
         try keychain.write(token, account: Self.tokenAccount)
         hasToken = true
         testState = .idle
+        scheduleLibraryPersist()
     }
 
     func removeToken() {
         keychain.delete(Self.tokenAccount)
         hasToken = false
         testState = .idle
+        scheduleLibraryPersist()
+    }
+
+    private func scheduleLibraryPersist() {
+        guard let store = libraryFileStore else { return }
+        let snapshot = ServerConfigSync.makeFile(urlText: urlText, token: keychain.read(Self.tokenAccount))
+        Task {
+            try? await store.writeJSON(snapshot, to: store.url(LibraryLayout.serverConfigFile))
+        }
+    }
+
+    private func persistToLibrary(_ store: FileStore) async {
+        let snapshot = ServerConfigSync.makeFile(urlText: urlText, token: keychain.read(Self.tokenAccount))
+        try? await store.writeJSON(snapshot, to: store.url(LibraryLayout.serverConfigFile))
     }
 
     /// A client for the saved address and token, or `.notConfigured`.

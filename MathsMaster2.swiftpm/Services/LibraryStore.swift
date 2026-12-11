@@ -99,6 +99,7 @@ final class LibraryStore {
 
     func forgetFolder() {
         location.forget()
+        VPSConnection.shared.detachLibrary()
         indexCache?.close()
         indexCache = nil
         libraryManifestDiskMtime = nil
@@ -147,6 +148,7 @@ final class LibraryStore {
                 await saveManifest()
             }
             if opened.created { AppLog.shared.info("Created a new library") }
+            await VPSConnection.shared.syncWithLibrary(store)
             await registerDevice()
             loadRecents()
             phase = .ready

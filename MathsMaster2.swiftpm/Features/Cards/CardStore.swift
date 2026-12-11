@@ -269,6 +269,22 @@ final class CardStore {
         }.count
     }
 
+    func bookworkCount(scope: ReviewScope) -> Int {
+        cards.filter { card in
+            guard ReviewQueue.isStudyable(card), card.isBookwork else { return false }
+            if case .course(let id) = scope { return card.courseID == id }
+            return true
+        }.count
+    }
+
+    func ridersCount(scope: ReviewScope) -> Int {
+        cards.filter { card in
+            guard ReviewQueue.isStudyable(card), card.isRiderOrPractice else { return false }
+            if case .course(let id) = scope { return card.courseID == id }
+            return true
+        }.count
+    }
+
     // MARK: Settings (A23)
 
     func updateSettings(newCardsPerDay: Int, desiredRetention: Double) async {

@@ -21,6 +21,8 @@ struct CardThreadView: View {
     @State private var session: CardThreadSession?
     @State private var showCard = true
     @State private var scrollTick = 0
+    @State private var pendingConfirmation: CardProposal?
+    @State private var applyRefusedMessage: String?
 
     var body: some View {
         NavigationStack {
@@ -100,36 +102,148 @@ struct CardThreadView: View {
     // MARK: Thread
 
     private func threadPane(_ session: CardThreadSession, media: URL?) -> some View {
-        VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        AvailabilityBanner(session: session)
-                        if session.state.messages.isEmpty && !session.isBusy { emptyState(session) }
-                        ForEach(session.state.messages) { message in
-                            ThreadBubble(message: message, session: session, mediaFolder: media, onKeepTalking: { scrollTick += 1 })
-                        }
-                        if session.state.unanswered != nil, !session.isBusy, session.failure == nil, session.availability.canSend {
-                            unansweredNote(session)
-                        }
-                        ThreadLiveView(session: session, mediaFolder: media)
-                        Color.clear.frame(height: 1).id("bottom")
+        let payload = transcriptPayload(for: session)
+        let isEmpty = session.state.messages.isEmpty && !session.isBusy
+        return VStack(spacing: 0) {
+            if session.availability.isProblem {
+                AvailabilityBanner(session: session)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+            }
+            ZStack(alignment: .topLeading) {
+                ThreadTranscriptWebView(
+                    payload: payload,
+                    mediaFolder: media,
+                    attachmentsFolder: session.attachmentsFolder,
+                    onAction: { action in handleTranscriptAction(action, session: session) }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if isEmpty {
+                    ScrollView {
+                        emptyState(session)
+                            .padding(16)
                     }
-                    .padding(16)
+                    .background(Theme.background)
                 }
-                .onChange(of: session.state.messages.count) { _, _ in withAnimation { proxy.scrollTo("bottom") } }
-                .onChange(of: session.streamingReply?.text) { _, _ in proxy.scrollTo("bottom") }
-                .onChange(of: scrollTick) { _, _ in withAnimation { proxy.scrollTo("bottom") } }
+            }
+            if let failure = session.failure {
+                FailureBanner(error: failure, retry: { session.retry() })
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 10)
+            } else if session.state.unanswered != nil, !session.isBusy, session.availability.canSend {
+                unansweredNote(session)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 10)
+            }
+            if let refused = applyRefusedMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.again)
+                    Text(refused).font(.footnote).foregroundStyle(Theme.again)
+                    Spacer()
+                    Button("OK") { applyRefusedMessage = nil }.buttonStyle(.borderless).font(.footnote)
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
             }
             Divider()
             ThreadComposer(session: session)
         }
+        .confirmationDialog(
+            confirmDialogTitle(session: session),
+            isPresented: Binding(
+                get: { pendingConfirmation != nil },
+                set: { if !$0 { pendingConfirmation = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let proposal = pendingConfirmation {
+                let assessment = session.assessment(of: proposal)
+                Button(assessment.isDestructive ? "Replace my wording" : "Apply anyway",
+                       role: assessment.isDestructive ? .destructive : nil) {
+                    pendingConfirmation = nil
+                    Task {
+                        let ok = await session.apply(proposal, confirmed: true)
+                        if !ok { applyRefusedMessage = "That change couldn't be applied." }
+                    }
+                }
+                Button("Keep talking", role: .cancel) {
+                    pendingConfirmation = nil
+                    scrollTick += 1
+                }
+            }
+        } message: {
+            if let proposal = pendingConfirmation {
+                let assessment = session.assessment(of: proposal)
+                Text(assessment.isDestructive
+                     ? "This removes or rewrites \(assessment.removedCount) characters of what's on the card now. The old wording is kept in the card's revisions."
+                     : "The new text doesn't follow the card format (see the warnings). The old wording is kept in the card's revisions.")
+            }
+        }
+    }
+
+    private func transcriptPayload(for session: CardThreadSession) -> ThreadTranscriptHTML.Payload {
+        let live: ThreadTranscriptHTML.LiveState
+        switch session.phase {
+        case .idle, .failed:
+            live = .init(kind: .idle)
+        case .sending:
+            live = .init(kind: .sending)
+        case .streaming(let reply):
+            live = .init(kind: .streaming, text: reply.text, status: reply.status)
+        }
+        return ThreadTranscriptHTML.buildPayload(
+            messages: session.state.messages,
+            decisions: session.state.decisions,
+            currentCard: session.card,
+            live: live,
+            scrollRequest: scrollTick
+        )
+    }
+
+    private func handleTranscriptAction(_ action: ThreadTranscriptWebView.Action, session: CardThreadSession) {
+        applyRefusedMessage = nil
+        switch action {
+        case .apply(let id):
+            guard let proposal = session.proposal(id: id) else { return }
+            let assessment = session.assessment(of: proposal)
+            if assessment.needsConfirmation {
+                pendingConfirmation = proposal
+            } else {
+                Task {
+                    let ok = await session.apply(proposal, confirmed: false)
+                    if !ok { applyRefusedMessage = "That change couldn't be applied." }
+                }
+            }
+        case .addCard(let id):
+            guard let proposal = session.proposal(id: id) else { return }
+            Task { await session.addAsNewCard(proposal) }
+        case .dismiss(let id):
+            guard let proposal = session.proposal(id: id) else { return }
+            Task { await session.dismiss(proposal) }
+        case .undoApplied(let id):
+            guard let proposal = session.proposal(id: id) else { return }
+            Task { await session.undoApplied(proposal) }
+        case .undoAdded(let id):
+            guard let proposal = session.proposal(id: id) else { return }
+            Task { await session.undoAddedCard(proposal) }
+        case .keepTalking:
+            scrollTick += 1
+        }
+    }
+
+    private func confirmDialogTitle(session: CardThreadSession) -> String {
+        guard let proposal = pendingConfirmation else { return "" }
+        let assessment = session.assessment(of: proposal)
+        return assessment.isDestructive
+            ? "This replaces wording on your card"
+            : "Apply a change that breaks the card format?"
     }
 
     private func emptyState(_ session: CardThreadSession) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Ask anything about this card").font(.headline)
-            Text("Tap a line of the card to quote it, type, or write with the Pencil. Claude has your whole course open, and can suggest changes to the card for you to apply.")
+            Text("Tap a line of the card to quote it, type, or write with the Pencil. Claude has your whole course open, and can suggest edits or companion cards for you to apply.")
                 .font(.subheadline).foregroundStyle(Theme.ink2)
             HStack {
                 Button { session.draft = ThreadPrompts.explain } label: { Label("Explain this card", systemImage: "lightbulb") }.buttonStyle(.bordered)
@@ -142,30 +256,29 @@ struct CardThreadView: View {
     private func unansweredNote(_ session: CardThreadSession) -> some View {
         HStack {
             Label("Claude hasn't answered your last message.", systemImage: "clock").font(.footnote)
+            Spacer()
             Button("Try again") { session.retry() }.buttonStyle(.bordered)
         }
     }
 }
 
-/// The card with tappable lines; scrolls inside its pane.
+/// The card with tappable lines; scrolls inside its pane in a single WKWebView.
 private struct SelectableCard: View {
     let html: String
     var mediaFolder: URL?
     var onSelect: (String) -> Void
 
     var body: some View {
-        ScrollView {
-            RichMathView(
-                content: html,
-                mode: .cardHTML,
-                style: .card,
-                mediaFolder: mediaFolder,
-                fontSize: 18,
-                selectable: true,
-                minHeight: 80,
-                onSelect: onSelect
-            )
-            .padding(.bottom, 16)
-        }
+        RichMathWebView(
+            content: html,
+            mode: .cardHTML,
+            style: .card,
+            autoHeight: false,
+            bottomPadding: 20,
+            mediaFolder: mediaFolder,
+            fontSize: 18,
+            selectable: true,
+            onSelect: onSelect
+        )
     }
 }

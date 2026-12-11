@@ -139,3 +139,54 @@ def test_forget_thread(client, auth, settings, fake_runner):
     post(client, auth)
     assert client.delete("/v1/threads/card-1", headers=auth).status_code == 200
     assert client.get("/v1/threads/card-1", headers=auth).status_code == 404
+
+
+def test_inline_create_and_edit_proposals_and_prompt_rule(client, auth, settings, fake_runner):
+    make_library(settings.mirror_dir)
+
+    inline_payload = json.dumps([
+        {
+            "action": "edit",
+            "cardId": "card-1",
+            "back": "ORIGINAL BACK<br><b>Intuition:</b> linear independence + spanning.",
+            "reason": "Adds concise intuition line.",
+        },
+        {
+            "action": "create",
+            "front": "<b>Dimension:</b> Define the dimension of a finite-dimensional vector space \\(V\\).",
+            "back": "The number of vectors in any basis of \\(V\\) (well-defined by the Steinitz Exchange Lemma).",
+            "kind": "Definition",
+            "tags": ["linear-algebra", "dimension"],
+            "reason": "Companion definition directly paired with basis.",
+        },
+    ])
+    reply_text = f"Here is the intuition for bases.\\n\\n<!-- mm:proposals {inline_payload} -->"
+    fake_runner.handler = lambda req: reply_events(req, text=reply_text)
+
+    events = post(client, auth, message="Please add intuition and also suggest a companion card for dimension.")
+    done = events[-1][1]["message"]
+    assert "mm:proposals" not in done["text"]
+    assert len(done["proposals"]) == 2
+
+    edit, create = done["proposals"]
+    assert edit["action"] == "edit"
+    assert edit["cardId"] == "card-1"
+    assert edit["additionsOnly"] is True
+    assert edit["reason"] == "Adds concise intuition line."
+    assert edit["summary"] == "Adds concise intuition line."
+
+    assert create["action"] == "create"
+    assert create["cardId"] is None
+    assert create["kind"] == "Definition"
+    assert create["label"] == "Definition"
+    assert create["tags"] == ["linear-algebra", "dimension"]
+    assert create["reason"] == "Companion definition directly paired with basis."
+    assert create["summary"] == "Companion definition directly paired with basis."
+    assert create["additionsOnly"] is None
+    assert create["lint"] == []
+
+    # Verify prompt carries the strict non-spammy proposal rule and create/edit schema.
+    prompt = fake_runner.requests[0].prompt
+    assert "truly, obviously super helpful" in prompt
+    assert '"action": "create"' in prompt
+    assert '"action": "edit"' in prompt
