@@ -1,0 +1,38 @@
+{
+  "name": "MathsMaster",
+  "identifier": "com.darkinthenight.mathsmaster.source",
+  "subtitle": "Builds of MathsMaster2",
+  "apps": [
+    {
+      "name": "MathsMaster2",
+      "bundleIdentifier": "com.darkinthenight.mathsmaster2",
+      "developerName": "DarkInTheNight",
+      "subtitle": "Cambridge Part IB maths hub",
+      "localizedDescription": "Courses, lecture notes, handwritten notebooks and flashcards.",
+      "iconURL": "https://raw.githubusercontent.com/DarkInTheNight/MathsMaster/sidestore-source/icon.png",
+      "tintColor": "#2A9D8F",
+      "version": "0.36",
+      "versionDate": "2026-12-12",
+      "versionDescription": "Build 0.36",
+      "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/v0.36/MathsMaster2-0.36.ipa",
+      "size": 6883242,
+      "minOSVersion": "26.0",
+      "versions": [
+        {
+          "version": "0.36",
+          "date": "2026-12-12",
+          "size": 6883242,
+          "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/v0.36/MathsMaster2-0.36.ipa",
+          "localizedDescription": "Build 0.36",
+          "minOSVersion": "26.0"
+        }
+      ],
+      "screenshotURLs": [],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {}
+      }
+    }
+  ],
+  "news": []
+}
