@@ -46,10 +46,11 @@ final class VoiceRecorder {
         lastError = nil
 
         // Without an NSMicrophoneUsageDescription in Info.plist, iOS terminates the app the moment it asks for the
-        // microphone. Package.swift declares `.microphone(purposeString:)`, but if Playgrounds ever rewrites the
-        // project and drops it, show a message instead of crashing.
+        // microphone. Package.swift deliberately declares no capabilities (v0.16-v0.18's `.microphone(purposeString:)`
+        // coincided with Playgrounds 4.7 build failures), so unless the owner adds Microphone under Playgrounds'
+        // App Settings > Capabilities, show a message instead of crashing.
         guard Self.hasMicrophoneUsageDescription else {
-            lastError = "Microphone isn't enabled for this build of MathsMaster (missing microphone usage description)."
+            lastError = "Microphone isn't enabled for this build. In Playgrounds: App Settings › Capabilities › Microphone."
             return false
         }
 
