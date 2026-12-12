@@ -452,10 +452,11 @@ struct VPSClient: Sendable {
         timeout: TimeInterval = 45
     ) async throws -> VPSScheduleApplyNaturalResponse {
         let cleanInstruction = String(instruction.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4_000))
+        let wireTimezone: String = timezone.isEmpty ? "Europe/London" : timezone
         let payload = VPSScheduleApplyNaturalRequest(
             instruction: cleanInstruction,
-            nowISO: now.ISO8601Format(),
-            timezone: timezone.isEmpty ? "Europe/London" : timezone,
+            nowISO: VPSWireDate.string(from: now),
+            timezone: wireTimezone,
             courses: courses,
             existingSupervisions: Array(existingSupervisions.prefix(500))
         )

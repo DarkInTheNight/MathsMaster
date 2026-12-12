@@ -1124,8 +1124,8 @@ struct VPSSupervisionWireEvent: Codable, Hashable, Sendable {
         self.id = event.id.uuidString
         self.title = event.title
         self.courseId = event.courseID?.uuidString
-        self.start = event.start.ISO8601Format()
-        self.end = event.end.ISO8601Format()
+        self.start = VPSWireDate.string(from: event.start)
+        self.end = VPSWireDate.string(from: event.end)
         self.location = event.location
         if let sheet = event.linkedSheetName, let notes = event.notes {
             self.notes = "\(sheet) · \(notes)"
@@ -1162,7 +1162,11 @@ struct VPSScheduleOperation: Codable, Hashable, Identifiable, Sendable {
     var notes: String?
 
     var id: String {
-        "\(op.rawValue)-\(eventId ?? "new")-\(title ?? "")-\(start?.timeIntervalSince1970 ?? 0)"
+        let eventPart: String = eventId ?? "new"
+        let titlePart: String = title ?? ""
+        var startSeconds: Double = 0
+        if let start = start { startSeconds = start.timeIntervalSince1970 }
+        return op.rawValue + "-" + eventPart + "-" + titlePart + "-" + String(startSeconds)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -1449,5 +1453,14 @@ struct VPSGoogleCalendarSyncResponse: Codable, Hashable, Sendable {
     /// Brief human-readable sync result, e.g. `"Synced: +1 / ~0 / -0"`.
     var deltaSummary: String {
         "Synced: +\(created) / ~\(updated) / -\(deleted)"
+    }
+}
+
+/// Plain `ISO8601DateFormatter` wrapper for wire timestamps (v0.15-style Foundation, no `Date.ISO8601Format`).
+enum VPSWireDate {
+    static func string(from date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.string(from: date)
     }
 }
