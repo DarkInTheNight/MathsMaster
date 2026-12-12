@@ -26,7 +26,8 @@ struct ThreadComposer: View {
                 .buttonStyle(.borderless)
                 .accessibilityLabel(showInk ? "Hide the writing pad" : "Write with the Pencil")
                 TextEntryField("Ask Claude about this card…", text: $session.draft, multiline: true, minHeight: 56,
-                               snippets: [("\\( \\)", "\\(\\)"), ("\\[ \\]", "\\[\\]")])
+                               snippets: [("\\( \\)", "\\(\\)"), ("\\[ \\]", "\\[\\]")],
+                               voiceContextHint: "Cambridge mathematics flashcard question, theorem, or proof discussion")
                     .padding(.horizontal, 10).padding(.vertical, 4)
                     // The system text box is greedy; the in-app keyboard (part of the field) needs its full height.
                     .frame(maxHeight: TextEntryController.shared.activeInAppField == nil ? 150 : .infinity)

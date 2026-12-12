@@ -12,13 +12,13 @@ struct ServerSettingsSection: View {
     var body: some View {
         Section {
             TextEntryField("Server address, e.g. https://mm.example.com", text: $connection.urlText, kind: .code,
-                           onSubmit: { connection.saveURL() })
+                           showMic: false, onSubmit: { connection.saveURL() })
             if connection.hasToken && !editingToken {
                 LabeledContent("Token", value: "Saved in the Keychain")
                 Button("Replace token") { editingToken = true }
                 Button("Remove token", role: .destructive) { connection.removeToken() }
             } else {
-                TextEntryField("Paste the token (mm_…)", text: $newToken, kind: .code, onSubmit: saveToken)
+                TextEntryField("Paste the token (mm_…)", text: $newToken, kind: .code, showMic: false, onSubmit: saveToken)
                 Button("Save token", action: saveToken)
                     .disabled(newToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if editingToken { Button("Cancel") { editingToken = false; newToken = "" } }

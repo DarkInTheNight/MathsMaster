@@ -107,10 +107,13 @@ final class CardStore {
         buried.prune()
         saveBuried()
 
-        // Keep local FTS5 search index up to date for all live cards (ready for Phase 3 Unified Instant Search).
+        // Keep local FTS5 search index up to date off @MainActor so loading never stalls the UI.
         if let cache = library.indexCache {
-            let searchItems = all.filter { !$0.isDeleted }.map { LocalIndexCache.searchItem(for: $0) }
-            cache.replaceSearchEntries(searchItems, forEntityType: .card)
+            let liveCards = all.filter { !$0.isDeleted }
+            Task.detached(priority: .utility) {
+                let searchItems = liveCards.map { LocalIndexCache.searchItem(for: $0) }
+                cache.replaceSearchEntries(searchItems, forEntityType: .card)
+            }
         }
 
         let watermark = await currentReviewWatermark(store: store)
@@ -414,8 +417,11 @@ final class CardStore {
             let otherCourses = cards.filter { $0.courseID != courseID }
             cards = otherCourses + mergedDeck.cards
             if let cache = library.indexCache {
-                let items = mergedDeck.cards.filter { !$0.isDeleted }.map { LocalIndexCache.searchItem(for: $0) }
-                cache.replaceSearchEntries(items, forEntityType: .card, courseID: courseID)
+                let liveCards = mergedDeck.cards.filter { !$0.isDeleted }
+                Task.detached(priority: .utility) {
+                    let items = liveCards.map { LocalIndexCache.searchItem(for: $0) }
+                    cache.replaceSearchEntries(items, forEntityType: .card, courseID: courseID)
+                }
             }
         } catch {
             AppLog.shared.error("Saving deck for \(course.name) failed: \(error)")
