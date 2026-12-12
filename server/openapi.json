@@ -1274,6 +1274,110 @@
     }
    }
   },
+  "/v1/search/semantic": {
+   "post": {
+    "tags": [
+     "search"
+    ],
+    "summary": "Ask AI to find it: FTS5 recall over cards, PDF pages and past papers + AI rerank",
+    "operationId": "search_semantic_v1_search_semantic_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SemanticSearchIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/search/reindex": {
+   "post": {
+    "tags": [
+     "search"
+    ],
+    "summary": "Incrementally update the full-text SQLite FTS5 index of the mirrored library",
+    "operationId": "search_reindex_v1_search_reindex_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/v1/schedule/apply-natural": {
    "post": {
     "tags": [
@@ -2773,6 +2877,59 @@
      "url"
     ],
     "title": "ScheduleFetchICalIn"
+   },
+   "SemanticSearchIn": {
+    "properties": {
+     "query": {
+      "type": "string",
+      "maxLength": 2000,
+      "minLength": 1,
+      "title": "Query",
+      "description": "The student's vague natural-language description"
+     },
+     "courseId": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 64
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Courseid",
+      "description": "Restrict to one course"
+     },
+     "filter": {
+      "type": "string",
+      "enum": [
+       "all",
+       "cards",
+       "notesAndSheets",
+       "pastPapers"
+      ],
+      "title": "Filter",
+      "default": "all"
+     },
+     "includeLockedMocks": {
+      "type": "boolean",
+      "title": "Includelockedmocks",
+      "description": "Include mockLocked past papers (default years 2024-2026)",
+      "default": false
+     },
+     "limit": {
+      "type": "integer",
+      "maximum": 30.0,
+      "minimum": 1.0,
+      "title": "Limit",
+      "default": 12
+     }
+    },
+    "type": "object",
+    "required": [
+     "query"
+    ],
+    "title": "SemanticSearchIn"
    },
    "SheetDetectIn": {
     "properties": {
