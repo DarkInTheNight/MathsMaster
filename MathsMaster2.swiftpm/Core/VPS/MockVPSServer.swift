@@ -71,6 +71,22 @@ final class MockVPSServer: @unchecked Sendable {
     var extractOutlineResponse: VPSExtractOutlineResponse?
     /// Optional weaknesses returned by mock `check_attempt` jobs.
     var checkAttemptWeaknesses: [VPSDetectedWeakness] = []
+    /// v0.16 mock feature flags & custom responses.
+    var voiceTranscribeAvailable = true
+    var scheduleAIAvailable = true
+    var supervisionsFeedAvailable = true
+    var fetchICalResponse: VPSFetchICalResponse?
+    var applyNaturalScheduleResponse: VPSScheduleApplyNaturalResponse?
+    var transcribeAudioResponse: VPSAudioTranscribeResponse?
+    private(set) var syncedSupervisions: [VPSSupervisionWireEvent] = []
+    private(set) var lastTranscribeRequest: VPSAudioTranscribeRequest?
+    private(set) var lastApplyNaturalRequest: VPSScheduleApplyNaturalRequest?
+    /// Instant Google Calendar push sync mock state (`GET /v1/calendar/gcal-status`, `POST /v1/calendar/gcal-sync`).
+    var gcalConfigured = true
+    var gcalMode = "apps_script"
+    var gcalCalendarName: String? = "MathsMaster Supervisions"
+    var gcalSyncResponse: VPSGoogleCalendarSyncResponse?
+    private(set) var lastGCalSyncSupervisions: [VPSSupervisionWireEvent] = []
 
     init(token: String = "mm_test_token") { self.token = token }
 
@@ -153,6 +169,20 @@ final class MockVPSServer: @unchecked Sendable {
             return coachingEvaluatePractice(body)
         case ("POST", ["v1", "docs", "extract-outline"]):
             return docsExtractOutline(body)
+        case ("POST", ["v1", "schedule", "fetch-ical"]):
+            return scheduleFetchICal(body)
+        case ("POST", ["v1", "schedule", "apply-natural"]):
+            return scheduleApplyNatural(body)
+        case ("PUT", ["v1", "calendar", "supervisions"]):
+            return calendarPutSupervisions(body)
+        case ("GET", ["v1", "calendar", "supervisions-feed-info"]):
+            return calendarSupervisionsFeedInfo()
+        case ("GET", ["v1", "calendar", "gcal-status"]):
+            return calendarGCalStatus()
+        case ("POST", ["v1", "calendar", "gcal-sync"]):
+            return calendarGCalSync(body)
+        case ("POST", ["v1", "audio", "transcribe"]):
+            return audioTranscribe(body)
         default: return error(404, "not_found", "No such endpoint.")
         }
     }
@@ -172,7 +202,10 @@ final class MockVPSServer: @unchecked Sendable {
          "solutionsCache": \(solutionsCacheAvailable),
          "socraticHints": \(socraticHintsAvailable),
          "coaching": \(coachingAvailable),
-         "docOutline": \(docOutlineAvailable)}
+         "docOutline": \(docOutlineAvailable),
+         "voiceTranscribe": \(voiceTranscribeAvailable),
+         "scheduleAI": \(scheduleAIAvailable),
+         "supervisionsFeed": \(supervisionsFeedAvailable)}
         """)
     }
 
@@ -408,6 +441,152 @@ final class MockVPSServer: @unchecked Sendable {
             ],
             source: "bookmarks",
             pageCount: 24
+        )
+        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        return Reply(status: 200, body: data)
+    }
+
+    private func scheduleFetchICal(_ body: Data?) -> Reply {
+        guard let body, let req = try? JSONCoding.decode(VPSFetchICalRequest.self, from: body),
+              req.url.lowercased().hasPrefix("https://") else {
+            return error(400, "bad_url", "URL must use https://")
+        }
+        let defaultICS = """
+        BEGIN:VCALENDAR\r
+        VERSION:2.0\r
+        BEGIN:VEVENT\r
+        UID:mock-ical-1@cam.ac.uk\r
+        DTSTART:20261012T090000Z\r
+        DTEND:20261012T100000Z\r
+        SUMMARY:Linear Algebra\r
+        LOCATION:MR2\r
+        END:VEVENT\r
+        END:VCALENDAR\r
+        """
+        let response = fetchICalResponse ?? VPSFetchICalResponse(ical: defaultICS, bytes: defaultICS.utf8.count)
+        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        return Reply(status: 200, body: data)
+    }
+
+    private func scheduleApplyNatural(_ body: Data?) -> Reply {
+        guard scheduleAIAvailable else {
+            return error(503, "ai_unavailable", "Schedule AI is not enabled on this server.")
+        }
+        guard let body, let req = try? JSONCoding.decode(VPSScheduleApplyNaturalRequest.self, from: body),
+              !req.instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return error(400, "bad_request", "instruction must be non-empty")
+        }
+        lastApplyNaturalRequest = req
+        let response = applyNaturalScheduleResponse ?? VPSScheduleApplyNaturalResponse(
+            provider: "mock",
+            model: "mock-fast",
+            durationMs: 180,
+            summary: "Added Probability Supervision on Thursday 16:00.",
+            operations: [
+                VPSScheduleOperation(
+                    op: .add,
+                    eventId: nil,
+                    title: "Probability Supervision",
+                    courseId: req.courses.first?.id,
+                    start: JSONCoding.parseISODate("2026-12-17T16:00:00Z"),
+                    end: JSONCoding.parseISODate("2026-12-17T17:00:00Z"),
+                    location: "CMS MR4",
+                    notes: "Sheet 3"
+                )
+            ]
+        )
+        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        return Reply(status: 200, body: data)
+    }
+
+    private func calendarPutSupervisions(_ body: Data?) -> Reply {
+        guard supervisionsFeedAvailable else {
+            return error(503, "unavailable", "Supervisions feed is not enabled.")
+        }
+        guard let body, let req = try? JSONCoding.decode(VPSSupervisionsSyncRequest.self, from: body) else {
+            return error(400, "bad_request", "Invalid supervisions payload.")
+        }
+        syncedSupervisions = req.events
+        let response = VPSSupervisionsSyncResponse(
+            saved: req.events.count,
+            eventCount: req.events.count,
+            feedPath: "/v1/calendar/supervisions.ics?token=cal_mock_secret",
+            updatedAt: JSONCoding.parseISODate("2026-12-11T22:50:00.000Z")
+        )
+        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        return Reply(status: 200, body: data)
+    }
+
+    private func calendarSupervisionsFeedInfo() -> Reply {
+        guard supervisionsFeedAvailable else {
+            return error(503, "unavailable", "Supervisions feed is not enabled.")
+        }
+        let response = VPSSupervisionsFeedInfo(
+            feedPath: "/v1/calendar/supervisions.ics?token=cal_mock_secret",
+            eventCount: syncedSupervisions.count,
+            updatedAt: syncedSupervisions.isEmpty ? nil : JSONCoding.parseISODate("2026-12-11T22:50:00.000Z")
+        )
+        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        return Reply(status: 200, body: data)
+    }
+
+    private func calendarGCalStatus() -> Reply {
+        let response = VPSGoogleCalendarStatus(
+            configured: gcalConfigured,
+            mode: gcalConfigured ? gcalMode : "none",
+            calendarName: gcalConfigured ? gcalCalendarName : nil
+        )
+        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        return Reply(status: 200, body: data)
+    }
+
+    private func calendarGCalSync(_ body: Data?) -> Reply {
+        if let body, let req = try? JSONCoding.decode(VPSGoogleCalendarSyncRequest.self, from: body) {
+            lastGCalSyncSupervisions = req.supervisions
+        }
+        if let custom = gcalSyncResponse {
+            let data = (try? JSONCoding.encode(custom, pretty: false)) ?? Data("{}".utf8)
+            return Reply(status: 200, body: data)
+        }
+        let response: VPSGoogleCalendarSyncResponse
+        if gcalConfigured {
+            response = VPSGoogleCalendarSyncResponse(
+                ok: true,
+                configured: true,
+                mode: gcalMode,
+                created: lastGCalSyncSupervisions.count,
+                updated: 0,
+                deleted: 0,
+                unchanged: 0,
+                syncedAt: JSONCoding.parseISODate("2026-12-11T23:10:00Z"),
+                error: nil
+            )
+        } else {
+            response = VPSGoogleCalendarSyncResponse(
+                ok: false,
+                configured: false,
+                mode: "none",
+                error: "Google Calendar push sync is not configured yet."
+            )
+        }
+        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        return Reply(status: 200, body: data)
+    }
+
+    private func audioTranscribe(_ body: Data?) -> Reply {
+        guard voiceTranscribeAvailable else {
+            return error(503, "ai_unavailable", "Voice transcription is not enabled.")
+        }
+        guard let body, let req = try? JSONCoding.decode(VPSAudioTranscribeRequest.self, from: body),
+              !req.data.isEmpty else {
+            return error(400, "bad_audio", "Missing audio data.")
+        }
+        lastTranscribeRequest = req
+        let response = transcribeAudioResponse ?? VPSAudioTranscribeResponse(
+            provider: "mock",
+            model: "mock-voice",
+            durationMs: 220,
+            text: "Move my Probability supo from Tuesday 2pm to Thursday 4pm"
         )
         let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
         return Reply(status: 200, body: data)

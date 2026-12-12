@@ -84,6 +84,19 @@ struct ScheduleEventSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    if existingEvent?.isEstimated == true {
+                        HStack(spacing: 10) {
+                            Image(systemName: "sparkles.rectangle.stack")
+                                .foregroundStyle(Theme.hard)
+                            Text("Estimated Cambridge Tripos date. Adjust the date, time, or venue below and tap Save to confirm it.")
+                                .font(.footnote)
+                                .foregroundStyle(Theme.ink2)
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Theme.hard.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+
                     if existingEvent?.isImported == true {
                         HStack(spacing: 10) {
                             Image(systemName: "calendar.badge.checkmark")
@@ -296,7 +309,8 @@ struct ScheduleEventSheet: View {
             location: location,
             notes: notes,
             linkedSheetName: (kind == .supervision || kind == .studyBlock) ? linkedSheetName : nil,
-            sourceICSUID: existingEvent?.sourceICSUID
+            sourceICSUID: existingEvent?.sourceICSUID,
+            isEstimated: false
         )
         if existingEvent != nil {
             await scheduleStore.update(event)
