@@ -30,10 +30,11 @@ let package = Package(
                 .landscapeRight,
                 .landscapeLeft,
                 .portraitUpsideDown(.when(deviceFamilies: [.pad]))
-            ],
-            capabilities: [
-                .microphone(purposeString: "Record voice notes and questions to transcribe into MathsMaster.")
             ]
+            // No `capabilities:` here on purpose. v0.15 (no capabilities) built in Swift Playground 4.7; v0.16-v0.18
+            // added `.microphone(purposeString:)` and stopped building on the iPad while CI stayed green (CI parses
+            // the manifest with Xcode's AppleProductTypes, Playgrounds with its own). To get the voice mic, add
+            // Microphone in Playgrounds' App Settings > Capabilities (the app degrades gracefully without it).
         )
     ],
     targets: [
