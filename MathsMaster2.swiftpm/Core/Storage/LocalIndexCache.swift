@@ -841,9 +841,10 @@ final class LocalIndexCache: @unchecked Sendable {
             var ins: OpaquePointer?
             if sqlite3_prepare_v2(db, "INSERT INTO pdf_pages (document_id, course_id, page_index, body) VALUES (?, ?, ?, ?);", -1, &ins, nil) == SQLITE_OK {
                 for (i, text) in pages.enumerated() {
-                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let trimmed = PDFIndexPolicy.clamp(pageText: text.trimmingCharacters(in: .whitespacesAndNewlines))
                     if trimmed.isEmpty { continue }
                     sqlite3_reset(ins)
+                    sqlite3_clear_bindings(ins)
                     bindText(ins, 1, documentID.uuidString)
                     bindText(ins, 2, courseID.uuidString)
                     bindInt64(ins, 3, Int64(i))
@@ -861,7 +862,7 @@ final class LocalIndexCache: @unchecked Sendable {
                 _ = sqlite3_step(meta)
                 sqlite3_finalize(meta)
             }
-            _ = exec("COMMIT;")
+            if !exec("COMMIT;") { _ = exec("ROLLBACK;") }
         }
     }
 

@@ -28,7 +28,7 @@ enum ScheduleAIApplier {
         operations: [VPSScheduleOperation],
         existing: [ScheduleEvent]
     ) -> [ScheduleChangePreviewItem] {
-        let byID = Dictionary(uniqueKeysWithValues: existing.map { ($0.id.uuidString.lowercased(), $0) })
+        let byID = Dictionary(safePairs: existing.map { ($0.id.uuidString.lowercased(), $0) })
         return operations.enumerated().map { idx, op in
             let existingMatch = op.eventId.flatMap { byID[$0.lowercased()] }
             switch op.op {

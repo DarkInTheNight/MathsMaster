@@ -326,7 +326,7 @@ final class LibraryStore {
         } else {
             papers = allPastPapers
         }
-        let paperByID = Dictionary(uniqueKeysWithValues: papers.map { ($0.id, $0) })
+        let paperByID = Dictionary(safePairs: papers.map { ($0.id, $0) })
         return papers.flatMap { doc in
             PastPaperRevision.entries(documentID: doc.id, courseID: doc.courseID, sheet: doc.sheet, meta: doc.pastPaperMeta)
         }
@@ -366,7 +366,8 @@ final class LibraryStore {
         let jobs = PDFPageIndexer.jobs(from: documentsByCourse.values.flatMap { $0 })
         guard !jobs.isEmpty else { return }
         pdfIndexTask = Task.detached(priority: .utility) {
-            try? await Task.sleep(for: .milliseconds(1_500))
+            // v0.18: wait until launch and the library rescan have fully settled before opening any PDF.
+            try? await Task.sleep(for: .milliseconds(PDFIndexPolicy.startupDelayMilliseconds))
             guard !Task.isCancelled else { return }
             await PDFPageIndexer.indexPending(jobs, cache: cache)
         }

@@ -162,7 +162,7 @@ struct CardsHomeView: View {
             let betaTotal = papers.reduce(0) { $0 + ($1.pastPaperMeta?.betaCount ?? 0) }
             let stuckTotal = allEntries.filter(\.isStuck).count
             let totalSeconds = papers.reduce(0) { $0 + ($1.pastPaperMeta?.totalElapsedSeconds ?? 0) }
-            let byID = Dictionary(uniqueKeysWithValues: papers.map { ($0.id, $0) })
+            let byID = Dictionary(safePairs: papers.map { ($0.id, $0) })
 
             Panel {
                 VStack(alignment: .leading, spacing: 14) {

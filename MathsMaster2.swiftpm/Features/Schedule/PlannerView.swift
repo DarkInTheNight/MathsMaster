@@ -1359,7 +1359,7 @@ private struct WeekTimetableGrid: View {
     var body: some View {
         let calendar = Calendar.current
         let today = CalendarDate(Date(), calendar: calendar)
-        let earlyOrLateByDay: [CalendarDate: [ScheduleEvent]] = Dictionary(uniqueKeysWithValues: days.map { day in
+        let earlyOrLateByDay: [CalendarDate: [ScheduleEvent]] = Dictionary(safePairs: days.map { day in
             let dayEvents = events.filter { $0.occursOn(day, calendar: calendar) }
             let outside = dayEvents.filter { !fitsInGrid($0, on: day, calendar: calendar) }
             return (day, outside)

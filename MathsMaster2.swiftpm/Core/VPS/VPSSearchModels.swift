@@ -90,9 +90,12 @@ struct VPSSemanticSearchResponse: Codable, Hashable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         query = (try? c.decode(String.self, forKey: .query)) ?? ""
-        expandedTerms = (try? c.decode([String].self, forKey: .expandedTerms)) ?? []
+        // The UI renders these in `ForEach(id:)`: duplicate ids from a sloppy server reply must never reach SwiftUI.
+        var seenTerms = Set<String>()
+        expandedTerms = ((try? c.decode([String].self, forKey: .expandedTerms)) ?? []).filter { seenTerms.insert($0).inserted }
         summary = (try? c.decodeIfPresent(String.self, forKey: .summary)) ?? ""
-        hits = (try? c.decode([VPSSemanticSearchHit].self, forKey: .hits)) ?? []
+        var seenHitIDs = Set<String>()
+        hits = ((try? c.decode([VPSSemanticSearchHit].self, forKey: .hits)) ?? []).filter { seenHitIDs.insert($0.id).inserted }
         indexedStats = try? c.decodeIfPresent(VPSSearchIndexedStats.self, forKey: .indexedStats)
     }
 }

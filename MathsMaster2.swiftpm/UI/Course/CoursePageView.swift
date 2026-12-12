@@ -446,7 +446,7 @@ struct CoursePageView: View {
     }
 
     private func pastPaperRevisionStrip(entries: [PastPaperRevision.QuestionEntry], papers: [DocumentSummary]) -> some View {
-        let byID = Dictionary(uniqueKeysWithValues: papers.map { ($0.id, $0) })
+        let byID = Dictionary(safePairs: papers.map { ($0.id, $0) })
         let stuckCount = entries.filter(\.isStuck).count
         let betaCount = entries.filter(\.isBeta).count
         let partialCount = entries.filter { $0.grade == .partial }.count
