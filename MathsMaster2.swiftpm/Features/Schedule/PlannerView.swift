@@ -325,7 +325,6 @@ struct PlannerView: View {
                             "Paste Cambridge timetable .ical URL (https://…)",
                             text: $newICalURL,
                             kind: .code,
-                            showMic: false,
                             onSubmit: { Task { await subscribeNewICalURL() } }
                         )
                         .padding(.horizontal, 10)

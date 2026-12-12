@@ -39,7 +39,6 @@ struct AISupervisionBar: View {
                     TextEntryField(
                         "e.g. Move Probability supo to Thu 4pm and add Linear Algebra supo Mon 2pm",
                         text: $instruction,
-                        voiceContextHint: "Cambridge mathematics supervision schedule: add, move, reschedule, swap, or delete supervisions",
                         onSubmit: { Task { await submit() } }
                     )
                     .padding(.horizontal, 10)
