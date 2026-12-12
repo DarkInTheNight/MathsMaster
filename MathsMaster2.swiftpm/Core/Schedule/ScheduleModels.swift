@@ -57,6 +57,8 @@ struct ScheduleEvent: Codable, Hashable, Identifiable, Sendable {
     var notes: String?
     var linkedSheetName: String?
     var sourceICSUID: String?
+    /// True for estimated Tripos exam placeholders until the student edits or confirms them.
+    var isEstimated: Bool
 
     init(
         id: UUID = UUID(),
@@ -68,7 +70,8 @@ struct ScheduleEvent: Codable, Hashable, Identifiable, Sendable {
         location: String? = nil,
         notes: String? = nil,
         linkedSheetName: String? = nil,
-        sourceICSUID: String? = nil
+        sourceICSUID: String? = nil,
+        isEstimated: Bool = false
     ) {
         self.id = id
         self.kind = kind
@@ -80,11 +83,53 @@ struct ScheduleEvent: Codable, Hashable, Identifiable, Sendable {
         self.notes = Self.cleanedOptional(notes)
         self.linkedSheetName = Self.cleanedOptional(linkedSheetName)
         self.sourceICSUID = Self.cleanedOptional(sourceICSUID)
+        self.isEstimated = isEstimated
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, title, courseID, start, end, location, notes, linkedSheetName, sourceICSUID, isEstimated
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        kind = try c.decode(ScheduleEventKind.self, forKey: .kind)
+        title = try c.decode(String.self, forKey: .title)
+        courseID = try c.decodeIfPresent(UUID.self, forKey: .courseID)
+        start = try c.decode(Date.self, forKey: .start)
+        let decodedEnd = try c.decode(Date.self, forKey: .end)
+        end = decodedEnd >= start ? decodedEnd : start.addingTimeInterval(kind.defaultDuration)
+        location = Self.cleanedOptional(try c.decodeIfPresent(String.self, forKey: .location))
+        notes = Self.cleanedOptional(try c.decodeIfPresent(String.self, forKey: .notes))
+        linkedSheetName = Self.cleanedOptional(try c.decodeIfPresent(String.self, forKey: .linkedSheetName))
+        sourceICSUID = Self.cleanedOptional(try c.decodeIfPresent(String.self, forKey: .sourceICSUID))
+        isEstimated = try c.decodeIfPresent(Bool.self, forKey: .isEstimated) ?? false
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(title, forKey: .title)
+        try c.encodeIfPresent(courseID, forKey: .courseID)
+        try c.encode(start, forKey: .start)
+        try c.encode(end, forKey: .end)
+        try c.encodeIfPresent(location, forKey: .location)
+        try c.encodeIfPresent(notes, forKey: .notes)
+        try c.encodeIfPresent(linkedSheetName, forKey: .linkedSheetName)
+        try c.encodeIfPresent(sourceICSUID, forKey: .sourceICSUID)
+        if isEstimated {
+            try c.encode(true, forKey: .isEstimated)
+        }
     }
 
     var duration: TimeInterval { max(0, end.timeIntervalSince(start)) }
 
-    var isImported: Bool { sourceICSUID != nil }
+    /// Imported from an `.ics` / `.ical` lecture feed (excluding synthetic estimated-exam UIDs).
+    var isImported: Bool {
+        guard let uid = sourceICSUID else { return false }
+        return !uid.hasPrefix("estimated-tripos-")
+    }
 
     func startDay(in calendar: Calendar = .current) -> CalendarDate {
         CalendarDate(start, calendar: calendar)
@@ -111,32 +156,84 @@ struct ScheduleEvent: Codable, Hashable, Identifiable, Sendable {
 }
 
 /// `schedule.json` at the root of the library folder.
+/// Subscribed `.ical` URLs live ONLY in `<libraryRoot>/schedule.json` (never committed to git).
 struct ScheduleStoreFile: Codable, Hashable, Sendable {
     static let currentVersion = 1
 
     var version: Int
     var events: [ScheduleEvent]
+    var icalURLs: [String]
     var updatedAt: Date
 
-    init(version: Int = ScheduleStoreFile.currentVersion, events: [ScheduleEvent] = [], updatedAt: Date = Date()) {
+    init(
+        version: Int = ScheduleStoreFile.currentVersion,
+        events: [ScheduleEvent] = [],
+        icalURLs: [String] = [],
+        updatedAt: Date = Date()
+    ) {
         self.version = version
         self.events = events
+        self.icalURLs = Self.deduplicatedURLs(icalURLs)
         self.updatedAt = updatedAt
     }
 
     enum CodingKeys: String, CodingKey {
-        case version, events, updatedAt
+        case version, events, icalURLs, updatedAt
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         version = try c.decodeIfPresent(Int.self, forKey: .version) ?? Self.currentVersion
         events = try c.decodeIfPresent([ScheduleEvent].self, forKey: .events) ?? []
+        let rawURLs = try c.decodeIfPresent([String].self, forKey: .icalURLs) ?? []
+        icalURLs = Self.deduplicatedURLs(rawURLs)
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(version, forKey: .version)
+        try c.encode(events, forKey: .events)
+        if !icalURLs.isEmpty {
+            try c.encode(icalURLs, forKey: .icalURLs)
+        }
+        try c.encode(updatedAt, forKey: .updatedAt)
+    }
+
+    /// Normalizes a user-pasted `.ical` subscription URL (`webcal://` -> `https://`, validates host).
+    static func normalizedICalURL(_ raw: String) -> String? {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("webcal://") {
+            trimmed = "https://" + trimmed.dropFirst("webcal://".count)
+        } else if lower.hasPrefix("webcals://") {
+            trimmed = "https://" + trimmed.dropFirst("webcals://".count)
+        }
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              let host = url.host, !host.isEmpty else {
+            return nil
+        }
+        return url.absoluteString
+    }
+
+    static func deduplicatedURLs(_ urls: [String]) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for raw in urls {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if seen.insert(trimmed).inserted {
+                out.append(trimmed)
+            }
+        }
+        return out
     }
 }
 
-/// Summary shown to the user after importing an `.ics` file.
+/// Summary shown to the user after importing an `.ics` file or refreshing `.ical` URL subscriptions.
 struct ICSImportSummary: Hashable, Sendable {
     var importedCount: Int
     var addedCount: Int
@@ -167,7 +264,7 @@ struct ICSImportSummary: Hashable, Sendable {
     }
 }
 
-/// Merges two `ScheduleStoreFile` copies (e.g. an iCloud conflict copy) without losing manual events.
+/// Merges two `ScheduleStoreFile` copies (e.g. an iCloud conflict copy) without losing manual events or `.ical` URLs.
 enum ScheduleMerge {
     static func merge(_ primary: ScheduleStoreFile, _ other: ScheduleStoreFile) -> ScheduleStoreFile {
         let newer = primary.updatedAt >= other.updatedAt ? primary : other
@@ -192,10 +289,12 @@ enum ScheduleMerge {
             }
         }
 
+        let mergedURLs = ScheduleStoreFile.deduplicatedURLs(newer.icalURLs + older.icalURLs)
         let sorted = sortEvents(Array(byID.values))
         return ScheduleStoreFile(
             version: max(primary.version, other.version),
             events: sorted,
+            icalURLs: mergedURLs,
             updatedAt: max(primary.updatedAt, other.updatedAt)
         )
     }
