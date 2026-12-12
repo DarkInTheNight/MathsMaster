@@ -64,6 +64,23 @@ struct SearchIndexHit: Hashable, Sendable {
     var rank: Double
 }
 
+/// `(file_mtime, file_size)` a PDF was indexed at; an unchanged stamp means the PDF is skipped.
+struct PDFIndexStamp: Hashable, Sendable {
+    var mtime: Double
+    var size: Int64
+}
+
+/// One matching PDF page from the local `pdf_pages` FTS5 table.
+struct PDFPageHit: Hashable, Sendable {
+    var documentID: UUID
+    var courseID: UUID?
+    /// 0-based page index.
+    var pageIndex: Int
+    var snippet: String
+    /// bm25 (more negative = better).
+    var rank: Double
+}
+
 enum LocalIndexCacheError: Error, LocalizedError {
     case openFailed(String)
     case sqlFailed(String)
@@ -164,6 +181,8 @@ final class LocalIndexCache: @unchecked Sendable {
             _ = exec("DELETE FROM documents;")
             _ = exec("DELETE FROM fsrs_snapshots;")
             _ = exec("DELETE FROM search_index;")
+            _ = exec("DELETE FROM pdf_pages;")
+            _ = exec("DELETE FROM pdf_index_meta;")
             _ = exec("COMMIT;")
         }
     }
@@ -278,6 +297,24 @@ final class LocalIndexCache: @unchecked Sendable {
                 title,
                 body,
                 tags,
+                tokenize='unicode61 remove_diacritics 2'
+            );
+            """,
+            // v0.17: per-page PDF full text + (document_id, file_mtime, file_size) stamps so unchanged PDFs are skipped.
+            """
+            CREATE TABLE IF NOT EXISTS pdf_index_meta (
+                document_id TEXT PRIMARY KEY,
+                file_mtime REAL NOT NULL,
+                file_size INTEGER NOT NULL,
+                page_count INTEGER NOT NULL
+            );
+            """,
+            """
+            CREATE VIRTUAL TABLE IF NOT EXISTS pdf_pages USING fts5(
+                document_id UNINDEXED,
+                course_id UNINDEXED,
+                page_index UNINDEXED,
+                body,
                 tokenize='unicode61 remove_diacritics 2'
             );
             """,
@@ -398,6 +435,17 @@ final class LocalIndexCache: @unchecked Sendable {
         queue.sync {
             guard db != nil else { return }
             guard exec("BEGIN IMMEDIATE;") else { return }
+            for sql in [
+                "DELETE FROM pdf_index_meta WHERE document_id IN (SELECT id FROM documents WHERE course_id = ?);",
+                "DELETE FROM pdf_pages WHERE course_id = ?;",
+            ] {
+                var ps: OpaquePointer?
+                if sqlite3_prepare_v2(db, sql, -1, &ps, nil) == SQLITE_OK {
+                    bindText(ps, 1, courseID.uuidString)
+                    _ = sqlite3_step(ps)
+                    sqlite3_finalize(ps)
+                }
+            }
             var stmt: OpaquePointer?
             if sqlite3_prepare_v2(db, "DELETE FROM documents WHERE course_id = ?;", -1, &stmt, nil) == SQLITE_OK {
                 bindText(stmt, 1, courseID.uuidString)
@@ -766,6 +814,118 @@ final class LocalIndexCache: @unchecked Sendable {
                 ))
             }
             return hits
+        }
+    }
+
+    // MARK: PDF page full-text index (v0.17)
+
+    /// The stamp a PDF was last indexed at, or nil if never indexed.
+    func pdfIndexStamp(documentID: UUID) -> PDFIndexStamp? {
+        queue.sync {
+            guard db != nil else { return nil }
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, "SELECT file_mtime, file_size FROM pdf_index_meta WHERE document_id = ?;", -1, &stmt, nil) == SQLITE_OK else { return nil }
+            defer { sqlite3_finalize(stmt) }
+            bindText(stmt, 1, documentID.uuidString)
+            guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+            return PDFIndexStamp(mtime: sqlite3_column_double(stmt, 0), size: sqlite3_column_int64(stmt, 1))
+        }
+    }
+
+    /// Atomically replaces every indexed page of a document and records its stamp. Blank pages are skipped.
+    func replacePDFPages(documentID: UUID, courseID: UUID, stamp: PDFIndexStamp, pages: [String]) {
+        queue.sync {
+            guard db != nil else { return }
+            guard exec("BEGIN IMMEDIATE;") else { return }
+            deletePDFPagesLocked(documentID)
+            var ins: OpaquePointer?
+            if sqlite3_prepare_v2(db, "INSERT INTO pdf_pages (document_id, course_id, page_index, body) VALUES (?, ?, ?, ?);", -1, &ins, nil) == SQLITE_OK {
+                for (i, text) in pages.enumerated() {
+                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty { continue }
+                    sqlite3_reset(ins)
+                    bindText(ins, 1, documentID.uuidString)
+                    bindText(ins, 2, courseID.uuidString)
+                    bindInt64(ins, 3, Int64(i))
+                    bindText(ins, 4, trimmed)
+                    _ = sqlite3_step(ins)
+                }
+                sqlite3_finalize(ins)
+            }
+            var meta: OpaquePointer?
+            if sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO pdf_index_meta (document_id, file_mtime, file_size, page_count) VALUES (?, ?, ?, ?);", -1, &meta, nil) == SQLITE_OK {
+                bindText(meta, 1, documentID.uuidString)
+                bindDouble(meta, 2, stamp.mtime)
+                bindInt64(meta, 3, stamp.size)
+                bindInt64(meta, 4, Int64(pages.count))
+                _ = sqlite3_step(meta)
+                sqlite3_finalize(meta)
+            }
+            _ = exec("COMMIT;")
+        }
+    }
+
+    func removePDFPages(documentID: UUID) {
+        queue.sync {
+            guard db != nil else { return }
+            guard exec("BEGIN IMMEDIATE;") else { return }
+            deletePDFPagesLocked(documentID)
+            _ = exec("COMMIT;")
+        }
+    }
+
+    /// Number of indexed PDF page rows (for the "Reindex" status line).
+    func pdfPageCount() -> Int {
+        queue.sync {
+            guard db != nil else { return 0 }
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM pdf_pages;", -1, &stmt, nil) == SQLITE_OK else { return 0 }
+            defer { sqlite3_finalize(stmt) }
+            return sqlite3_step(stmt) == SQLITE_ROW ? Int(sqlite3_column_int64(stmt, 0)) : 0
+        }
+    }
+
+    /// BM25-ranked full-text search over indexed PDF pages (safe prefix matching, never opens a PDF).
+    func searchPDFPages(_ query: String, limit: Int = 40) -> [PDFPageHit] {
+        guard let ftsQuery = Self.fts5MatchQuery(from: query) else { return [] }
+        return queue.sync {
+            guard db != nil else { return [] }
+            let sql = """
+                SELECT document_id, course_id, page_index, snippet(pdf_pages, 3, '', '', '…', 20), bm25(pdf_pages)
+                FROM pdf_pages
+                WHERE pdf_pages MATCH ?
+                ORDER BY bm25(pdf_pages)
+                LIMIT ?;
+            """
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+            defer { sqlite3_finalize(stmt) }
+            bindText(stmt, 1, ftsQuery)
+            bindInt64(stmt, 2, Int64(max(1, limit)))
+            var hits: [PDFPageHit] = []
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                guard let idStr = colString(stmt, 0), let docID = UUID(uuidString: idStr),
+                      let page = colInt64(stmt, 2) else { continue }
+                hits.append(PDFPageHit(
+                    documentID: docID,
+                    courseID: colString(stmt, 1).flatMap(UUID.init(uuidString:)),
+                    pageIndex: Int(page),
+                    snippet: colString(stmt, 3) ?? "",
+                    rank: colDouble(stmt, 4) ?? 0
+                ))
+            }
+            return hits
+        }
+    }
+
+    private func deletePDFPagesLocked(_ documentID: UUID) {
+        for sql in ["DELETE FROM pdf_pages WHERE document_id = ?;", "DELETE FROM pdf_index_meta WHERE document_id = ?;"] {
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+                bindText(stmt, 1, documentID.uuidString)
+                _ = sqlite3_step(stmt)
+                sqlite3_finalize(stmt)
+            }
         }
     }
 

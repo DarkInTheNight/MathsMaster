@@ -282,6 +282,7 @@ enum UnifiedSearch {
         filter: UnifiedSearchFilter = .all,
         index: UnifiedSearchIndex,
         ftsHits: [SearchIndexHit] = [],
+        pdfPageHits: [PDFPageHit] = [],
         limit: Int = defaultRenderLimit
     ) -> UnifiedSearchResponse {
         let tokens = queryTokens(from: query)
@@ -306,6 +307,7 @@ enum UnifiedSearch {
             case card(UnifiedSearchIndex.IndexedCard)
             case document(UnifiedSearchIndex.IndexedDocument)
             case outline(UnifiedSearchIndex.IndexedDocument, UnifiedSearchIndex.IndexedOutline)
+            case pdfPage(UnifiedSearchIndex.IndexedDocument, PDFPageHit)
         }
 
         struct Candidate {
@@ -316,6 +318,7 @@ enum UnifiedSearch {
         }
 
         var candidates: [Candidate] = []
+        var outlinePages = Set<String>()
         var counts: [UnifiedSearchFilter: Int] = [
             .all: 0,
             .cards: 0,
@@ -373,6 +376,7 @@ enum UnifiedSearch {
                       tokens.contains(where: { entry.headingNorm.contains($0) }) else { continue }
                 counts[.all, default: 0] += 1
                 counts[bucket, default: 0] += 1
+                outlinePages.insert("\(doc.id.uuidString)-\(entry.page)")
                 if includeInFilter {
                     let score = 20.0 + fieldScore(normalizedQuery: normalizedQuery, tokens: tokens, field: entry.headingNorm, exactWeight: 110, prefixWeight: 75, tokenWeight: 24)
                     candidates.append(Candidate(
@@ -382,6 +386,25 @@ enum UnifiedSearch {
                         score: score
                     ))
                 }
+            }
+        }
+
+        // 3. Full-text PDF page hits from the local `pdf_pages` FTS5 table (already ranked/deduped here).
+        if !pdfPageHits.isEmpty {
+            let docsByID = Dictionary(index.documents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            for hit in rankPDFPageHits(pdfPageHits) {
+                guard let doc = docsByID[hit.documentID],
+                      !outlinePages.contains("\(doc.id.uuidString)-\(hit.pageIndex)") else { continue }
+                let bucket: UnifiedSearchFilter = (doc.kind == .pastPaper) ? .pastPapers : .notesAndSheets
+                counts[.all, default: 0] += 1
+                counts[bucket, default: 0] += 1
+                guard filter == .all || filter == bucket else { continue }
+                candidates.append(Candidate(
+                    payload: .pdfPage(doc, hit),
+                    filterBucket: bucket,
+                    sortTitle: "\(doc.title) \(hit.pageIndex)",
+                    score: 22.0 + min(25.0, abs(hit.rank) * 2.5)
+                ))
             }
         }
 
@@ -434,6 +457,18 @@ enum UnifiedSearch {
                     snippet: "Jump directly to page \(entry.page + 1) in \(doc.title)",
                     score: cand.score
                 )
+            case .pdfPage(let doc, let hit):
+                let snippet = hit.snippet.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+                return UnifiedSearchResult(
+                    id: "pdf-\(doc.id.uuidString)-\(hit.pageIndex)",
+                    kind: .document(documentID: doc.id, documentKind: doc.kind, pageIndex: hit.pageIndex, badge: "p. \(hit.pageIndex + 1)"),
+                    courseID: doc.courseID,
+                    courseName: doc.courseName,
+                    title: doc.title,
+                    subtitle: "p. \(hit.pageIndex + 1) · \(doc.kind.displayName)" + (doc.courseName.isEmpty ? "" : " · \(doc.courseName)"),
+                    snippet: snippet,
+                    score: cand.score
+                )
             }
         }
 
@@ -453,6 +488,29 @@ enum UnifiedSearch {
     ) -> [UnifiedSearchResult] {
         let index = UnifiedSearchIndex.build(cards: cards, documents: documents, courseNames: courseNames)
         return search(query: query, filter: filter, index: index, ftsHits: ftsHits, limit: limit).results
+    }
+
+    /// Dedupes PDF page hits by (document, page) keeping the best bm25 rank, sorts best-first, and caps
+    /// the number of pages surfaced per document so one long PDF cannot flood the results.
+    static func rankPDFPageHits(_ hits: [PDFPageHit], perDocumentLimit: Int = 3) -> [PDFPageHit] {
+        var best: [String: PDFPageHit] = [:]
+        for hit in hits {
+            let key = "\(hit.documentID.uuidString)-\(hit.pageIndex)"
+            if let existing = best[key], existing.rank <= hit.rank { continue }
+            best[key] = hit
+        }
+        let sorted = best.values.sorted { lhs, rhs in
+            if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
+            if lhs.documentID != rhs.documentID { return lhs.documentID.uuidString < rhs.documentID.uuidString }
+            return lhs.pageIndex < rhs.pageIndex
+        }
+        var perDoc: [UUID: Int] = [:]
+        return sorted.filter { hit in
+            let n = perDoc[hit.documentID, default: 0]
+            guard n < perDocumentLimit else { return false }
+            perDoc[hit.documentID] = n + 1
+            return true
+        }
     }
 
     private static func matchesAllTokens(_ tokens: [String], in text: String) -> Bool {

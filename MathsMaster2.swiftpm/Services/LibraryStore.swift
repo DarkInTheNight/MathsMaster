@@ -53,6 +53,7 @@ final class LibraryStore {
     /// Disposable local SQLite3 index cache (Application Support/MathsMasterCache/, never synced to iCloud).
     @ObservationIgnored private(set) var indexCache: LocalIndexCache?
 
+    @ObservationIgnored private var pdfIndexTask: Task<Void, Never>?
     @ObservationIgnored private let location = LibraryLocation()
     @ObservationIgnored private let recentsKey = "recentLocations"
     @ObservationIgnored private var libraryManifestDiskMtime: Date?
@@ -104,6 +105,7 @@ final class LibraryStore {
     func forgetFolder() {
         location.forget()
         VPSConnection.shared.detachLibrary()
+        pdfIndexTask?.cancel()
         indexCache?.close()
         indexCache = nil
         libraryManifestDiskMtime = nil
@@ -118,6 +120,7 @@ final class LibraryStore {
 
     func open(_ root: URL) async {
         phase = .loading
+        pdfIndexTask?.cancel()
         indexCache?.close()
         indexCache = nil
         documentDiskMtimes = [:]
@@ -355,6 +358,20 @@ final class LibraryStore {
         }
     }
 
+    /// v0.17: (re)starts the low-priority background PDF full-text indexer. Debounced so a library-wide rescan
+    /// (or several imports in a row) coalesces into one pass; unchanged PDFs are skipped via (mtime, size) stamps.
+    func schedulePDFIndexing() {
+        guard let cache = indexCache else { return }
+        pdfIndexTask?.cancel()
+        let jobs = PDFPageIndexer.jobs(from: documentsByCourse.values.flatMap { $0 })
+        guard !jobs.isEmpty else { return }
+        pdfIndexTask = Task.detached(priority: .utility) {
+            try? await Task.sleep(for: .milliseconds(1_500))
+            guard !Task.isCancelled else { return }
+            await PDFPageIndexer.indexPending(jobs, cache: cache)
+        }
+    }
+
     /// Re-reads one course folder. PDFs without a sidecar (e.g. added in the Files app) get one.
     /// Reuses cached `LocalIndexCache` rows when `document.json`'s mtime/size is unchanged and no conflict copies exist.
     func rescan(_ course: Course) async {
@@ -411,6 +428,7 @@ final class LibraryStore {
         }
         documentsByCourse[course.id] = found.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         indexCache?.replaceDocuments(cacheRecords, forCourse: course.id)
+        schedulePDFIndexing()
     }
 
     private func summaryForPDF(

@@ -527,6 +527,41 @@ struct VPSClient: Sendable {
         )
     }
 
+    /// `POST /v1/search/semantic`: "Ask AI to find it" over cards, PDF pages and the Tripos bank.
+    /// `includeLockedMocks` is `false` unless the caller explicitly opts in.
+    func semanticSearch(
+        query: String,
+        courseId: String? = nil,
+        filter: String = "all",
+        includeLockedMocks: Bool = false,
+        limit: Int = 12,
+        timeout: TimeInterval = 60
+    ) async throws -> VPSSemanticSearchResponse {
+        let payload = VPSSemanticSearchRequest(
+            query: String(query.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_000)),
+            courseId: courseId,
+            filter: filter,
+            includeLockedMocks: includeLockedMocks,
+            limit: min(max(1, limit), 50)
+        )
+        return try await json(
+            VPSSemanticSearchResponse.self, "POST", "/v1/search/semantic",
+            body: .data(try JSONCoding.encode(payload, pretty: false)),
+            headers: ["Content-Type": "application/json"],
+            timeout: timeout
+        )
+    }
+
+    /// `POST /v1/search/reindex`: incrementally refreshes the VPS FTS5 index over the mirrored library.
+    func reindexSearch(timeout: TimeInterval = 120) async throws -> VPSSearchReindexResponse {
+        try await json(
+            VPSSearchReindexResponse.self, "POST", "/v1/search/reindex",
+            body: .data(Data("{}".utf8)),
+            headers: ["Content-Type": "application/json"],
+            timeout: timeout
+        )
+    }
+
     private static func cleanOptional(_ value: String?, maxLength: Int) -> String? {
         guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
             return nil
