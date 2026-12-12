@@ -23,6 +23,8 @@ from .claude.runner import ClaudeRunner, FakeRunner, RunnerRouter
 from .claude.scan import PdfTools
 from .claude.threads import ThreadManager
 from .claude.workspace import GUIDELINES_REL, ClaudeRequestError, Workspaces
+from .search_index import SearchIndex
+from .semantic import SearchError, SemanticSearch
 from .coaching import CoachingAssistant, CoachingError
 from .config import Settings
 from .gcal import GcalError, GcalSync
@@ -333,6 +335,14 @@ class AudioTranscribeIn(BaseModel):
     contextHint: Optional[str] = Field(None, max_length=1000, description="Optional domain hint (e.g. course name, schedule, search)")
 
 
+class SemanticSearchIn(BaseModel):
+    query: str = Field(..., min_length=1, max_length=2000, description="The student's vague natural-language description")
+    courseId: Optional[str] = Field(None, max_length=64, description="Restrict to one course")
+    filter: Literal["all", "cards", "notesAndSheets", "pastPapers"] = "all"
+    includeLockedMocks: bool = Field(False, description="Include mockLocked past papers (default years 2024-2026)")
+    limit: int = Field(12, ge=1, le=30)
+
+
 class ScheduleCourseIn(BaseModel):
     id: str = Field(..., min_length=1, max_length=128)
     name: str = Field(..., min_length=1, max_length=200)
@@ -414,6 +424,8 @@ def create_app(
     sheets = SheetDetector(settings, router)
     study = StudyAssistant(settings, router, solutions=solutions)
     coaching = CoachingAssistant(settings, router)
+    search_index = SearchIndex(settings.mirror_dir, settings.search_index_path)
+    semantic = SemanticSearch(settings, router, search_index)
     audio = AudioTranscriber(settings, router)
     schedule = ScheduleAssistant(settings, router)
     supervisions = SupervisionsStore(settings.supervisions_path, settings.calendar_token_path)
@@ -462,6 +474,7 @@ def create_app(
     app.state.sheets = sheets
     app.state.study = study
     app.state.coaching = coaching
+    app.state.semantic = semantic
     app.state.audio = audio
     app.state.schedule = schedule
     app.state.supervisions = supervisions
@@ -506,6 +519,10 @@ def create_app(
 
     @app.exception_handler(CoachingError)
     async def _coaching_error(_req, exc: CoachingError):
+        return _err(exc.status, exc.code, exc.message)
+
+    @app.exception_handler(SearchError)
+    async def _search_error(_req, exc: SearchError):
         return _err(exc.status, exc.code, exc.message)
 
     @app.exception_handler(OutlineError)
@@ -902,6 +919,20 @@ def create_app(
             data=body.data,
             context_hint=body.contextHint,
         )
+
+    # ------------------------------------------------------------------ search
+    @app.post("/v1/search/semantic", tags=["search"],
+              summary="Ask AI to find it: FTS5 recall over cards, PDF pages and past papers + AI rerank")
+    async def search_semantic(body: SemanticSearchIn, dev: Device = Depends(device)):
+        return await semantic.search(
+            query=body.query, course_id=body.courseId, filter=body.filter,
+            include_locked_mocks=body.includeLockedMocks, limit=body.limit,
+        )
+
+    @app.post("/v1/search/reindex", tags=["search"],
+              summary="Incrementally update the full-text SQLite FTS5 index of the mirrored library")
+    async def search_reindex(dev: Device = Depends(device)):
+        return await semantic.reindex()
 
     # ------------------------------------------------------------------ schedule & calendar
     @app.post("/v1/schedule/apply-natural", tags=["schedule"],

@@ -536,6 +536,25 @@ Response:
 }
 ```
 
+## Full-text & "Ask AI to find it" search
+
+A disposable SQLite FTS5 index (`<data>/cache/search-index.sqlite3`, never synced) covers every non-deleted card, the text of every lecture-notes / example-sheet / past-paper PDF page in the mirror (0-based `pageIndex`; re-parsed only when a PDF's mtime/size changes) and the Tripos bank (`Past papers/tripos-bank.json`). It is built lazily on first search and refreshed after uploads.
+
+### `POST /v1/search/semantic`
+
+```json
+{"query": "that problem integrating around a keyhole contour with a branch cut", "courseId": null,
+ "filter": "all", "includeLockedMocks": false, "limit": 12}
+```
+
+`filter` is `all | cards | notesAndSheets | pastPapers`. Pipeline: AI query expansion (fast lane, `agy` → `claude` fallback) → FTS5/BM25 recall of up to ~36 candidates → AI rerank with a one-sentence `whyItMatches` and `confidence`. Only candidate ids can be returned; if the AI is unavailable the top BM25 hits are returned. `mockLocked` questions and past-paper pages (years 2024+) are never returned unless `includeLockedMocks` is true.
+
+Response: `{query, expandedTerms[], summary, hits[{id, kind: card|documentPage|pastPaperQuestion, courseId, courseName, documentId, documentKind, cardId, questionId, pageIndex, title, subtitle, snippet, whyItMatches, confidence}], indexedStats{cards, pdfPages, pastPaperQuestions}}`.
+
+### `POST /v1/search/reindex`
+
+Incrementally updates the index. Response: `{"ok": true, "cards": 412, "pdfPages": 1280, "pastPaperQuestions": 1820}`.
+
 ## Schedule & Google Calendar feed
 
 ### `POST /v1/schedule/apply-natural`
