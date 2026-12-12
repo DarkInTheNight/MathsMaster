@@ -233,7 +233,7 @@ final class MockVPSServer: @unchecked Sendable {
                 VPSSheetDetectedQuestion(number: 2, label: "2*", regions: [VPSSheetDetectedRegion(page: 0, x: 58, y: 250, width: 480, height: 110)]),
             ]
         )
-        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        let data = jsonData(response)
         return Reply(status: 200, body: data)
     }
 
@@ -253,7 +253,7 @@ final class MockVPSServer: @unchecked Sendable {
             summary: "Matched \(min(2, req.cards.count)) cards for \(req.topic).",
             missingConcepts: ["Worked examples"]
         )
-        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        let data = jsonData(response)
         return Reply(status: 200, body: data)
     }
 
@@ -273,7 +273,7 @@ final class MockVPSServer: @unchecked Sendable {
             summary: "Key definitions and theorems needed for \(req.filename).",
             missingConcepts: ["Boundary case lemma"]
         )
-        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        let data = jsonData(response)
         return Reply(status: 200, body: data)
     }
 
@@ -304,7 +304,7 @@ final class MockVPSServer: @unchecked Sendable {
             hintLevel: req.hintLevel,
             referencedCachedSolution: hasCached
         )
-        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        let data = jsonData(response)
         return Reply(status: 200, body: data)
     }
 
@@ -328,7 +328,7 @@ final class MockVPSServer: @unchecked Sendable {
                 questionCount: existing.questionCount,
                 jobId: nil
             )
-            let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+            let data = jsonData(response)
             return Reply(status: 200, body: data)
         }
         counter += 1
@@ -344,7 +344,7 @@ final class MockVPSServer: @unchecked Sendable {
             questionCount: nil,
             jobId: jobId
         )
-        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        let data = jsonData(response)
         return Reply(status: 202, body: data)
     }
 
@@ -379,7 +379,7 @@ final class MockVPSServer: @unchecked Sendable {
                 questions: []
             )
         }
-        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        let data = jsonData(response)
         return Reply(status: 200, body: data)
     }
 
@@ -407,7 +407,7 @@ final class MockVPSServer: @unchecked Sendable {
                 "Level 3: Try the right-shift operator on \\(\\mathbb{R}[x]\\)."
             ]
         )
-        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        let data = jsonData(response)
         return Reply(status: 200, body: data)
     }
 
@@ -429,7 +429,7 @@ final class MockVPSServer: @unchecked Sendable {
             resolvedWeaknessIds: req.targetWeaknessIds,
             newWeaknesses: []
         )
-        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        let data = jsonData(response)
         return Reply(status: 200, body: data)
     }
 
@@ -450,7 +450,7 @@ final class MockVPSServer: @unchecked Sendable {
             source: "bookmarks",
             pageCount: 24
         )
-        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        let data = jsonData(response)
         return Reply(status: 200, body: data)
     }
 
@@ -459,20 +459,27 @@ final class MockVPSServer: @unchecked Sendable {
               req.url.lowercased().hasPrefix("https://") else {
             return error(400, "bad_url", "URL must use https://")
         }
-        let defaultICS = """
-        BEGIN:VCALENDAR\r
-        VERSION:2.0\r
-        BEGIN:VEVENT\r
-        UID:mock-ical-1@cam.ac.uk\r
-        DTSTART:20261012T090000Z\r
-        DTEND:20261012T100000Z\r
-        SUMMARY:Linear Algebra\r
-        LOCATION:MR2\r
-        END:VEVENT\r
-        END:VCALENDAR\r
-        """
-        let response = fetchICalResponse ?? VPSFetchICalResponse(ical: defaultICS, bytes: defaultICS.utf8.count)
-        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        let icsLines: [String] = [
+            "BEGIN:VCALENDAR",
+            "VERSION:2.0",
+            "BEGIN:VEVENT",
+            "UID:mock-ical-1@cam.ac.uk",
+            "DTSTART:20261012T090000Z",
+            "DTEND:20261012T100000Z",
+            "SUMMARY:Linear Algebra",
+            "LOCATION:MR2",
+            "END:VEVENT",
+            "END:VCALENDAR",
+            ""
+        ]
+        let defaultICS: String = icsLines.joined(separator: "\r\n")
+        let response: VPSFetchICalResponse
+        if let custom = fetchICalResponse {
+            response = custom
+        } else {
+            response = VPSFetchICalResponse(ical: defaultICS, bytes: defaultICS.utf8.count)
+        }
+        let data = jsonData(response)
         return Reply(status: 200, body: data)
     }
 
@@ -485,25 +492,29 @@ final class MockVPSServer: @unchecked Sendable {
             return error(400, "bad_request", "instruction must be non-empty")
         }
         lastApplyNaturalRequest = req
-        let response = applyNaturalScheduleResponse ?? VPSScheduleApplyNaturalResponse(
-            provider: "mock",
-            model: "mock-fast",
-            durationMs: 180,
-            summary: "Added Probability Supervision on Thursday 16:00.",
-            operations: [
-                VPSScheduleOperation(
-                    op: .add,
-                    eventId: nil,
-                    title: "Probability Supervision",
-                    courseId: req.courses.first?.id,
-                    start: JSONCoding.parseISODate("2026-12-17T16:00:00Z"),
-                    end: JSONCoding.parseISODate("2026-12-17T17:00:00Z"),
-                    location: "CMS MR4",
-                    notes: "Sheet 3"
-                )
-            ]
-        )
-        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        let response: VPSScheduleApplyNaturalResponse
+        if let custom = applyNaturalScheduleResponse {
+            response = custom
+        } else {
+            let operation = VPSScheduleOperation(
+                op: .add,
+                eventId: nil,
+                title: "Probability Supervision",
+                courseId: req.courses.first?.id,
+                start: JSONCoding.parseISODate("2026-12-17T16:00:00Z"),
+                end: JSONCoding.parseISODate("2026-12-17T17:00:00Z"),
+                location: "CMS MR4",
+                notes: "Sheet 3"
+            )
+            response = VPSScheduleApplyNaturalResponse(
+                provider: "mock",
+                model: "mock-fast",
+                durationMs: 180,
+                summary: "Added Probability Supervision on Thursday 16:00.",
+                operations: [operation]
+            )
+        }
+        let data = jsonData(response)
         return Reply(status: 200, body: data)
     }
 
@@ -521,7 +532,7 @@ final class MockVPSServer: @unchecked Sendable {
             feedPath: "/v1/calendar/supervisions.ics?token=cal_mock_secret",
             updatedAt: JSONCoding.parseISODate("2026-12-11T22:50:00.000Z")
         )
-        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        let data = jsonData(response)
         return Reply(status: 200, body: data)
     }
 
@@ -534,7 +545,7 @@ final class MockVPSServer: @unchecked Sendable {
             eventCount: syncedSupervisions.count,
             updatedAt: syncedSupervisions.isEmpty ? nil : JSONCoding.parseISODate("2026-12-11T22:50:00.000Z")
         )
-        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        let data = jsonData(response)
         return Reply(status: 200, body: data)
     }
 
@@ -544,7 +555,7 @@ final class MockVPSServer: @unchecked Sendable {
             mode: gcalConfigured ? gcalMode : "none",
             calendarName: gcalConfigured ? gcalCalendarName : nil
         )
-        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        let data = jsonData(response)
         return Reply(status: 200, body: data)
     }
 
@@ -553,7 +564,7 @@ final class MockVPSServer: @unchecked Sendable {
             lastGCalSyncSupervisions = req.supervisions
         }
         if let custom = gcalSyncResponse {
-            let data = (try? JSONCoding.encode(custom, pretty: false)) ?? Data("{}".utf8)
+            let data = jsonData(custom)
             return Reply(status: 200, body: data)
         }
         let response: VPSGoogleCalendarSyncResponse
@@ -577,7 +588,7 @@ final class MockVPSServer: @unchecked Sendable {
                 error: "Google Calendar push sync is not configured yet."
             )
         }
-        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        let data = jsonData(response)
         return Reply(status: 200, body: data)
     }
 
@@ -602,7 +613,7 @@ final class MockVPSServer: @unchecked Sendable {
             ],
             indexedStats: VPSSearchIndexedStats(cards: 412, pdfPages: 1280, pastPaperQuestions: 1820)
         )
-        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        let data = jsonData(response)
         return Reply(status: 200, body: data)
     }
 
@@ -615,13 +626,18 @@ final class MockVPSServer: @unchecked Sendable {
             return error(400, "bad_audio", "Missing audio data.")
         }
         lastTranscribeRequest = req
-        let response = transcribeAudioResponse ?? VPSAudioTranscribeResponse(
-            provider: "mock",
-            model: "mock-voice",
-            durationMs: 220,
-            text: "Move my Probability supo from Tuesday 2pm to Thursday 4pm"
-        )
-        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        let response: VPSAudioTranscribeResponse
+        if let custom = transcribeAudioResponse {
+            response = custom
+        } else {
+            response = VPSAudioTranscribeResponse(
+                provider: "mock",
+                model: "mock-voice",
+                durationMs: 220,
+                text: "Move my Probability supo from Tuesday 2pm to Thursday 4pm"
+            )
+        }
+        let data = jsonData(response)
         return Reply(status: 200, body: data)
     }
 
@@ -806,6 +822,15 @@ final class MockVPSServer: @unchecked Sendable {
 
     private func error(_ status: Int, _ code: String, _ message: String) -> Reply {
         Reply(status: status, body: Data(#"{"error": {"code": "\#(code)", "message": \#(quote(message))}}"#.utf8))
+    }
+
+    /// Encodes a response body, falling back to an empty JSON object.
+    private func jsonData<T: Encodable>(_ value: T) -> Data {
+        do {
+            return try JSONCoding.encode(value, pretty: false)
+        } catch {
+            return Data("{}".utf8)
+        }
     }
 
     private func quote(_ s: String) -> String {
