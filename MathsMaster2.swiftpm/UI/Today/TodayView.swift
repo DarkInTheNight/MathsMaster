@@ -19,8 +19,6 @@ struct TodayView: View {
                     gettingStarted
                 }
 
-                TodayMiniCalendarCard(selection: $selection)
-
                 ReviewHeroCard()
 
                 TodayScheduleFocusCard(selection: $selection)
