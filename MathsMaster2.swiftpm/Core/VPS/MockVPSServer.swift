@@ -73,6 +73,9 @@ final class MockVPSServer: @unchecked Sendable {
     var checkAttemptWeaknesses: [VPSDetectedWeakness] = []
     /// v0.16 mock feature flags & custom responses.
     var voiceTranscribeAvailable = true
+    /// v0.17 semantic search: last request received and an optional canned response.
+    var lastSemanticSearchRequest: VPSSemanticSearchRequest?
+    var semanticSearchResponse: VPSSemanticSearchResponse?
     var scheduleAIAvailable = true
     var supervisionsFeedAvailable = true
     var fetchICalResponse: VPSFetchICalResponse?
@@ -181,6 +184,11 @@ final class MockVPSServer: @unchecked Sendable {
             return calendarGCalStatus()
         case ("POST", ["v1", "calendar", "gcal-sync"]):
             return calendarGCalSync(body)
+        case ("POST", ["v1", "search", "semantic"]):
+            return searchSemantic(body)
+        case ("POST", ["v1", "search", "reindex"]):
+            let data = (try? JSONCoding.encode(VPSSearchReindexResponse(ok: true, cards: 412, pdfPages: 1280, pastPaperQuestions: 1820), pretty: false)) ?? Data("{}".utf8)
+            return Reply(status: 200, body: data)
         case ("POST", ["v1", "audio", "transcribe"]):
             return audioTranscribe(body)
         default: return error(404, "not_found", "No such endpoint.")
@@ -569,6 +577,31 @@ final class MockVPSServer: @unchecked Sendable {
                 error: "Google Calendar push sync is not configured yet."
             )
         }
+        let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
+        return Reply(status: 200, body: data)
+    }
+
+    private func searchSemantic(_ body: Data?) -> Reply {
+        guard let body, let req = try? JSONCoding.decode(VPSSemanticSearchRequest.self, from: body),
+              !req.query.trimmingCharacters(in: .whitespaces).isEmpty else {
+            return error(400, "bad_query", "Missing search query.")
+        }
+        lastSemanticSearchRequest = req
+        let response = semanticSearchResponse ?? VPSSemanticSearchResponse(
+            query: req.query,
+            expandedTerms: ["keyhole contour", "branch cut", "residue theorem"],
+            summary: "",
+            hits: [
+                VPSSemanticSearchHit(
+                    id: "mock-hit-1", kind: "documentPage", courseId: req.courseId, courseName: "Complex Analysis",
+                    documentId: nil, documentKind: "exampleSheet", cardId: nil, questionId: nil, pageIndex: 1,
+                    title: "Example Sheet 3 — Q7", subtitle: "Example Sheet · Complex Analysis · p. 2",
+                    snippet: "Evaluate the integral using a keyhole contour…",
+                    whyItMatches: "Uses a keyhole contour around the branch cut.", confidence: 0.92
+                ),
+            ],
+            indexedStats: VPSSearchIndexedStats(cards: 412, pdfPages: 1280, pastPaperQuestions: 1820)
+        )
         let data = (try? JSONCoding.encode(response, pretty: false)) ?? Data("{}".utf8)
         return Reply(status: 200, body: data)
     }

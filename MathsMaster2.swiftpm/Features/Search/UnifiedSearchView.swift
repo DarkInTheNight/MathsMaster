@@ -13,6 +13,7 @@ import SwiftUI
 struct UnifiedSearchView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(CardStore.self) private var cardStore
+    @Environment(TriposBankStore.self) private var triposBank
     @Environment(\.openRoute) private var openRoute
 
     private static let debounceMilliseconds: Int = 250
@@ -27,6 +28,19 @@ struct UnifiedSearchView: View {
     @State private var preparedIndex: UnifiedSearchIndex?
     @State private var searchTask: Task<Void, Never>?
     @State private var indexTask: Task<Void, Never>?
+
+    // v0.17 "Ask AI to find it"
+    private enum AIState {
+        case idle
+        case loading
+        case loaded(VPSSemanticSearchResponse)
+        case failed(String)
+    }
+    @State private var aiState: AIState = .idle
+    @State private var aiTask: Task<Void, Never>?
+    @State private var includeLockedMocks = false
+    @State private var reindexNote: String?
+    @State private var isReindexing = false
 
     @State private var selectedCard: Card?
     @State private var editingCard: Card?
@@ -57,6 +71,8 @@ struct UnifiedSearchView: View {
             VStack(alignment: .leading, spacing: 18) {
                 searchBar
                 filterBar
+                askAIBar
+                aiResultsSection
                 if trimmedQuery.isEmpty {
                     emptyQueryState
                 } else if isSearching && results.isEmpty {
@@ -79,6 +95,7 @@ struct UnifiedSearchView: View {
         }
         .onChange(of: query) { _, _ in
             scheduleDebouncedSearch(immediate: false)
+            if trimmedQuery.isEmpty { resetAI() }
         }
         .onChange(of: filter) { _, _ in
             scheduleDebouncedSearch(immediate: true)
@@ -88,6 +105,8 @@ struct UnifiedSearchView: View {
             searchTask = nil
             indexTask?.cancel()
             indexTask = nil
+            aiTask?.cancel()
+            aiTask = nil
         }
         .sheet(item: $selectedCard) { card in
             SearchCardPreviewSheet(
@@ -202,6 +221,8 @@ struct UnifiedSearchView: View {
 
             // Query only already-indexed FTS5 entries off @MainActor (zero PDF opening on disk).
             let ftsHits = indexCache?.search(q, limit: limit) ?? []
+            // Already-extracted PDF page text (v0.17); the PDFs themselves are never opened here.
+            let pdfHits = indexCache?.searchPDFPages(q, limit: limit * 2) ?? []
             guard !Task.isCancelled else { return }
 
             let response = UnifiedSearch.search(
@@ -209,6 +230,7 @@ struct UnifiedSearchView: View {
                 filter: activeFilter,
                 index: index,
                 ftsHits: ftsHits,
+                pdfPageHits: pdfHits,
                 limit: limit
             )
             guard !Task.isCancelled else { return }
@@ -382,6 +404,354 @@ struct UnifiedSearchView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 }
+                if case .idle = aiState {
+                    Text("Can't remember the exact wording?")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Theme.ink)
+                        .padding(.top, 4)
+                    Button {
+                        askAI()
+                    } label: {
+                        Label("Ask AI to find it", systemImage: "sparkles")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Theme.accent)
+                    .disabled(!VPSConnection.shared.isConfigured)
+                }
+            }
+        }
+    }
+
+    // MARK: Ask AI to find it (v0.17)
+
+    private var aiIsLoading: Bool {
+        if case .loading = aiState { return true }
+        return false
+    }
+
+    private var askAIBar: some View {
+        let configured = VPSConnection.shared.isConfigured
+        return VStack(alignment: .leading, spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    Button {
+                        askAI()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if aiIsLoading {
+                                ProgressView().controlSize(.small).tint(.white)
+                            } else {
+                                Image(systemName: "sparkles")
+                            }
+                            Text(aiIsLoading ? "Asking AI…" : "Ask AI to find it")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .background(
+                            LinearGradient(colors: [Theme.accent, Theme.accent.opacity(0.78)], startPoint: .leading, endPoint: .trailing),
+                            in: Capsule()
+                        )
+                        .foregroundStyle(Color.white)
+                        .opacity(trimmedQuery.isEmpty || !configured ? 0.45 : 1)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(trimmedQuery.isEmpty || aiIsLoading || !configured)
+                    .accessibilityLabel("Ask AI to find it")
+
+                    if filter.includesPastPapers {
+                        Button {
+                            includeLockedMocks.toggle()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: includeLockedMocks ? "lock.open.fill" : "lock.fill")
+                                    .font(.caption)
+                                Text("Include locked 2024–2026 mocks")
+                                    .font(.footnote.weight(includeLockedMocks ? .semibold : .regular))
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 7)
+                            .background(includeLockedMocks ? Theme.accentSoft : Theme.surface, in: Capsule())
+                            .foregroundStyle(includeLockedMocks ? Theme.accent : Theme.ink2)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Include locked mocks")
+                        .accessibilityValue(includeLockedMocks ? "On" : "Off")
+                    }
+
+                    if configured {
+                        Button {
+                            reindexAI()
+                        } label: {
+                            HStack(spacing: 5) {
+                                if isReindexing {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Image(systemName: "arrow.triangle.2.circlepath")
+                                        .font(.caption)
+                                }
+                                Text("Reindex AI search")
+                                    .font(.footnote)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .foregroundStyle(Theme.ink2)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isReindexing)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            if !configured {
+                Text("Connect your server in Settings › Server to let AI find things by meaning.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.ink2)
+            } else if let reindexNote {
+                Text(reindexNote)
+                    .font(.caption)
+                    .foregroundStyle(Theme.ink2)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var aiResultsSection: some View {
+        switch aiState {
+        case .idle:
+            EmptyView()
+        case .loading:
+            Panel {
+                HStack(spacing: 12) {
+                    ProgressView()
+                    Text("AI is searching your cards, notes, sheets and past papers…")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.ink2)
+                }
+            }
+        case .failed(let message):
+            Panel {
+                Label(message, systemImage: "exclamationmark.triangle")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.ink2)
+            }
+        case .loaded(let response):
+            let hits = visibleAIHits(response.hits)
+            VStack(alignment: .leading, spacing: 10) {
+                Label("AI RESULTS", systemImage: "sparkles")
+                    .font(.caption.weight(.bold))
+                    .tracking(0.8)
+                    .foregroundStyle(Theme.accent)
+                if !response.summary.isEmpty {
+                    Text(response.summary)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.ink)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                if !response.expandedTerms.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(response.expandedTerms, id: \.self) { term in
+                                Text(term)
+                                    .font(.caption)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(Theme.surface2, in: Capsule())
+                                    .foregroundStyle(Theme.ink2)
+                            }
+                        }
+                    }
+                }
+                if hits.isEmpty {
+                    Text("AI couldn't find a match. Try describing the idea in different words.")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.ink2)
+                } else {
+                    LazyVStack(spacing: 10) {
+                        ForEach(hits) { hit in
+                            aiHitRow(hit)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Defence in depth: even if a server misbehaves, locked mock questions never show unless opted in.
+    private func visibleAIHits(_ hits: [VPSSemanticSearchHit]) -> [VPSSemanticSearchHit] {
+        guard !includeLockedMocks else { return hits }
+        return hits.filter { hit in
+            guard hit.hitKind == .pastPaperQuestion, let qid = hit.questionId,
+                  let located = locateQuestion(qid) else { return true }
+            return !triposBank.isMockLocked(located.paper)
+        }
+    }
+
+    private func locateQuestion(_ questionID: String) -> (paper: TriposPaper, question: TriposQuestion)? {
+        for paper in triposBank.papers {
+            if let q = paper.questions.first(where: { $0.id == questionID }) { return (paper, q) }
+        }
+        return nil
+    }
+
+    private func aiHitRow(_ hit: VPSSemanticSearchHit) -> some View {
+        let course = hit.courseId.flatMap(UUID.init(uuidString:)).flatMap { library.manifest.course($0) }
+        let tint = course?.colour.color ?? Theme.accent
+        let symbol: String = {
+            switch hit.hitKind {
+            case .card: return "rectangle.on.rectangle.angled"
+            case .documentPage: return "doc.text.magnifyingglass"
+            case .pastPaperQuestion: return "graduationcap"
+            case .unknown: return "sparkle.magnifyingglass"
+            }
+        }()
+        return Button {
+            activateAI(hit)
+        } label: {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: symbol)
+                    .font(.title3)
+                    .foregroundStyle(tint)
+                    .frame(width: 28, alignment: .center)
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 8) {
+                        Text(hit.title)
+                            .font(.headline)
+                            .foregroundStyle(Theme.ink)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 4)
+                        if let badge = hit.pageBadge {
+                            Text(badge)
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Theme.surface2, in: Capsule())
+                                .foregroundStyle(Theme.ink2)
+                        }
+                    }
+                    if let subtitle = hit.subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(tint)
+                            .lineLimit(1)
+                    }
+                    if let snippet = hit.snippet, !snippet.isEmpty {
+                        Text(snippet)
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.ink2)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                    if let why = hit.whyItMatches, !why.isEmpty {
+                        Label {
+                            Text(why)
+                                .font(.footnote.weight(.medium))
+                                .multilineTextAlignment(.leading)
+                        } icon: {
+                            Image(systemName: "sparkles").font(.caption)
+                        }
+                        .foregroundStyle(Theme.accent)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.ink2.opacity(0.6))
+                    .padding(.top, 6)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .shadow(color: .black.opacity(0.04), radius: 5, y: 2)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func resetAI() {
+        aiTask?.cancel()
+        aiTask = nil
+        aiState = .idle
+    }
+
+    private func askAI() {
+        let q = trimmedQuery
+        guard !q.isEmpty, !aiIsLoading else { return }
+        let client: VPSClient
+        do {
+            client = try VPSConnection.shared.makeClient()
+        } catch {
+            aiState = .failed("Connect your server in Settings › Server to use AI search.")
+            return
+        }
+        let wireFilter = filter.semanticWireValue
+        let locked = includeLockedMocks && filter.includesPastPapers
+        aiState = .loading
+        aiTask?.cancel()
+        aiTask = Task {
+            do {
+                let response = try await client.semanticSearch(query: q, filter: wireFilter, includeLockedMocks: locked)
+                guard !Task.isCancelled else { return }
+                aiState = .loaded(response)
+            } catch {
+                guard !Task.isCancelled else { return }
+                aiState = .failed("AI search isn't available right now. Local search still works. (\(error.localizedDescription))")
+            }
+        }
+    }
+
+    private func reindexAI() {
+        guard !isReindexing, let client = try? VPSConnection.shared.makeClient() else { return }
+        isReindexing = true
+        reindexNote = nil
+        Task {
+            defer { isReindexing = false }
+            do {
+                let r = try await client.reindexSearch()
+                reindexNote = "AI index updated: \(r.cards) cards · \(r.pdfPages) PDF pages · \(r.pastPaperQuestions) past-paper questions."
+            } catch {
+                reindexNote = "Couldn't reindex AI search: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func activateAI(_ hit: VPSSemanticSearchHit) {
+        switch hit.hitKind {
+        case .card:
+            if let id = hit.cardUUID, let card = cardStore.card(id: id) {
+                selectedCard = card
+            }
+        case .documentPage, .unknown:
+            guard let id = hit.documentUUID, let doc = library.document(id) else { return }
+            if let pageIndex = hit.pageIndex {
+                openRoute(.documentPage(doc, pageID: nil, pageIndex: pageIndex))
+            } else {
+                openRoute(.document(doc))
+            }
+        case .pastPaperQuestion:
+            if let id = hit.documentUUID, let doc = library.document(id) {
+                if let pageIndex = hit.pageIndex {
+                    openRoute(.documentPage(doc, pageID: nil, pageIndex: pageIndex))
+                } else {
+                    openRoute(.document(doc))
+                }
+                return
+            }
+            guard let qid = hit.questionId, let located = locateQuestion(qid) else { return }
+            Task {
+                guard let doc = await triposBank.prepareDocument(for: located.paper, question: located.question, preferredCourseID: nil, library: library) else { return }
+                let context = TriposEditorContext(
+                    paperID: located.paper.id,
+                    questionID: located.question.id,
+                    initialPageIndex: located.question.pageStartZeroBased,
+                    isFullMock: false
+                )
+                openRoute(.triposPaper(doc, initialQuestion: located.question.questionNumber, context: context))
             }
         }
     }
