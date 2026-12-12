@@ -6,6 +6,8 @@ enum ICSParser {
     static let maxOccurrencesPerRule = 400
     /// Default expansion horizon (weeks) when an RRULE has neither `COUNT` nor `UNTIL`.
     static let defaultUnboundedWeeks = 52
+    /// Upper bound for one event's length (a garbled DTEND/DURATION must not produce year-10000 calendar dates).
+    static let maxEventDuration: TimeInterval = 366 * 86_400
 
     private struct RawProperty {
         var name: String
@@ -609,10 +611,10 @@ enum ICSParser {
     private static func resolveDuration(raw: RawEvent, startParsed: ParsedDate, defaultTimeZone: TimeZone) -> TimeInterval {
         if let endProp = raw.dtEnd, let endParsed = parseDate(endProp, defaultTimeZone: defaultTimeZone) {
             let delta = endParsed.date.timeIntervalSince(startParsed.date)
-            if delta > 0 { return delta }
+            if delta > 0 { return min(delta, maxEventDuration) }
         }
         if let durStr = raw.duration, let dur = parseDuration(durStr), dur > 0 {
-            return dur
+            return min(dur, maxEventDuration)
         }
         return startParsed.isAllDay ? 86_400 : 3600
     }
@@ -658,7 +660,8 @@ enum ICSParser {
         }
 
         guard let freq = parts["FREQ"] else { return [dtStart.date] }
-        let interval = max(1, parts["INTERVAL"].flatMap(Int.init) ?? 1)
+        // Clamped: a hostile/garbled INTERVAL (e.g. 9223372036854775807) would overflow the arithmetic below and trap.
+        let interval = min(max(1, parts["INTERVAL"].flatMap(Int.init) ?? 1), 104)
         let countLimit = parts["COUNT"].flatMap(Int.init).map { min(max($0, 0), maxOccurrencesPerRule) }
         let untilDate: Date? = parts["UNTIL"].flatMap { rawUntil in
             guard let parsed = parseDateValue(rawUntil, timeZone: dtStart.timeZone) else { return nil }

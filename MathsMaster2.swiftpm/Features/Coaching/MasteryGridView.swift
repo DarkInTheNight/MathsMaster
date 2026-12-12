@@ -13,7 +13,7 @@ struct MasteryGridView: View {
     ]
 
     private var snapshot: MasteryGridSnapshot {
-        let coursesByID = Dictionary(uniqueKeysWithValues: library.manifest.courses.map { ($0.id, $0) })
+        let coursesByID = Dictionary(safePairs: library.manifest.courses.map { ($0.id, $0) })
         let inputs: [MasteryDocumentInput] = library.allDocuments.compactMap { doc in
             guard doc.kind.isQuestionDocument,
                   let course = coursesByID[doc.courseID],

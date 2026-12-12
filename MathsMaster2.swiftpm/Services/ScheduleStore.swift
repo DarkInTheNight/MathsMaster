@@ -200,7 +200,10 @@ final class ScheduleStore {
         for urlString in icalURLs {
             do {
                 let data = try await fetchICalPayload(urlString: urlString)
-                let parsed = ICSParser.parse(data: data, courses: courses)
+                // Parsing a full-year Cambridge timetable (hundreds of recurring events) must not stall the main thread.
+                let parsed = await Task.detached(priority: .userInitiated) {
+                    ICSParser.parse(data: data, courses: courses)
+                }.value
                 allParsed.append(contentsOf: parsed)
             } catch {
                 failedCount += 1
@@ -450,7 +453,9 @@ final class ScheduleStore {
             return nil
         }
 
-        let parsed = ICSParser.parse(data: data, courses: courses)
+        let parsed = await Task.detached(priority: .userInitiated) {
+            ICSParser.parse(data: data, courses: courses)
+        }.value
         guard !parsed.isEmpty else {
             lastError = "No calendar events were found in “\(url.lastPathComponent)”."
             return nil

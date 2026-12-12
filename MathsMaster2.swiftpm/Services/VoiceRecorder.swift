@@ -26,6 +26,11 @@ final class VoiceRecorder {
     @ObservationIgnored private var meterTask: Task<Void, Never>?
     @ObservationIgnored private var startedAt: Date?
 
+    static var hasMicrophoneUsageDescription: Bool {
+        guard let text = Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") as? String else { return false }
+        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var isRecording: Bool { state == .recording }
     var isTranscribing: Bool { state == .transcribing }
 
@@ -39,6 +44,14 @@ final class VoiceRecorder {
     func startRecording() async -> Bool {
         guard state == .idle else { return false }
         lastError = nil
+
+        // Without an NSMicrophoneUsageDescription in Info.plist, iOS terminates the app the moment it asks for the
+        // microphone. Package.swift declares `.microphone(purposeString:)`, but if Playgrounds ever rewrites the
+        // project and drops it, show a message instead of crashing.
+        guard Self.hasMicrophoneUsageDescription else {
+            lastError = "Microphone isn't enabled for this build of MathsMaster (missing microphone usage description)."
+            return false
+        }
 
         let granted = await ensureMicrophonePermission()
         guard granted else {
@@ -123,6 +136,9 @@ final class VoiceRecorder {
 
     /// Cancels an active recording and cleans up temporary audio files without calling the server.
     func cancel() {
+        // Called from every `TextEntryField.onDisappear`: do nothing (and never touch AVAudioSession) unless a
+        // recording is actually in progress.
+        guard state == .recording || recorder != nil || recordingURL != nil else { return }
         meterTask?.cancel()
         meterTask = nil
         recorder?.stop()

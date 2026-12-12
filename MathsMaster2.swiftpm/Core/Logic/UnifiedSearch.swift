@@ -472,7 +472,10 @@ enum UnifiedSearch {
             }
         }
 
-        return UnifiedSearchResponse(results: rendered, countsByFilter: counts)
+        // SwiftUI `ForEach` needs unique ids: two outline entries with the same title on one page would collide.
+        var seenIDs = Set<String>()
+        let uniqueRendered = rendered.filter { seenIDs.insert($0.id).inserted }
+        return UnifiedSearchResponse(results: uniqueRendered, countsByFilter: counts)
     }
 
     /// Executes a unified search combining FTS5 hits (if available) with live in-memory LaTeX-normalized

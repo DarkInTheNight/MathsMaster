@@ -262,7 +262,7 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
 
     private func applyLoadedDrawings(_ drawings: [UUID: PKDrawing]) {
         guard !drawings.isEmpty else { return }
-        let indexByID = Dictionary(uniqueKeysWithValues: pageIDs.enumerated().map { ($0.element, $0.offset) })
+        let indexByID = Dictionary(safePairs: pageIDs.enumerated().map { ($0.element, $0.offset) })
         var addition = PKDrawing()
         var mergedIDs = Set<UUID>()
         for (id, pageDrawing) in drawings {

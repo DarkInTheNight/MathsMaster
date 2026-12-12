@@ -156,7 +156,7 @@ struct QuestionEditorSheet: View {
                 let existing = model.layout?.resolvedBands ?? []
                 draftBands = existing
                 draftSource = model.layout?.source ?? .manual
-                originalNumbers = Dictionary(uniqueKeysWithValues: existing.map { ($0.id, $0.number) })
+                originalNumbers = Dictionary(safePairs: existing.map { ($0.id, $0.number) })
                 interactionMode = existing.isEmpty ? .select : .scroll
             }
             .confirmationDialog(

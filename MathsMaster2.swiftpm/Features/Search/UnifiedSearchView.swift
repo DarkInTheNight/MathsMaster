@@ -140,7 +140,7 @@ struct UnifiedSearchView: View {
     // MARK: Non-blocking Background Indexing & Debounced Search
 
     private func makeInputSnapshots() -> (cards: [Card], documents: [SearchableDocument], courseNames: [UUID: String]) {
-        let courseNames = Dictionary(uniqueKeysWithValues: library.manifest.courses.map { ($0.id, $0.name) })
+        let courseNames = Dictionary(safePairs: library.manifest.courses.map { ($0.id, $0.name) })
         let activeIDs = Set(library.manifest.courses.filter { !$0.archived }.map(\.id))
         var docs: [SearchableDocument] = []
         for (courseID, list) in library.documentsByCourse where activeIDs.contains(courseID) {
