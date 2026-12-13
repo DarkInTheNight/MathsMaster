@@ -94,7 +94,7 @@ struct InboxView: View {
         VStack(spacing: 10) {
             Image(systemName: "tray").font(.system(size: 40, weight: .light)).foregroundStyle(Theme.ink2)
             Text("Nothing to triage").font(.title3.bold())
-            Text("Open a course and choose “Make cards with Claude”. The proposed cards, and Claude's notes on your notes, will wait here.")
+            Text("Open a course and choose “Make cards with Antigravity”. The proposed cards, and Antigravity's notes on your notes, will wait here.")
                 .multilineTextAlignment(.center).foregroundStyle(Theme.ink2)
         }
         .frame(maxWidth: .infinity)
@@ -118,7 +118,7 @@ struct InboxView: View {
                     }
                 }
                 if job.checksPassed == false {
-                    Label("Claude's own checks still found problems in some cards. They're marked below.", systemImage: "exclamationmark.triangle")
+                    Label("Antigravity's own checks still found problems in some cards. They're marked below.", systemImage: "exclamationmark.triangle")
                         .font(.caption).foregroundStyle(Theme.hard)
                 }
                 ReportView(job: job, onOpen: { path, page in open(path: path, page: page, courseID: job.courseID) })
@@ -271,7 +271,7 @@ private struct ReportView: View {
     }
 
     private func reportTitle(_ r: InboxReport) -> String {
-        var parts = ["Claude's report"]
+        var parts = ["Antigravity's report"]
         if !r.possibleErrors.isEmpty { parts.append("\(r.possibleErrors.count) possible error\(r.possibleErrors.count == 1 ? "" : "s")") }
         if !r.unclear.isEmpty { parts.append("\(r.unclear.count) unclear") }
         return parts.joined(separator: " · ")

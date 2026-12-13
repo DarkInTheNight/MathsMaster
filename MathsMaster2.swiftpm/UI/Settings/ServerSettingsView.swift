@@ -36,9 +36,9 @@ struct ServerSettingsSection: View {
             .disabled(connection.urlText.trimmingCharacters(in: .whitespaces).isEmpty || !connection.hasToken || connection.testState == .testing)
             statusRows
         } header: {
-            Text("Server (Claude)")
+            Text("Server (Antigravity)")
         } footer: {
-            Text("Your own server runs Claude for cards, explanations and checking attempts, and keeps a copy of your library. Your address and token are stored in this device's Keychain and saved in AI/server-config.json inside your library folder (excluded from server backups) so new builds pick them up automatically. Without a server everything else in the app works as usual.")
+            Text("Your own server runs Antigravity for cards, explanations and checking attempts, and keeps a copy of your library. Your address and token are stored in this device's Keychain and saved in AI/server-config.json inside your library folder (excluded from server backups) so new builds pick them up automatically. Without a server everything else in the app works as usual.")
         }
 
         Section {
@@ -78,13 +78,13 @@ struct ServerSettingsSection: View {
             Label("Connected", systemImage: "checkmark.circle.fill").foregroundStyle(Theme.good)
             LabeledContent("Server version", value: status.version)
             if let name = status.device?.name { LabeledContent("This device is", value: name) }
-            LabeledContent("Claude", value: claudeText(status))
+            LabeledContent("Antigravity", value: claudeText(status))
             LabeledContent("Library on server", value: status.library == true ? "Yes" : "Not yet (back up first)")
             LabeledContent("Card guidelines on server", value: status.guidelines == true ? "Yes" : "Not yet (AI/card-guidelines.md)")
             if let mirror = status.mirror {
                 LabeledContent("Mirror", value: "\(mirror.files ?? 0) files")
             }
-            if let jobs = status.jobs { LabeledContent("Claude jobs", value: "\(jobs.running ?? 0) running, \(jobs.queued ?? 0) queued") }
+            if let jobs = status.jobs { LabeledContent("Antigravity jobs", value: "\(jobs.running ?? 0) running, \(jobs.queued ?? 0) queued") }
         }
     }
 

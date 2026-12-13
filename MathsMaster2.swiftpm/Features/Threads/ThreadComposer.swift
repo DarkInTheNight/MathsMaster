@@ -25,7 +25,7 @@ struct ThreadComposer: View {
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(showInk ? "Hide the writing pad" : "Write with the Pencil")
-                TextEntryField("Ask Claude about this card…", text: $session.draft, multiline: true, minHeight: 56,
+                TextEntryField("Ask Antigravity about this card…", text: $session.draft, multiline: true, minHeight: 56,
                                snippets: [("\\( \\)", "\\(\\)"), ("\\[ \\]", "\\[\\]")],
                                voiceContextHint: "Cambridge mathematics flashcard question, theorem, or proof discussion")
                     .padding(.horizontal, 10).padding(.vertical, 4)
@@ -85,7 +85,7 @@ struct ThreadComposer: View {
                     .disabled(ink.strokes.isEmpty || session.transcribing || !session.availability.canSend)
             }
             if let error = session.transcribeError { Text(error).font(.footnote).foregroundStyle(Theme.again) }
-            Text("Send it as it is (Claude reads the image), or read it into text first to check and edit it.")
+            Text("Send it as it is (Antigravity reads the image), or read it into text first to check and edit it.")
                 .font(.caption).foregroundStyle(Theme.ink2)
         }
     }

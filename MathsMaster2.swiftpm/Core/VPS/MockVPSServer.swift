@@ -307,7 +307,7 @@ final class MockVPSServer: @unchecked Sendable {
         case 1: return json(jobJSON(id, status: "queued", queuePosition: 1))
         case 2:
             if scannedPDF {
-                return json(jobJSON(id, status: "running", progress: "Pages 25–32 of 66 (part 4 of 9): Asking Claude", scanJSON: Self.scanRunningJSON))
+                return json(jobJSON(id, status: "running", progress: "Pages 25–32 of 66 (part 4 of 9): Asking Antigravity", scanJSON: Self.scanRunningJSON))
             }
             return json(jobJSON(id, status: "running", progress: "Reading course/Lecture notes/LA notes.pdf pp. 55-61"))
         default:

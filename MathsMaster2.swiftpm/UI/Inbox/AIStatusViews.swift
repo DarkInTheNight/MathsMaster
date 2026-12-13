@@ -13,7 +13,7 @@ struct AIReadinessBanner: View {
         case .checking:
             HStack(spacing: 10) { ProgressView(); Text("Checking the server…").foregroundStyle(Theme.ink2) }
         case .ready(let model):
-            Label("Connected · Claude ready" + (model.map { " (\($0))" } ?? ""), systemImage: "checkmark.circle.fill")
+            Label("Connected · Antigravity ready" + (model.map { " (\($0))" } ?? ""), systemImage: "checkmark.circle.fill")
                 .foregroundStyle(Theme.good)
                 .font(.callout)
         default:
@@ -36,7 +36,7 @@ struct AIReadinessBanner: View {
         case .notConfigured: return "Server not connected"
         case .offline: return "Can't reach the server"
         case .unauthorized: return "Server token not accepted"
-        case .claudeSignedOut: return "Claude isn't signed in"
+        case .claudeSignedOut: return "Antigravity isn't signed in"
         case .needsBackup: return "Back up first"
         default: return "Something went wrong"
         }
@@ -90,7 +90,7 @@ struct PendingJobRow: View {
 
     private var detail: String {
         switch item.state {
-        case .waiting: return item.statusLine ?? "Sent to Claude. This can take a few minutes; you can leave the app."
+        case .waiting: return item.statusLine ?? "Sent to Antigravity. This can take a few minutes; you can leave the app."
         case .failed: return item.errorMessage ?? "The job failed."
         case .cancelled: return "Stopped. Tap “Try again” to carry on."
         }

@@ -44,10 +44,10 @@ struct ProposalView: View {
                 }
             }
             if assessment.cardChangedSinceProposal && decision == nil {
-                note("You edited this card after Claude looked at it, so the diff below is against your current text.", systemImage: "info.circle", colour: Theme.hard)
+                note("You edited this card after Antigravity looked at it, so the diff below is against your current text.", systemImage: "info.circle", colour: Theme.hard)
             }
             ForEach(assessment.lintProblems, id: \.self) { note("Format: \($0)", systemImage: "exclamationmark.triangle", colour: Theme.hard) }
-            ForEach(proposal.lint, id: \.self) { note("Claude's own check: \($0)", systemImage: "exclamationmark.triangle", colour: Theme.hard) }
+            ForEach(proposal.lint, id: \.self) { note("Antigravity's own check: \($0)", systemImage: "exclamationmark.triangle", colour: Theme.hard) }
             if assessment.isNewCard { newCardBody } else { diffBody(assessment) }
             if let decision { decided(decision) } else { actions(assessment) }
         }

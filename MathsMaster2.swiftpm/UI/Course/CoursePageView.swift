@@ -47,7 +47,7 @@ struct CoursePageView: View {
                 Button {
                     makeCards = MakeCardsRequest(documentPath: nil)
                 } label: {
-                    Label("Make cards with Claude", systemImage: "sparkles")
+                    Label("Make cards with Antigravity", systemImage: "sparkles")
                 }
                 Button {
                     openRoute(.review(.course(course.id)))
@@ -585,7 +585,7 @@ struct CoursePageView: View {
             Button {
                 makeCards = MakeCardsRequest(documentPath: "\(LibraryLayout.Shelf(kind: paper.kind).rawValue)/\(paper.fileURL.lastPathComponent)")
             } label: {
-                Label("Make cards with Claude", systemImage: "sparkles")
+                Label("Make cards with Antigravity", systemImage: "sparkles")
             }
         }
     }

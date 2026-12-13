@@ -34,13 +34,13 @@ enum AIAvailability: Equatable, Sendable {
         switch self {
         case .notConfigured: return "Server not connected"
         case .checking: return "Checking the server…"
-        case .ready: return "Claude is ready"
+        case .ready: return "Antigravity is ready"
         case .offline: return "Server not reachable"
         case .unauthorized: return "Server token rejected"
-        case .claudeSignedOut: return "Claude isn't signed in"
-        case .claudeLimit: return "Claude usage limit reached"
+        case .claudeSignedOut: return "Antigravity isn't signed in"
+        case .claudeLimit: return "Antigravity usage limit reached"
         case .needsBackup: return "Back up to the server first"
-        case .failed: return "Claude can't be reached"
+        case .failed: return "Antigravity can't be reached"
         }
     }
 
@@ -51,7 +51,7 @@ enum AIAvailability: Equatable, Sendable {
         case .ready: return ""
         case .offline: return VPSError.offline.userMessage
         case .unauthorized: return VPSError.unauthorized("").userMessage
-        case .claudeSignedOut: return "Claude Code isn't signed in on the server. Sign in there (claude /login), then try again."
+        case .claudeSignedOut: return "Antigravity isn't signed in on the server. Sign in there (claude /login), then try again."
         case .claudeLimit: return VPSError.server(status: 429, code: "claude_limit", message: "").userMessage
         case .needsBackup(let detail): return detail
         case .failed(let detail): return detail
@@ -60,7 +60,7 @@ enum AIAvailability: Equatable, Sendable {
 
     static func evaluate(status: VPSStatus) -> AIAvailability {
         if !(status.claude?.available ?? false) { return .claudeSignedOut }
-        if !(status.library ?? false) { return .needsBackup("The server doesn't have your library yet, and Claude reads the course from there. Back up to the server first (Settings › Server).") }
+        if !(status.library ?? false) { return .needsBackup("The server doesn't have your library yet, and Antigravity reads the course from there. Back up to the server first (Settings › Server).") }
         if !(status.guidelines ?? false) { return .needsBackup("AI/card-guidelines.md isn't on the server yet. Add it to your library folder and back up (Settings › Server).") }
         return .ready
     }

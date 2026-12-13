@@ -16,7 +16,7 @@ import PencilKit
 /// - Navigation back-swipe gestures are restricted to fingers while on screen so edge Pencil strokes
 ///   register cleanly.
 @MainActor
-final class AttemptCanvasController: UIViewController, PKCanvasViewDelegate, UIPencilInteractionDelegate {
+final class AttemptCanvasController: UIViewController, PKCanvasViewDelegate, UIPencilInteractionDelegate, UIGestureRecognizerDelegate {
     let canvas = PKCanvasView()
 
     var onDrawingChange: ((_ drawing: PKDrawing, _ canUndo: Bool, _ canRedo: Bool) -> Void)?
@@ -27,6 +27,20 @@ final class AttemptCanvasController: UIViewController, PKCanvasViewDelegate, UIP
     /// Scrollable height so far; only ever grows (see `ScratchpadGeometry.contentHeight`).
     private var contentHeight: CGFloat = 0
     private var isApplyingExternal = false
+    /// Two-finger scroll driver used while fingers draw: PencilKit's own pan recogniser is unreliable with `.anyInput`
+    /// (the draw recogniser wins), so we scroll manually and cancel the in-flight finger stroke.
+    private lazy var twoFingerPan: UIPanGestureRecognizer = {
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handleTwoFingerPan(_:)))
+        pan.minimumNumberOfTouches = 2
+        pan.maximumNumberOfTouches = 2
+        pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        pan.cancelsTouchesInView = true
+        pan.delegate = self
+        return pan
+    }()
+    private var panStartOffsetY: CGFloat = 0
+    private var lastStrokeCount = 0
+    private var lastStrokeAddedAt = Date.distantPast
     private var savedNavGestureTouchTypes: [(UIGestureRecognizer, [NSNumber])] = []
 
     override func loadView() {
@@ -87,6 +101,10 @@ final class AttemptCanvasController: UIViewController, PKCanvasViewDelegate, UIP
         canvas.delaysContentTouches = false
         canvas.panGestureRecognizer.minimumNumberOfTouches = state.panMinimumTouches
         canvas.drawingGestureRecognizer.isEnabled = true
+        if canvas.gestureRecognizers?.contains(twoFingerPan) != true { canvas.addGestureRecognizer(twoFingerPan) }
+        // Finger drawing: our two-finger pan scrolls. Pencil-only: the canvas's own one-finger pan scrolls.
+        twoFingerPan.isEnabled = state.allowsFingerDrawing
+        canvas.panGestureRecognizer.isEnabled = !state.allowsFingerDrawing
 
         switch state.tool {
         case .pen:
@@ -154,10 +172,52 @@ final class AttemptCanvasController: UIViewController, PKCanvasViewDelegate, UIP
         canvas.layer.setNeedsDisplay()
     }
 
+    // MARK: Two-finger scroll
+
+    @objc private func handleTwoFingerPan(_ pan: UIPanGestureRecognizer) {
+        switch pan.state {
+        case .began:
+            // Cancel the stroke the first finger started, and drop any dot it already committed.
+            canvas.drawingGestureRecognizer.isEnabled = false
+            canvas.drawingGestureRecognizer.isEnabled = true
+            discardStrayDot()
+            panStartOffsetY = canvas.contentOffset.y
+        case .changed:
+            let minY = -canvas.contentInset.top
+            let maxY = max(minY, canvas.contentSize.height - canvas.bounds.height + canvas.contentInset.bottom)
+            let y = panStartOffsetY - pan.translation(in: canvas).y
+            canvas.contentOffset = CGPoint(x: 0, y: min(max(y, minY), maxY))
+        case .ended, .cancelled, .failed:
+            discardStrayDot()
+        default: break
+        }
+    }
+
+    /// Removes a tiny stroke added in the last instant (the finger that landed first when two fingers went down to scroll).
+    private func discardStrayDot() {
+        guard Date().timeIntervalSince(lastStrokeAddedAt) < 0.6,
+              let last = canvas.drawing.strokes.last,
+              hypot(last.renderBounds.width, last.renderBounds.height) < 14 else { return }
+        var drawing = canvas.drawing
+        drawing.strokes.removeLast()
+        isApplyingExternal = true
+        canvas.drawing = drawing
+        isApplyingExternal = false
+        lastStrokeCount = drawing.strokes.count
+        notifyChange()
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        g === twoFingerPan
+    }
+
     // MARK: PKCanvasViewDelegate
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
         guard !isApplyingExternal else { return }
+        let count = canvasView.drawing.strokes.count
+        if count > lastStrokeCount { lastStrokeAddedAt = Date() }
+        lastStrokeCount = count
         ensureContentSize()
         notifyChange()
     }

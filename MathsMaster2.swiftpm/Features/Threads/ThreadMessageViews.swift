@@ -134,7 +134,7 @@ struct ThreadLiveView: View {
         VStack(alignment: .leading, spacing: 10) {
             switch session.phase {
             case .sending:
-                HStack(spacing: 8) { ProgressView(); Text("Sending to Claude…").font(.subheadline).foregroundStyle(Theme.ink2) }
+                HStack(spacing: 8) { ProgressView(); Text("Sending to Antigravity…").font(.subheadline).foregroundStyle(Theme.ink2) }
             case .streaming(let reply):
                 VStack(alignment: .leading, spacing: 8) {
                     if !reply.text.isEmpty {
@@ -157,7 +157,7 @@ struct ThreadLiveView: View {
                     }
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text(reply.status ?? (reply.text.isEmpty ? "Claude is thinking…" : "Claude is writing…"))
+                        Text(reply.status ?? (reply.text.isEmpty ? "Antigravity is thinking…" : "Antigravity is writing…"))
                             .font(.subheadline).foregroundStyle(Theme.ink2)
                     }
                 }
@@ -192,10 +192,10 @@ struct FailureBanner: View {
         switch error {
         case .offline: return "No reply: not connected"
         case .timeout: return "No reply: the server is slow"
-        case .server(_, let code, _) where code == "thread_busy": return "Claude is busy"
-        case .server(_, let code, _) where code == "claude_auth": return "Claude isn't signed in"
+        case .server(_, let code, _) where code == "thread_busy": return "Antigravity is busy"
+        case .server(_, let code, _) where code == "claude_auth": return "Antigravity isn't signed in"
         case .server(_, let code, _) where code == "claude_limit": return "Usage limit reached"
-        default: return "Claude couldn't answer"
+        default: return "Antigravity couldn't answer"
         }
     }
 }

@@ -304,7 +304,7 @@ final class CardThreadSession {
             let job = try await client.submitJob(.transcribe(courseId: course.id.uuidString, image: .png(ink, name: "question.png"), mode: "text"))
             let done = try await client.waitForJob(job)
             if done.status != .succeeded {
-                throw VPSError.server(status: 500, code: done.error?.code ?? "failed", message: done.error?.message ?? "Claude couldn't read the handwriting.")
+                throw VPSError.server(status: 500, code: done.error?.code ?? "failed", message: done.error?.message ?? "Antigravity couldn't read the handwriting.")
             }
             return ThreadPrompts.plainText(fromHTML: try done.decodeResult(VPSExplainResult.self).html)
         } catch {

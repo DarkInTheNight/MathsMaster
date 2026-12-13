@@ -59,7 +59,7 @@ struct GenerateCardsSheet: View {
                 .frame(maxWidth: 720, alignment: .leading)
             }
             .background(Theme.background)
-            .navigationTitle("Make cards with Claude")
+            .navigationTitle("Make cards with Antigravity")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(submittedID == nil ? "Cancel" : "Close") { dismiss() } }
@@ -72,7 +72,7 @@ struct GenerateCardsSheet: View {
 
     private var form: some View {
         VStack(alignment: .leading, spacing: 20) {
-            Text("Claude reads the whole course (notes, example sheets and your existing cards) with your card guidelines, then proposes cards. They arrive in the Inbox for you to accept, edit or reject.")
+            Text("Antigravity reads the whole course (notes, example sheets and your existing cards) with your card guidelines, then proposes cards. They arrive in the Inbox for you to accept, edit or reject.")
                 .foregroundStyle(Theme.ink2)
             AIReadinessBanner(readiness: inbox.readiness) { Task { await inbox.refreshReadiness() } }
 
@@ -116,7 +116,7 @@ struct GenerateCardsSheet: View {
             } label: {
                 HStack {
                     if submitting { ProgressView().tint(.white) }
-                    Text(submitting ? "Backing up and sending…" : "Send to Claude")
+                    Text(submitting ? "Backing up and sending…" : "Send to Antigravity")
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -134,10 +134,10 @@ struct GenerateCardsSheet: View {
             if backup.isRunning, let p = backup.progress {
                 if let fraction = p.fileFraction { ProgressView(value: fraction) }
                 Text(p.text).font(.callout.weight(.medium))
-                Text("Uploading your latest notes so Claude can read them. A large scanned PDF can take a few minutes over Tailscale; keep the app open.")
+                Text("Uploading your latest notes so Antigravity can read them. A large scanned PDF can take a few minutes over Tailscale; keep the app open.")
                     .font(.caption).foregroundStyle(Theme.ink2)
             } else {
-                Text(backup.isRunning ? "Backing up your library…" : "Sending the request to Claude…").font(.callout.weight(.medium))
+                Text(backup.isRunning ? "Backing up your library…" : "Sending the request to Antigravity…").font(.callout.weight(.medium))
             }
         }
     }
@@ -187,7 +187,7 @@ struct GenerateCardsSheet: View {
     private func progress(for id: String) -> some View {
         if let item = inbox.pending.first(where: { $0.id == id }) {
             Panel { PendingJobRow(item: item) }
-            Text("You can close this and keep using the app. Claude keeps working on the server, and the result appears in the Inbox, even if you quit and reopen the app.")
+            Text("You can close this and keep using the app. Antigravity keeps working on the server, and the result appears in the Inbox, even if you quit and reopen the app.")
                 .foregroundStyle(Theme.ink2)
         } else if let job = inbox.jobs.first(where: { $0.id == id }) {
             Panel {

@@ -92,7 +92,7 @@ struct DocumentGrid: View {
                 .buttonStyle(.plain)
                 .longPressDelete(actions.request(for: document)) {
                     if let makeCards, document.kind != .notebook {
-                        Button { makeCards(document) } label: { Label("Make cards with Claude", systemImage: "sparkles") }
+                        Button { makeCards(document) } label: { Label("Make cards with Antigravity", systemImage: "sparkles") }
                     }
                 }
             }
