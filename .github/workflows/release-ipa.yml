@@ -1,0 +1,167 @@
+name: Release IPA (SideStore)
+
+# Builds the unsigned MathsMaster-v<VERSION>.ipa from ios-app/project.yml (sources compiled straight from
+# MathsMaster2.swiftpm), publishes it as GitHub Release `ios-v<VERSION>` and adds it to the SideStore
+# source https://raw.githubusercontent.com/DarkInTheNight/MathsMaster/main/sidestore/apps.json
+#
+#   Actions > "Release IPA (SideStore)" > Run workflow (version 0.21, optional notes)   or   git tag ios-v0.21 && git push --tags
+#
+# PRs touching the iOS target only build + verify the .ipa (no release, no feed change).
+# No certificates or secrets: SideStore re-signs the .ipa on the iPad with the owner's free Apple ID.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version, e.g. 0.21 (tag becomes ios-v0.21)"
+        required: true
+      release_notes:
+        description: "What's new (shown in SideStore). Empty = merged PR titles since the previous release."
+        required: false
+  push:
+    tags: ["ios-v*"]
+  pull_request:
+    paths: ["ios-app/**", ".github/workflows/release-ipa.yml", "tools/update-sidestore-feed.py"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-ipa-${{ github.event_name == 'pull_request' && github.ref || 'release' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ipa:
+    name: Build unsigned .ipa
+    runs-on: macos-26
+    timeout-minutes: 40
+    env:
+      PUBLISH: ${{ github.event_name != 'pull_request' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -eu
+          case "$GITHUB_EVENT_NAME" in
+            workflow_dispatch) VERSION="${INPUT_VERSION#v}"; VERSION="${VERSION#ios-}"; VERSION="${VERSION#v}" ;;
+            push) VERSION="${GITHUB_REF_NAME#ios-v}" ;;
+            *) VERSION="0.0.${{ github.run_number }}-pr" ;;
+          esac
+          echo "$VERSION" | grep -Eq '^[0-9]+(\.[0-9]+)*(-pr)?$' || { echo "bad version '$VERSION'"; exit 1; }
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "TAG=ios-v$VERSION" >> "$GITHUB_ENV"
+          # Notes: input, else merged PR titles since the previous ios-v release.
+          PREV=$(git tag --list 'ios-v*' --sort=-version:refname | grep -vx "ios-v$VERSION" | head -1 || true)
+          if [ -n "$INPUT_NOTES" ]; then NOTES="$INPUT_NOTES"
+          else
+            RANGE="HEAD"; [ -n "$PREV" ] && RANGE="$PREV..HEAD"
+            NOTES=$(git log "$RANGE" --first-parent --pretty='- %s' | head -30)
+          fi
+          [ -n "$NOTES" ] || NOTES="- Rebuild"
+          { echo "NOTES<<EOF_NOTES"; echo "$NOTES"; echo "EOF_NOTES"; } >> "$GITHUB_ENV"
+
+      - name: Select Xcode 26.x
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          echo "Using $XCODE"
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          xcodebuild -version
+
+      - name: Install xcodegen
+        run: command -v xcodegen >/dev/null || brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios-app
+        run: xcodegen generate --spec project.yml
+
+      - name: Build (Release, iphoneos, unsigned)
+        working-directory: ios-app
+        run: |
+          set -o pipefail
+          BUILD="${GITHUB_RUN_NUMBER}"
+          xcodebuild build \
+            -project MathsMaster.xcodeproj -scheme MathsMaster \
+            -sdk iphoneos -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/dd" -quiet \
+            MARKETING_VERSION="${VERSION%-pr}" CURRENT_PROJECT_VERSION="$BUILD" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO AD_HOC_CODE_SIGNING_ALLOWED=NO
+
+      - name: Package and verify .ipa
+        run: |
+          set -eu
+          find "$RUNNER_TEMP/dd/Build/Products" -maxdepth 2
+          APP="$RUNNER_TEMP/dd/Build/Products/Release-iphoneos/MathsMaster.app"
+          test -d "$APP" || { echo "missing $APP"; exit 1; }
+          OUT="$RUNNER_TEMP/ipa"; rm -rf "$OUT"; mkdir -p "$OUT/Payload"
+          cp -R "$APP" "$OUT/Payload/"
+          IPA="$OUT/MathsMaster-v$VERSION.ipa"
+          (cd "$OUT" && zip -qr "$IPA" Payload)
+          LIST=$(unzip -Z1 "$IPA")
+          echo "$LIST" | head -20
+          echo "$LIST" | grep -qx "Payload/MathsMaster.app/MathsMaster" || { echo "ipa lacks executable"; exit 1; }
+          echo "$LIST" | grep -qx "Payload/MathsMaster.app/Info.plist" || { echo "ipa lacks Info.plist"; exit 1; }
+          ! echo "$LIST" | grep -q '\.swift$' || { echo "swift sources leaked into the bundle as resources"; exit 1; }
+          # Sanity: free-Apple-ID friendly (no entitlements baked in) and the right identity.
+          P="$APP/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$P")" = "com.darkinthenight.mathsmaster"
+          /usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$P"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$P"
+          SIZE=$(stat -f%z "$IPA")
+          echo "IPA=$IPA" >> "$GITHUB_ENV"
+          echo "SIZE=$SIZE" >> "$GITHUB_ENV"
+          echo "Built $IPA ($SIZE bytes)"
+          unzip -l "$IPA" | tail -3
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MathsMaster-v${{ env.VERSION }}-ipa
+          path: ${{ env.IPA }}
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          printf '## MathsMaster %s\n\n%s\n\nInstall/update: add the SideStore source `https://raw.githubusercontent.com/%s/main/sidestore/apps.json`, then tap Get/Update.\n' \
+            "$VERSION" "$NOTES" "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/notes.md"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$IPA" --clobber
+            gh release edit "$TAG" --title "MathsMaster $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            gh release create "$TAG" "$IPA" --target "$GITHUB_SHA" \
+              --title "MathsMaster $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+          # Size GitHub actually serves must match what the feed says.
+          REMOTE=$(gh release view "$TAG" --json assets --jq ".assets[] | select(.name==\"MathsMaster-v$VERSION.ipa\") | .size")
+          test "$REMOTE" = "$SIZE" || { echo "size mismatch: $REMOTE vs $SIZE"; exit 1; }
+
+      - name: Update SideStore source (sidestore/apps.json on main)
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          cp tools/update-sidestore-feed.py "$RUNNER_TEMP/update-feed.py"
+          rm -rf "$RUNNER_TEMP/main"
+          git clone -q --branch main "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$RUNNER_TEMP/main"
+          cd "$RUNNER_TEMP/main"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3 4 5; do
+            python3 -I "$RUNNER_TEMP/update-feed.py" sidestore/apps.json "$VERSION" "$SIZE" "$NOTES" "$TAG"
+            python3 -c "import json; json.load(open('sidestore/apps.json'))"
+            git add sidestore
+            git commit -qm "SideStore source: MathsMaster $VERSION" || { echo "feed unchanged"; break; }
+            git push origin main && break
+            git pull -q --rebase origin main || git rebase --abort
+            git reset -q --hard origin/main
+          done
+          curl -fsSL "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/sidestore/apps.json" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['apps'][0]['versions'][0])" || true
