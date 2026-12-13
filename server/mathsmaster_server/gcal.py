@@ -27,7 +27,13 @@ from typing import Any
 import httpx
 
 from .config import Settings
-from .schedule import format_iso_datetime, parse_iso_datetime
+from .schedule import (
+    format_iso_datetime,
+    hand_in_event,
+    parse_hand_in,
+    parse_iso_datetime,
+    supervision_description,
+)
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 CAL_SCOPE = "https://www.googleapis.com/auth/calendar.events"
@@ -53,7 +59,12 @@ def _utc(raw: str) -> datetime | None:
 
 
 def normalize_supervisions(items: list[dict]) -> list[dict]:
-    """Keep only valid events, UTC ISO times, de-duplicated by id."""
+    """Keep only valid events, UTC ISO times, de-duplicated by id.
+
+    A supervision with a valid ``handInDeadline`` gets the deadline appended to its description and a
+    linked 15-minute ``Hand-in: <title>`` event keyed ``<id>-handin`` (so updates/deletes reconcile
+    like any other event; the bridge/service-account code needs no special casing).
+    """
     out: dict[str, dict] = {}
     for it in items:
         if not isinstance(it, dict):
@@ -62,7 +73,9 @@ def normalize_supervisions(items: list[dict]) -> list[dict]:
         start, end = _utc(str(it.get("start") or "")), _utc(str(it.get("end") or ""))
         if not eid or not start or not end or end <= start:
             continue
-        out[eid] = {
+        deadline = parse_hand_in(it.get("handInDeadline"))
+        deadline = deadline.astimezone(timezone.utc) if deadline else None
+        ev = {
             "id": eid,
             "title": str(it.get("title") or "Supervision").strip() or "Supervision",
             "start": format_iso_datetime(start),
@@ -71,6 +84,13 @@ def normalize_supervisions(items: list[dict]) -> list[dict]:
             "notes": (str(it["notes"]).strip() if it.get("notes") else ""),
             "courseId": it.get("courseId"),
         }
+        if deadline is not None:
+            ev["notes"] = supervision_description(ev["notes"], deadline)
+            ev["handInDeadline"] = format_iso_datetime(deadline)
+            handin = hand_in_event(ev, deadline)
+            handin["location"] = ""
+            out[handin["id"]] = handin
+        out[eid] = ev
     return sorted(out.values(), key=lambda e: (e["start"], e["id"]))
 
 

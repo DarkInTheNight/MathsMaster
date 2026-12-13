@@ -72,7 +72,7 @@ async def run_claude(runner: ClaudeRunner, req: RunRequest, on_event: Callable[[
     return result
 
 
-def decorate_result(kind: str, data: dict, ws: Workspace, job_id: str) -> dict:
+def decorate_result(kind: str, data: dict, ws: Workspace, job_id: str, params: dict | None = None) -> dict:
     """Give generated cards ids/origin, and annotate edits with the additions-only check."""
     if kind == "generate_cards":
         for card in data.get("cards", []):
@@ -115,6 +115,9 @@ def decorate_result(kind: str, data: dict, ws: Workspace, job_id: str) -> dict:
                 cleaned.append({"category": cat[:100], "concept": concept[:200], "summary": summary[:1000]})
                 if len(cleaned) >= 10:
                     break
+            if params is not None and prompts.is_flashcard_check(params):
+                # Flashcards are dense/shorthand-heavy: only the few most important gaps are logged.
+                cleaned = cleaned[: prompts.FLASHCARD_MAX_WEAKNESSES]
             data["detectedWeaknesses"] = cleaned
     return data
 
@@ -555,7 +558,7 @@ class JobManager:
                     "questionNumbers": [q["questionNumber"] for q in sidecar["questions"]],
                 }
             else:
-                job["result"] = decorate_result(job["kind"], data, ws, job["id"])
+                job["result"] = decorate_result(job["kind"], data, ws, job["id"], job.get("params") or {})
             job["checks"] = {"passed": not errors, "problems": errors}
             if errors:
                 self._progress(job, f"Delivered with {len(errors)} unresolved check problem(s)")

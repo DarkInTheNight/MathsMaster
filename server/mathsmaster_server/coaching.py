@@ -225,6 +225,9 @@ def evaluate_practice_prompt(
         "- `resolvedWeaknessIds`: subset of the target weakness IDs above that the student cleanly overcame.\n"
         "- `newWeaknesses`: 0–5 newly observed mathematical weaknesses "
         '`[{"category": "...", "concept": "...", "summary": "..."}]` (`[]` if none).\n'
+        "  Blind practice is where thorough mistake logging belongs (unlike flashcard checks, which only flag "
+        "major gaps): log genuine conceptual errors, wrong claims and proof gaps, but not pure typos or "
+        "harmless shorthand.\n"
         "- Return ONLY valid JSON matching the schema:\n"
         '{"verdict": "correct|minor_issues|incorrect", "feedbackMarkdown": "...", '
         '"resolvedWeaknessIds": ["..."], "newWeaknesses": [{"category": "...", "concept": "...", "summary": "..."}]}'

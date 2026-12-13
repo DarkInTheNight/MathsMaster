@@ -3397,6 +3397,19 @@
       ],
       "title": "Notes",
       "description": "Optional supervision notes"
+     },
+     "handInDeadline": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 64
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Handindeadline",
+      "description": "Optional linked hand-in deadline, ISO 8601 (e.g. 2026-12-15T17:00:00Z); null/omitted if none"
      }
     },
     "type": "object",

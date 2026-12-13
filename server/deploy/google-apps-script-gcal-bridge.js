@@ -15,6 +15,12 @@
  *
  * The VPS POSTs { secret, calendarName, supervisions: [{id,title,start,end,location,notes}] }.
  * The list is the truth: events tagged mathsmaster_id are created / updated / deleted to match.
+ *
+ * v0.22 hand-ins: the VPS already expands a supervision's handInDeadline before posting it: the
+ * supervision's `notes` gets a "Hand-in deadline: Tue 15 Dec 17:00" line and a linked 15-minute
+ * "Hand-in: <title>" event is added with id "<id>-handin". Those are ordinary entries in the list
+ * (so create / update / delete stay in sync with no script change); handInDeadline itself is also
+ * passed through for reference. No need to redeploy this script for v0.22.
  */
 
 // Fallback only; prefer the MM_SECRET script property.
