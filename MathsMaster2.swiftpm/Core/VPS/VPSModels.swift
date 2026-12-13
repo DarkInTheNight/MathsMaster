@@ -88,6 +88,9 @@ struct VPSStatus: Codable, Hashable, Sendable {
     var coaching: Bool?
     /// Fast PDF lecture outline extraction (`POST /v1/docs/extract-outline`).
     var docOutline: Bool?
+    var voiceTranscribe: Bool?
+    var scheduleAI: Bool?
+    var supervisionsFeed: Bool?
 
     /// Claude features need a signed-in Claude Code plus the mirrored library and guidelines.
     var claudeReady: Bool { (claude?.available ?? false) && (library ?? false) && (guidelines ?? false) }
