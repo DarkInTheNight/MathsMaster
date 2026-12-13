@@ -95,14 +95,17 @@ jobs:
       - name: Package and verify .ipa
         run: |
           set -eu
+          find "$RUNNER_TEMP/dd/Build/Products" -maxdepth 2
           APP="$RUNNER_TEMP/dd/Build/Products/Release-iphoneos/MathsMaster.app"
-          test -d "$APP"
+          test -d "$APP" || { echo "missing $APP"; exit 1; }
           OUT="$RUNNER_TEMP/ipa"; rm -rf "$OUT"; mkdir -p "$OUT/Payload"
           cp -R "$APP" "$OUT/Payload/"
           IPA="$OUT/MathsMaster-v$VERSION.ipa"
           (cd "$OUT" && zip -qr "$IPA" Payload)
-          unzip -l "$IPA" | grep -q "Payload/MathsMaster.app/MathsMaster$"
-          unzip -l "$IPA" | grep -q "Payload/MathsMaster.app/Info.plist$"
+          LIST=$(unzip -Z1 "$IPA")
+          echo "$LIST" | head -20
+          echo "$LIST" | grep -qx "Payload/MathsMaster.app/MathsMaster" || { echo "ipa lacks executable"; exit 1; }
+          echo "$LIST" | grep -qx "Payload/MathsMaster.app/Info.plist" || { echo "ipa lacks Info.plist"; exit 1; }
           # Sanity: free-Apple-ID friendly (no entitlements baked in) and the right identity.
           P="$APP/Info.plist"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$P")" = "com.darkinthenight.mathsmaster"
