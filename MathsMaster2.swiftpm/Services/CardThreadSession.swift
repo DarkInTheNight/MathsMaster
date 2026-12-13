@@ -26,6 +26,8 @@ final class CardThreadSession {
     var draft = ""
     /// The line of the card the next message is about.
     var quote: String?
+    /// Mistakes Claude spotted in a reply, waiting for the student to *Log it* or *Ignore* (never auto-saved on flashcards).
+    private(set) var pendingWeaknesses: [VPSDetectedWeakness] = []
 
     @ObservationIgnored private let cardStore: CardStore
     @ObservationIgnored private let library: LibraryStore
@@ -126,6 +128,17 @@ final class CardThreadSession {
         let line = quote
         draft = ""
         quote = nil
+        submit(text: text, ink: ink, intent: intent, quote: line)
+    }
+
+    /// *Check my work*: sends the cropped scratchpad PNG into this same conversation (intent `check_attempt`), so the
+    /// marking and every follow-up question live in one continuous thread (one server-side session).
+    func checkMyWork(png: Data) {
+        guard !isBusy else { return }
+        submit(text: ThreadPrompts.checkMyWork, ink: png, intent: .checkAttempt, quote: nil)
+    }
+
+    private func submit(text: String, ink: Data?, intent: VPSThreadIntent, quote line: String?) {
         task?.cancel()
         task = Task { [weak self] in
             guard let self else { return }
@@ -165,14 +178,16 @@ final class CardThreadSession {
         phase = .sending
         do {
             let client = try clientProvider()
+            let intent = VPSThreadIntent(rawValue: message.intent ?? "chat") ?? .chat
             var attachments: [VPSAttachment] = []
             for name in message.attachments {
                 if let data = await storage?.attachmentData(cardID: threadID, name: name) { attachments.append(.png(data, name: name)) }
             }
             let body = VPSThreadMessage(
                 courseId: card.courseID.uuidString, cardId: threadID,
-                message: ThreadPrompts.wireText(question: message.text, quote: message.quote, hasInk: !attachments.isEmpty),
-                intent: VPSThreadIntent(rawValue: message.intent ?? "chat") ?? .chat,
+                message: ThreadPrompts.wireText(question: message.text, quote: message.quote,
+                                                 hasInk: !attachments.isEmpty && intent != .checkAttempt),
+                intent: intent,
                 card: .object(["id": .string(threadID), "front": .string(card.front), "back": .string(card.back)]),
                 attachments: attachments)
             try await listen(to: client.sendThreadMessage(threadId: threadID, body), message: message)
@@ -241,10 +256,26 @@ final class CardThreadSession {
         guard !state.messages.contains(where: { $0.id == message.id }) else { return }
         state.messages.append(message)
         await storage?.append(.message(message), cardID: threadID)
-        if let detected = entry.detectedWeaknesses, !detected.isEmpty, let courseID = card?.courseID {
-            await coachingStore?.recordDetectedWeaknesses(detected, courseID: courseID)
+        if let detected = entry.detectedWeaknesses, !detected.isEmpty {
+            // Flashcards: propose, never auto-save (80 cards must not become 300 noise entries).
+            pendingWeaknesses += FlashcardWeaknessPolicy.proposals(
+                from: detected, majorOnly: FlashcardWeaknessPolicy.majorOnly(), excluding: pendingWeaknesses)
         }
     }
+
+    /// *Log it*: saves the proposed mistake to the Weaknesses tracker.
+    func logWeakness(_ weakness: VPSDetectedWeakness) async {
+        pendingWeaknesses.removeAll { FlashcardWeaknessPolicy.key($0) == FlashcardWeaknessPolicy.key(weakness) }
+        guard let courseID = card?.courseID else { return }
+        await coachingStore?.recordDetectedWeaknesses([weakness], courseID: courseID)
+    }
+
+    /// *Not a big deal (Ignore)*: drops the chip without logging anything.
+    func ignoreWeakness(_ weakness: VPSDetectedWeakness) {
+        pendingWeaknesses.removeAll { FlashcardWeaknessPolicy.key($0) == FlashcardWeaknessPolicy.key(weakness) }
+    }
+
+    func ignoreAllWeaknesses() { pendingWeaknesses = [] }
 
     private func handle(_ error: Error, for message: ThreadMessage) async {
         let e = VPSError.from(error)

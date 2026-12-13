@@ -7,9 +7,11 @@ struct MiniCalendarDayMarker: Hashable, Sendable {
     var hasSupervision: Bool = false
     var hasExam: Bool = false
     var hasStudyBlockOrSheet: Bool = false
+    /// A supervision's linked hand-in deadline falls on this day (amber tray dot).
+    var hasHandIn: Bool = false
 
     var isEmpty: Bool {
-        !hasLecture && !hasSupervision && !hasExam && !hasStudyBlockOrSheet
+        !hasLecture && !hasSupervision && !hasExam && !hasStudyBlockOrSheet && !hasHandIn
     }
 }
 
@@ -70,6 +72,13 @@ enum MiniCalendarLogic {
                 cursor = cursor.adding(days: 1, calendar: calendar)
                 guardCount += 1
             }
+        }
+
+        for event in events where event.kind == .supervision {
+            guard let handInDay = event.handInDay(in: calendar), visibleSet.contains(handInDay) else { continue }
+            var m = map[handInDay] ?? MiniCalendarDayMarker()
+            m.hasHandIn = true
+            map[handInDay] = m
         }
 
         for deadline in sheetDeadlines where visibleSet.contains(deadline) {

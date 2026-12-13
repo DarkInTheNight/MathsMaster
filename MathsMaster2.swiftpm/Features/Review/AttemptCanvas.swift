@@ -24,6 +24,8 @@ final class AttemptCanvasController: UIViewController, PKCanvasViewDelegate, UIP
 
     private var currentState = ScratchpadState()
     private var bottomInset: CGFloat = 110
+    /// Scrollable height so far; only ever grows (see `ScratchpadGeometry.contentHeight`).
+    private var contentHeight: CGFloat = 0
     private var isApplyingExternal = false
     private var savedNavGestureTouchTypes: [(UIGestureRecognizer, [NSNumber])] = []
 
@@ -45,6 +47,7 @@ final class AttemptCanvasController: UIViewController, PKCanvasViewDelegate, UIP
         canvas.contentInsetAdjustmentBehavior = .never
         canvas.delaysContentTouches = false
         canvas.canCancelContentTouches = false
+        canvas.bounces = true
         canvas.delegate = self
         root.addSubview(canvas)
 
@@ -77,7 +80,11 @@ final class AttemptCanvasController: UIViewController, PKCanvasViewDelegate, UIP
         currentState = state
         guard isViewLoaded else { return }
 
+        // The canvas owns its scrolling 100%: pencil-only → 1 finger scrolls; finger-drawing → 2 fingers scroll.
         canvas.drawingPolicy = state.allowsFingerDrawing ? .anyInput : .pencilOnly
+        canvas.isScrollEnabled = true
+        canvas.alwaysBounceVertical = true
+        canvas.delaysContentTouches = false
         canvas.panGestureRecognizer.minimumNumberOfTouches = state.panMinimumTouches
         canvas.drawingGestureRecognizer.isEnabled = true
 
@@ -118,12 +125,33 @@ final class AttemptCanvasController: UIViewController, PKCanvasViewDelegate, UIP
             return
         }
         isApplyingExternal = true
+        // Full reset: no ink, no undo history, scrolled to the top, content size back to the generous default, and a
+        // forced redraw so no stale Metal ink tile of the previous card can survive.
         canvas.drawing = PKDrawing()
         canvas.undoManager?.removeAllActions()
         canvas.setContentOffset(.zero, animated: false)
+        canvas.contentOffset = .zero
+        contentHeight = 0
         ensureContentSize()
+        forceRedraw()
         isApplyingExternal = false
         notifyChange()
+    }
+
+    /// Size of the whole scrollable canvas (ink coordinates), used to clamp the *Check my work* crop.
+    var canvasSize: CGSize {
+        guard isViewLoaded else { return CGSize(width: 100_000, height: 100_000) }
+        return CGSize(width: max(canvas.contentSize.width, canvas.bounds.width), height: max(canvas.contentSize.height, canvas.bounds.height))
+    }
+
+    private func forceRedraw() {
+        canvas.setNeedsLayout()
+        canvas.setNeedsDisplay(canvas.bounds)
+        for sub in canvas.subviews {
+            sub.setNeedsDisplay()
+            sub.layer.setNeedsDisplay()
+        }
+        canvas.layer.setNeedsDisplay()
     }
 
     // MARK: PKCanvasViewDelegate
@@ -160,11 +188,13 @@ final class AttemptCanvasController: UIViewController, PKCanvasViewDelegate, UIP
         guard width > 0, height > 0 else { return }
 
         let lowest = canvas.drawing.bounds.isEmpty ? 0.0 : Double(canvas.drawing.bounds.maxY)
-        let needed = CGFloat(ScratchpadState.requiredContentHeight(
-            boundsHeight: Double(height),
-            lowestStrokeY: lowest,
-            bottomInset: Double(bottomInset)
+        // Generous room from the start, then +900 pt whenever ink gets within 450 pt of the bottom.
+        let needed = CGFloat(ScratchpadGeometry.contentHeight(
+            viewportHeight: Double(height),
+            currentHeight: Double(contentHeight),
+            lowestInkY: lowest
         ))
+        contentHeight = needed
         let targetSize = CGSize(width: width, height: needed)
         if abs(canvas.contentSize.width - targetSize.width) > 0.5 || abs(canvas.contentSize.height - targetSize.height) > 0.5 {
             canvas.contentSize = targetSize

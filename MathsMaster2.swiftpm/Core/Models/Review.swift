@@ -50,9 +50,13 @@ struct ReviewEntry: Codable, Hashable, Identifiable, Sendable {
     var source: String?
     var undoes: UUID?
     var anki: AnkiRevlogInfo?
+    /// How many times the card was flipped back to the front ("Flip back & try again") before it was graded.
+    /// Informational only (never affects scheduling); nil = `0` and is omitted from the log line.
+    var reflips: Int?
 
     init(id: UUID = UUID(), card: UUID, t: Date, rating: Rating?, ms: Int, session: UUID? = nil,
-         kind: ReviewKind? = nil, source: String? = nil, undoes: UUID? = nil, anki: AnkiRevlogInfo? = nil) {
+         kind: ReviewKind? = nil, source: String? = nil, undoes: UUID? = nil, anki: AnkiRevlogInfo? = nil,
+         reflips: Int? = nil) {
         self.id = id
         self.card = card
         self.t = t
@@ -63,6 +67,7 @@ struct ReviewEntry: Codable, Hashable, Identifiable, Sendable {
         self.source = source
         self.undoes = undoes
         self.anki = anki
+        self.reflips = (reflips ?? 0) > 0 ? reflips : nil
     }
 
     static func undo(of entry: ReviewEntry, at date: Date = Date()) -> ReviewEntry {
@@ -70,7 +75,7 @@ struct ReviewEntry: Codable, Hashable, Identifiable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, card, t, rating, ms, session, kind, source, undoes, anki
+        case id, card, t, rating, ms, session, kind, source, undoes, anki, reflips
     }
 
     init(from decoder: Decoder) throws {
@@ -86,6 +91,7 @@ struct ReviewEntry: Codable, Hashable, Identifiable, Sendable {
         source = try? c.decodeIfPresent(String.self, forKey: .source)
         undoes = try? c.decodeIfPresent(UUID.self, forKey: .undoes)
         anki = try? c.decodeIfPresent(AnkiRevlogInfo.self, forKey: .anki)
+        reflips = try? c.decodeIfPresent(Int.self, forKey: .reflips)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -100,5 +106,6 @@ struct ReviewEntry: Codable, Hashable, Identifiable, Sendable {
         try c.encodeIfPresent(source, forKey: .source)
         try c.encodeIfPresent(undoes, forKey: .undoes)
         try c.encodeIfPresent(anki, forKey: .anki)
+        try c.encodeIfPresent(reflips, forKey: .reflips)
     }
 }

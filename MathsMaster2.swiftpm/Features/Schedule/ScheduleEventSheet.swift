@@ -20,6 +20,9 @@ struct ScheduleEventSheet: View {
     @State private var hasUserEditedTitle: Bool
     @State private var pendingDelete: DeleteRequest?
     @State private var saving = false
+    @State private var hasHandIn: Bool
+    @State private var handIn: Date
+    @State private var handInEdited = false
 
     init(
         existing: ScheduleEvent? = nil,
@@ -41,6 +44,8 @@ struct ScheduleEventSheet: View {
         _notes = State(initialValue: existing?.notes ?? "")
         _linkedSheetName = State(initialValue: existing?.linkedSheetName ?? defaultSheetName ?? "")
         _hasUserEditedTitle = State(initialValue: existing != nil)
+        _hasHandIn = State(initialValue: existing?.handInDeadline != nil)
+        _handIn = State(initialValue: existing?.handInDeadline ?? ScheduleEvent.defaultHandIn(forSupervisionStart: resolvedStart))
     }
 
     private var activeCourses: [Course] {
@@ -191,6 +196,29 @@ struct ScheduleEventSheet: View {
                         }
                     }
 
+                    // Linked hand-in deadline (supervisions only)
+                    if kind == .supervision {
+                        Panel {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Toggle(isOn: $hasHandIn.animation(.snappy)) {
+                                    Label("Hand-in deadline", systemImage: "tray.and.arrow.up.fill")
+                                        .font(.headline)
+                                }
+                                .tint(Theme.hard)
+                                if hasHandIn {
+                                    DatePicker(
+                                        "Hand-in due",
+                                        selection: Binding(get: { handIn }, set: { handIn = $0; handInEdited = true }),
+                                        displayedComponents: [.date, .hourAndMinute]
+                                    )
+                                }
+                                Text("The work is due in before the supervision. The hand-in shows on the calendar, the planner and Today, linked to this supervision.")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.ink2)
+                            }
+                        }
+                    }
+
                     // Location & Notes
                     Panel {
                         VStack(alignment: .leading, spacing: 14) {
@@ -240,6 +268,10 @@ struct ScheduleEventSheet: View {
             .onChange(of: start) { oldStart, newStart in
                 let delta = max(30 * 60, end.timeIntervalSince(oldStart))
                 end = newStart.addingTimeInterval(delta)
+                // Until the student picks their own hand-in time, keep the default (17:00, 2 days before) in step.
+                if !handInEdited, existingEvent?.handInDeadline == nil {
+                    handIn = ScheduleEvent.defaultHandIn(forSupervisionStart: newStart)
+                }
             }
             .onChange(of: kind) { _, newKind in
                 if existingEvent == nil {
@@ -310,7 +342,8 @@ struct ScheduleEventSheet: View {
             notes: notes,
             linkedSheetName: (kind == .supervision || kind == .studyBlock) ? linkedSheetName : nil,
             sourceICSUID: existingEvent?.sourceICSUID,
-            isEstimated: false
+            isEstimated: false,
+            handInDeadline: (kind == .supervision && hasHandIn) ? handIn : nil
         )
         if existingEvent != nil {
             await scheduleStore.update(event)

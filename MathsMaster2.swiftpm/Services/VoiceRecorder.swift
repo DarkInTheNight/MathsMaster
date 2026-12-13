@@ -2,7 +2,7 @@ import AVFoundation
 import Foundation
 import Observation
 
-/// Lightweight microphone recorder (16 kHz mono AAC `.m4a`) with live pulse metering and
+/// Lightweight microphone recorder (44.1 kHz mono AAC `.m4a`, PCM `.wav` fallback) with live pulse metering and
 /// 1-tap transcription via `VPSClient.transcribeAudio(data:mediaType:contextHint:)`.
 @MainActor
 @Observable
@@ -25,6 +25,7 @@ final class VoiceRecorder {
     @ObservationIgnored private var recordingURL: URL?
     @ObservationIgnored private var meterTask: Task<Void, Never>?
     @ObservationIgnored private var startedAt: Date?
+    @ObservationIgnored private var recordingMediaType = "audio/m4a"
 
     static var hasMicrophoneUsageDescription: Bool {
         guard let text = Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") as? String else { return false }
@@ -40,7 +41,7 @@ final class VoiceRecorder {
         return String(format: "%d:%02d", mins, secs)
     }
 
-    /// Requests microphone permission if needed and begins recording compact 16 kHz mono AAC `.m4a`.
+    /// Requests microphone permission if needed and begins recording 44.1 kHz mono AAC `.m4a`.
     func startRecording() async -> Bool {
         guard state == .idle else { return false }
         lastError = nil
@@ -60,33 +61,22 @@ final class VoiceRecorder {
             return false
         }
 
-        let fileURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("mm-voice-\(UUID().uuidString).m4a")
-
-        let settings: [String: Any] = [
-            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
-            AVSampleRateKey: 16_000.0,
-            AVNumberOfChannelsKey: 1,
-            AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue,
-            AVEncoderBitRateKey: 32_000,
-        ]
+        // A second tap during the permission prompt must not configure the session twice.
+        guard state == .idle, recorder == nil else { return false }
 
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.record, mode: .spokenAudio)
-            try session.setActive(true)
+            try Self.activateSession(session)
 
-            let rec = try AVAudioRecorder(url: fileURL, settings: settings)
-            rec.isMeteringEnabled = true
-            guard rec.prepareToRecord(), rec.record() else {
-                try? FileManager.default.removeItem(at: fileURL)
+            guard let (rec, fileURL, mediaType) = Self.startRecorder() else {
                 try? session.setActive(false, options: .notifyOthersOnDeactivation)
-                lastError = "Couldn't start the microphone."
+                lastError = "Couldn't start the microphone (the recorder refused to start). Close other apps that use the mic and try again."
                 return false
             }
 
             recorder = rec
             recordingURL = fileURL
+            recordingMediaType = mediaType
             startedAt = Date()
             elapsedSeconds = 0
             audioLevel = 0.2
@@ -94,10 +84,74 @@ final class VoiceRecorder {
             startMeteringLoop()
             return true
         } catch {
-            try? FileManager.default.removeItem(at: fileURL)
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            let ns = error as NSError
+            AppLog.shared.error("Voice recorder failed to start: \(ns.domain) \(ns.code) \(ns.localizedDescription)")
             lastError = "Couldn't start recording: \(error.localizedDescription)"
             return false
         }
+    }
+
+    // MARK: Session & recorder setup
+
+    /// `OSStatus -50` (`kAudio_ParamError`) on iPadOS 26 came from an over-specified request (a 16 kHz AAC encoder with an
+    /// explicit 32 kbps bit rate and `.spokenAudio` mode). Use plain `.playAndRecord` / `.default`, and fall back to `.record`.
+    private static func activateSession(_ session: AVAudioSession) throws {
+        do {
+            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothA2DP])
+            try session.setActive(true)
+        } catch {
+            AppLog.shared.error("playAndRecord session failed (\((error as NSError).code)); falling back to .record")
+            try session.setCategory(.record, mode: .default)
+            try session.setActive(true)
+        }
+    }
+
+    /// Settings that every iPad's encoder accepts: 44.1 kHz mono, no explicit bit rate.
+    static var aacSettings: [String: Any] {
+        [
+            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+            AVSampleRateKey: 44_100.0,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue,
+        ]
+    }
+
+    /// 16-bit mono linear PCM `.wav`, used only if the AAC encoder won't initialise.
+    static var wavSettings: [String: Any] {
+        [
+            AVFormatIDKey: Int(kAudioFormatLinearPCM),
+            AVSampleRateKey: 44_100.0,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false,
+        ]
+    }
+
+    /// Starts AAC `.m4a` first, then PCM `.wav` if AAC fails to initialise or `record()` returns false.
+    /// Returns nil only when neither format can record.
+    private static func startRecorder() -> (AVAudioRecorder, URL, String)? {
+        let tmp = FileManager.default.temporaryDirectory
+        let candidates: [(ext: String, mediaType: String, settings: [String: Any])] = [
+            ("m4a", "audio/m4a", aacSettings),
+            ("wav", "audio/wav", wavSettings),
+        ]
+        for candidate in candidates {
+            let url = tmp.appendingPathComponent("mm-voice-\(UUID().uuidString).\(candidate.ext)")
+            do {
+                let rec = try AVAudioRecorder(url: url, settings: candidate.settings)
+                rec.isMeteringEnabled = true
+                if rec.prepareToRecord(), rec.record() { return (rec, url, candidate.mediaType) }
+                rec.stop()
+                AppLog.shared.error("AVAudioRecorder.record() returned false for \(candidate.ext)")
+            } catch {
+                AppLog.shared.error("AVAudioRecorder(\(candidate.ext)) failed: \((error as NSError).code) \(error.localizedDescription)")
+            }
+            try? FileManager.default.removeItem(at: url)
+        }
+        return nil
     }
 
     /// Stops recording, uploads the `.m4a` audio to the VPS transcription endpoint, and returns the text.
@@ -110,6 +164,7 @@ final class VoiceRecorder {
             return nil
         }
 
+        let mediaType = recordingMediaType
         state = .transcribing
         lastError = nil
         defer { state = .idle }
@@ -118,7 +173,7 @@ final class VoiceRecorder {
             let client = try VPSConnection.shared.makeClient()
             let response = try await client.transcribeAudio(
                 data: audioData,
-                mediaType: "audio/m4a",
+                mediaType: mediaType,
                 contextHint: contextHint
             )
             let cleaned = response.text.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -54,6 +54,8 @@ struct VPSSupervisionWireEvent: Codable, Hashable, Sendable {
     var end: String
     var location: String?
     var notes: String?
+    /// ISO-8601 hand-in deadline of the linked example sheet (e.g. `"2026-12-15T17:00:00Z"`); omitted when none.
+    var handInDeadline: String?
 
     init(
         id: String,
@@ -62,7 +64,8 @@ struct VPSSupervisionWireEvent: Codable, Hashable, Sendable {
         start: String,
         end: String,
         location: String? = nil,
-        notes: String? = nil
+        notes: String? = nil,
+        handInDeadline: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -71,6 +74,7 @@ struct VPSSupervisionWireEvent: Codable, Hashable, Sendable {
         self.end = end
         self.location = location
         self.notes = notes
+        self.handInDeadline = handInDeadline
     }
 
     init(event: ScheduleEvent) {
@@ -84,6 +88,11 @@ struct VPSSupervisionWireEvent: Codable, Hashable, Sendable {
             self.notes = "\(sheet) · \(notes)"
         } else {
             self.notes = event.notes ?? event.linkedSheetName
+        }
+        if let handIn = event.handInDeadline {
+            self.handInDeadline = VPSWireDate.string(from: handIn)
+        } else {
+            self.handInDeadline = nil
         }
     }
 }
@@ -113,6 +122,8 @@ struct VPSScheduleOperation: Codable, Hashable, Identifiable, Sendable {
     var end: Date?
     var location: String?
     var notes: String?
+    /// New or changed hand-in deadline for the supervision (`"Add Groups supo Thursday 2pm, hand-in Tuesday 5pm"`).
+    var handInDeadline: Date?
 
     var id: String {
         let eventPart: String = eventId ?? "new"
@@ -123,7 +134,7 @@ struct VPSScheduleOperation: Codable, Hashable, Identifiable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case op, eventId, title, courseId, start, end, location, notes
+        case op, eventId, title, courseId, start, end, location, notes, handInDeadline
     }
 
     init(
@@ -134,7 +145,8 @@ struct VPSScheduleOperation: Codable, Hashable, Identifiable, Sendable {
         start: Date? = nil,
         end: Date? = nil,
         location: String? = nil,
-        notes: String? = nil
+        notes: String? = nil,
+        handInDeadline: Date? = nil
     ) {
         self.op = op
         self.eventId = eventId
@@ -144,6 +156,7 @@ struct VPSScheduleOperation: Codable, Hashable, Identifiable, Sendable {
         self.end = end
         self.location = location
         self.notes = notes
+        self.handInDeadline = handInDeadline
     }
 
     init(from decoder: Decoder) throws {
@@ -171,6 +184,13 @@ struct VPSScheduleOperation: Codable, Hashable, Identifiable, Sendable {
         }
         location = try c.decodeIfPresent(String.self, forKey: .location)
         notes = try c.decodeIfPresent(String.self, forKey: .notes)
+        // ISO-8601 string, or a missing / null / unparseable value (= no hand-in change).
+        let handInString: String? = try? c.decodeIfPresent(String.self, forKey: .handInDeadline)
+        if let raw = handInString {
+            handInDeadline = JSONCoding.parseISODate(raw)
+        } else {
+            handInDeadline = nil
+        }
     }
 }
 

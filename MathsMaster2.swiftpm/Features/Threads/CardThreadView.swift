@@ -6,6 +6,8 @@ struct ThreadRequest: Identifiable, Hashable {
     let cardID: UUID
     /// Question to put in the composer, e.g. `ThreadPrompts.explain`.
     var prefill: String?
+    /// The cropped scratchpad PNG for *Check my work*: sent into the thread as soon as it opens (intent `check_attempt`).
+    var attempt: Data?
 }
 
 /// A card's conversation with Claude (design plan §5.3): the card on one side (tap a line to ask about it), the thread
@@ -24,6 +26,7 @@ struct CardThreadView: View {
     @State private var scrollTick = 0
     @State private var pendingConfirmation: CardProposal?
     @State private var applyRefusedMessage: String?
+    @AppStorage(FlashcardWeaknessPolicy.majorOnlyKey) private var logMajorOnly = true
 
     var body: some View {
         NavigationStack {
@@ -52,6 +55,7 @@ struct CardThreadView: View {
                                       clientProvider: clientProvider ?? { try VPSConnection.shared.makeClient() })
             session = s
             await s.open(prefill: request.prefill)
+            if let attempt = request.attempt { s.checkMyWork(png: attempt) }
         }
         .onDisappear { session?.stopListening() }
     }
@@ -141,6 +145,9 @@ struct CardThreadView: View {
                     .padding(.horizontal, 16)
                     .padding(.bottom, 10)
             }
+            if !session.pendingWeaknesses.isEmpty {
+                weaknessChips(session)
+            }
             if let refused = applyRefusedMessage {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.again)
@@ -185,6 +192,31 @@ struct CardThreadView: View {
                      : "The new text doesn't follow the card format (see the warnings). The old wording is kept in the card's revisions.")
             }
         }
+    }
+
+    /// One compact chip per mistake Claude spotted: 1-tap *Not a big deal (Ignore)*, or *Log it* to track it.
+    private func weaknessChips(_ session: CardThreadSession) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(session.pendingWeaknesses, id: \.self) { weakness in
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.bubble.fill").foregroundStyle(Theme.hard)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(weakness.concept).font(.footnote.weight(.semibold)).lineLimit(1)
+                        Text(weakness.summary).font(.caption).foregroundStyle(Theme.ink2).lineLimit(2)
+                    }
+                    Spacer(minLength: 8)
+                    Button { Task { await session.logWeakness(weakness) } } label: { Label("Log it", systemImage: "plus.circle") }
+                        .buttonStyle(.bordered).controlSize(.small)
+                    Button { session.ignoreWeakness(weakness) } label: { Text("Not a big deal (Ignore)") }
+                        .buttonStyle(.bordered).controlSize(.small).tint(Theme.ink2)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(Theme.hard.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            Toggle("Only log major mistakes", isOn: $logMajorOnly)
+                .font(.caption).tint(Theme.accent)
+        }
+        .padding(.horizontal, 16).padding(.bottom, 8)
     }
 
     private func transcriptPayload(for session: CardThreadSession) -> ThreadTranscriptHTML.Payload {

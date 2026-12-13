@@ -144,6 +144,10 @@ struct TodayMiniCalendarCard: View {
                         legendDot(color: Theme.easy, label: "Supervisions")
                         legendDot(color: Theme.again, label: "Exams")
                         legendDot(color: Theme.good, label: "Sheets")
+                        HStack(spacing: 4) {
+                            Image(systemName: "tray.and.arrow.up.fill").font(.system(size: 8)).foregroundStyle(Theme.hard)
+                            Text("Hand-ins")
+                        }
                         Spacer()
                     }
                     .font(.caption2)
@@ -188,8 +192,20 @@ struct TodayMiniCalendarCard: View {
                         .controlSize(.small)
                     }
 
+                    // Hand-ins due on the selected day, linked to their supervision
+                    let dayHandIns = scheduleStore.events.filter { $0.kind == .supervision && $0.handInOccursOn(selectedDay, calendar: calendar) }
+                    if !dayHandIns.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(dayHandIns) { supervision in
+                                HandInDueRow(supervision: supervision, compact: true) {
+                                    eventSheetRequest = QuickEventRequest(existing: supervision)
+                                }
+                            }
+                        }
+                    }
+
                     // Selected day's Lectures, Supervisions & Exams
-                    if dayEvents.isEmpty {
+                    if dayEvents.isEmpty && dayHandIns.isEmpty {
                         HStack(spacing: 8) {
                             Image(systemName: "sun.max")
                                 .foregroundStyle(Theme.ink2)
@@ -200,7 +216,7 @@ struct TodayMiniCalendarCard: View {
                                 .foregroundStyle(Theme.ink2)
                         }
                         .padding(.vertical, 4)
-                    } else {
+                    } else if !dayEvents.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             ForEach(dayEvents) { event in
                                 dayEventRow(event)
@@ -266,6 +282,9 @@ struct TodayMiniCalendarCard: View {
                     if marker.hasSupervision { Circle().fill(Theme.easy).frame(width: 5, height: 5) }
                     if marker.hasExam { Circle().fill(Theme.again).frame(width: 5, height: 5) }
                     if marker.hasStudyBlockOrSheet { Circle().fill(Theme.good).frame(width: 5, height: 5) }
+                    if marker.hasHandIn {
+                        Image(systemName: "tray.and.arrow.up.fill").font(.system(size: 6)).foregroundStyle(Theme.hard)
+                    }
                 }
                 .frame(height: 6)
             }
@@ -331,6 +350,10 @@ struct TodayMiniCalendarCard: View {
                     }
                     .font(.caption)
                     .foregroundStyle(Theme.ink2)
+
+                    if let handIn = event.handInDeadline, event.kind == .supervision {
+                        HandInBadge(deadline: handIn)
+                    }
                 }
 
                 Spacer(minLength: 4)

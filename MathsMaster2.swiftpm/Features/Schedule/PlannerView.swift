@@ -439,7 +439,7 @@ struct PlannerView: View {
             emptyStatePanel
         } else {
             // Study plan highlights right at the top of Upcoming
-            if !plan.upcomingSupervisions.isEmpty || !plan.prioritizedExamFocus.isEmpty {
+            if !plan.upcomingSupervisions.isEmpty || !plan.prioritizedExamFocus.isEmpty || !plan.upcomingHandIns.isEmpty {
                 studyFocusStrip(plan: plan)
             }
 
@@ -470,16 +470,21 @@ struct PlannerView: View {
                     }
                 }
             } else {
-                let grouped = groupEventsByDay(filteredEvents, calendar: calendar)
+                let grouped = HandInPlanning.agenda(
+                    events: filteredEvents,
+                    includePast: showPastAgenda,
+                    startOfToday: startOfToday,
+                    calendar: calendar
+                )
                 VStack(alignment: .leading, spacing: 16) {
                     ForEach(grouped, id: \.day) { group in
                         VStack(alignment: .leading, spacing: 8) {
                             daySectionHeader(group.day, calendar: calendar)
                             Panel {
                                 VStack(alignment: .leading, spacing: 12) {
-                                    ForEach(Array(group.events.enumerated()), id: \.element.id) { index, event in
+                                    ForEach(Array(group.entries.enumerated()), id: \.element.id) { index, entry in
                                         if index > 0 { Divider() }
-                                        eventRow(event)
+                                        agendaRow(entry)
                                     }
                                 }
                             }
@@ -495,6 +500,20 @@ struct PlannerView: View {
             Text("Study plan focus").font(.title2.bold())
             Panel {
                 VStack(alignment: .leading, spacing: 12) {
+                    if let nextHandIn = plan.upcomingHandIns.first {
+                        HandInDueRow(supervision: nextHandIn.event, compact: true) {
+                            editorRequest = EditorSheetRequest(existing: nextHandIn.event)
+                        }
+                        HStack(spacing: 8) {
+                            HandInBadge(deadline: nextHandIn.deadline)
+                            if nextHandIn.remainingQuestions > 0 {
+                                Text("\(nextHandIn.remainingQuestions) question\(nextHandIn.remainingQuestions == 1 ? "" : "s") to go")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.ink2)
+                            }
+                        }
+                        Divider()
+                    }
                     if let nextSupo = plan.upcomingSupervisions.first {
                         HStack(spacing: 12) {
                             Image(systemName: "person.2.fill")
@@ -556,6 +575,25 @@ struct PlannerView: View {
         }
     }
 
+    @ViewBuilder
+    private func agendaRow(_ entry: AgendaEntry) -> some View {
+        switch entry {
+        case .event(let event):
+            eventRow(event)
+        case .handIn(let supervision):
+            HandInDueRow(supervision: supervision) {
+                editorRequest = EditorSheetRequest(existing: supervision)
+            }
+            .contextMenu {
+                Button {
+                    editorRequest = EditorSheetRequest(existing: supervision)
+                } label: {
+                    Label("Open supervision", systemImage: "person.2")
+                }
+            }
+        }
+    }
+
     private func eventRow(_ event: ScheduleEvent) -> some View {
         let course = event.courseID.flatMap { library.manifest.course($0) }
         let color = course?.colour.color ?? kindAccent(event.kind)
@@ -594,6 +632,10 @@ struct PlannerView: View {
                     }
                     .font(.caption)
                     .foregroundStyle(Theme.ink2)
+
+                    if let handIn = event.handInDeadline, event.kind == .supervision {
+                        HandInBadge(deadline: handIn)
+                    }
 
                     if let course {
                         Text(course.name)
@@ -898,6 +940,13 @@ struct PlannerView: View {
                     .accessibilityLabel("Edit supervision")
                 }
 
+                if let handIn = item.event.handInDeadline {
+                    HandInBadge(
+                        deadline: handIn,
+                        isDone: (item.linkedSheet?.totalQuestions ?? 0) > 0 && item.remainingQuestions == 0
+                    )
+                }
+
                 Text(item.targetSummary)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(Theme.ink)
@@ -1085,17 +1134,6 @@ struct PlannerView: View {
         return Text(prefix + formatted)
             .font(.headline)
             .foregroundStyle(delta == 0 ? Theme.accent : Theme.ink2)
-    }
-
-    private func groupEventsByDay(_ events: [ScheduleEvent], calendar: Calendar) -> [(day: CalendarDate, events: [ScheduleEvent])] {
-        var buckets: [CalendarDate: [ScheduleEvent]] = [:]
-        for event in events {
-            let day = event.startDay(in: calendar)
-            buckets[day, default: []].append(event)
-        }
-        return buckets.keys.sorted().map { day in
-            (day: day, events: ScheduleMerge.sortEvents(buckets[day] ?? []))
-        }
     }
 
     private func weekRangeTitle(start: CalendarDate, end: CalendarDate, calendar: Calendar) -> String {
