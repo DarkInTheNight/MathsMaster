@@ -106,6 +106,7 @@ jobs:
           echo "$LIST" | head -20
           echo "$LIST" | grep -qx "Payload/MathsMaster.app/MathsMaster" || { echo "ipa lacks executable"; exit 1; }
           echo "$LIST" | grep -qx "Payload/MathsMaster.app/Info.plist" || { echo "ipa lacks Info.plist"; exit 1; }
+          ! echo "$LIST" | grep -q '\.swift$' || { echo "swift sources leaked into the bundle as resources"; exit 1; }
           # Sanity: free-Apple-ID friendly (no entitlements baked in) and the right identity.
           P="$APP/Info.plist"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$P")" = "com.darkinthenight.mathsmaster"

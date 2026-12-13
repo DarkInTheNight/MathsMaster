@@ -24,11 +24,14 @@ targets:
     type: application
     platform: iOS
     sources:
-      - path: ../MathsMaster2.swiftpm
-        includes:
-          - "**/*.swift"
-        excludes:
-          - Package.swift            # Playgrounds manifest (imports AppleProductTypes)
+      # List the folders (not the .swiftpm root): xcodegen treats a *.swiftpm directory as one opaque
+      # folder reference and would bundle the .swift files as resources instead of compiling them.
+      # Package.swift (Playgrounds manifest) and Resources/ (MathJax licence only) live outside these.
+      - path: ../MathsMaster2.swiftpm/App
+      - path: ../MathsMaster2.swiftpm/Core
+      - path: ../MathsMaster2.swiftpm/Features
+      - path: ../MathsMaster2.swiftpm/Services
+      - path: ../MathsMaster2.swiftpm/UI
       - path: Assets.xcassets
     settings:
       base:
