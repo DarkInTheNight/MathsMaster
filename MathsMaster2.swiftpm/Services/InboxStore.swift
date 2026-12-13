@@ -115,7 +115,7 @@ final class InboxStore {
         // The server reads the mirror, so the latest notes and cards must be there first.
         await backUpFirst(library: library)
         if let failure = BackupController.shared.lastError, isRecentFailure() {
-            errorMessage = "Backing up to the server failed, so Claude can't see your latest notes: \(failure)"
+            errorMessage = "Backing up to the server failed, so Antigravity can't see your latest notes: \(failure)"
             return nil
         }
         do {

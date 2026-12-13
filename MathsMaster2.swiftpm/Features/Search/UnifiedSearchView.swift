@@ -954,7 +954,7 @@ private struct SearchCardPreviewSheet: View {
                         .buttonStyle(.borderedProminent)
 
                         Button(action: onThread) {
-                            Label("Talk to Claude", systemImage: "bubble.left.and.bubble.right")
+                            Label("Talk to Antigravity", systemImage: "bubble.left.and.bubble.right")
                         }
                         .buttonStyle(.bordered)
 

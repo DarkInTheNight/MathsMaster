@@ -34,7 +34,7 @@ struct CardThreadView: View {
                 if let session { content(session) } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
             }
             .background(Theme.background)
-            .navigationTitle("Talk to Claude")
+            .navigationTitle("Talk to Antigravity")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
@@ -42,7 +42,7 @@ struct CardThreadView: View {
                     Menu {
                         Button { showCard.toggle() } label: { Label(showCard ? "Hide the card" : "Show the card", systemImage: "rectangle.on.rectangle") }
                         Button(role: .destructive) { Task { await session?.forgetClaudeSession() } } label: {
-                            Label("Start a fresh Claude session", systemImage: "arrow.counterclockwise")
+                            Label("Start a fresh Antigravity session", systemImage: "arrow.counterclockwise")
                         }
                     } label: { Image(systemName: "ellipsis.circle") }
                 }
@@ -280,7 +280,7 @@ struct CardThreadView: View {
     private func emptyState(_ session: CardThreadSession) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Ask anything about this card").font(.headline)
-            Text("Tap a line of the card to quote it, type, or write with the Pencil. Claude has your whole course open, and can suggest edits or companion cards for you to apply.")
+            Text("Tap a line of the card to quote it, type, or write with the Pencil. Antigravity has your whole course open, and can suggest edits or companion cards for you to apply.")
                 .font(.subheadline).foregroundStyle(Theme.ink2)
             HStack {
                 Button { session.draft = ThreadPrompts.explain } label: { Label("Explain this card", systemImage: "lightbulb") }.buttonStyle(.bordered)
@@ -292,7 +292,7 @@ struct CardThreadView: View {
 
     private func unansweredNote(_ session: CardThreadSession) -> some View {
         HStack {
-            Label("Claude hasn't answered your last message.", systemImage: "clock").font(.footnote)
+            Label("Antigravity hasn't answered your last message.", systemImage: "clock").font(.footnote)
             Spacer()
             Button("Try again") { session.retry() }.buttonStyle(.bordered)
         }

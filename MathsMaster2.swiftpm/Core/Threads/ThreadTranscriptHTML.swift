@@ -54,10 +54,10 @@ enum ThreadTranscriptHTML {
             liveStatus = ""
         case .sending:
             liveHTML = ""
-            liveStatus = "Sending to Claude…"
+            liveStatus = "Sending to Antigravity…"
         case .streaming:
             liveHTML = live.text.isEmpty ? "" : RichMathHTML.render(live.text, mode: .markdown)
-            liveStatus = live.status ?? (live.text.isEmpty ? "Claude is thinking…" : "Claude is writing…")
+            liveStatus = live.status ?? (live.text.isEmpty ? "Antigravity is thinking…" : "Antigravity is writing…")
         }
         return Payload(
             messages: renderedMessages,
@@ -168,13 +168,13 @@ enum ThreadTranscriptHTML {
         }
 
         if assessment.cardChangedSinceProposal && decision == nil {
-            html += "<div class=\"prop-note prop-note-warn\">ℹ You edited this card after Claude looked at it, so the diff below is against your current text.</div>"
+            html += "<div class=\"prop-note prop-note-warn\">ℹ You edited this card after Antigravity looked at it, so the diff below is against your current text.</div>"
         }
         for problem in assessment.lintProblems {
             html += "<div class=\"prop-note prop-note-warn\">⚠ Format: \(escapeHTML(problem))</div>"
         }
         for problem in proposal.lint {
-            html += "<div class=\"prop-note prop-note-warn\">⚠ Claude's check: \(escapeHTML(problem))</div>"
+            html += "<div class=\"prop-note prop-note-warn\">⚠ Antigravity's check: \(escapeHTML(problem))</div>"
         }
 
         if assessment.isNewCard {

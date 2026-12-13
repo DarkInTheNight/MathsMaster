@@ -85,7 +85,7 @@ struct AnkiImportView: View {
                 }
             }
         case .ready(let version, let claude):
-            Label(claude ? "Server connected (v\(version))" : "Server connected (v\(version)). Claude isn't signed in there, but importing doesn't need it.",
+            Label(claude ? "Server connected (v\(version))" : "Server connected (v\(version)). Antigravity isn't signed in there, but importing doesn't need it.",
                   systemImage: "checkmark.circle")
                 .font(.footnote).foregroundStyle(Theme.ink2)
         }

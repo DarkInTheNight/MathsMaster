@@ -608,14 +608,14 @@ private struct CardBrowserRow: View {
                     Label("Open in notes\(pageSuffix)", systemImage: "doc.text.magnifyingglass")
                 }
             }
-            Button(action: onThread) { Label("Talk to Claude about this card", systemImage: "bubble.left.and.bubble.right") }
+            Button(action: onThread) { Label("Talk to Antigravity about this card", systemImage: "bubble.left.and.bubble.right") }
             Button { toggle { $0.starred.toggle() } } label: { Label(card.starred ? "Remove star" : "Star", systemImage: card.starred ? "star.slash" : "star") }
             Button { toggle { $0.flagged.toggle() } } label: { Label(card.flagged ? "Remove flag" : "Flag", systemImage: "flag") }
             Button { toggle { $0.suspended.toggle() } } label: { Label(card.suspended ? "Unsuspend" : "Suspend", systemImage: "pause") }
             Button(role: .destructive) { onDelete(true) } label: { Label("Delete", systemImage: "trash") }
         }
         .swipeActions {
-            Button { onThread() } label: { Label("Claude", systemImage: "sparkles") }.tint(Theme.accent)
+            Button { onThread() } label: { Label("Antigravity", systemImage: "sparkles") }.tint(Theme.accent)
             // Not role: .destructive: the card stays until the confirmation is accepted.
             Button { onDelete(false) } label: { Label("Delete", systemImage: "trash") }.tint(.red)
             Button { toggle { $0.suspended.toggle() } } label: { Label("Suspend", systemImage: "pause") }

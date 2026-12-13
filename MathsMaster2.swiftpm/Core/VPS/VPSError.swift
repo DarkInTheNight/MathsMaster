@@ -50,9 +50,9 @@ enum VPSError: Error, Equatable, Sendable {
             switch code {
             case "library_not_mirrored", "course_not_mirrored", "guidelines_missing":
                 return "\(message) Run “Back up to server now” first, then try again."
-            case "claude_auth": return "Claude isn't signed in on the server. Sign in to Claude Code there, then try again."
-            case "claude_limit": return "The Claude usage limit is reached. Try again later."
-            case "thread_busy": return "Claude is still answering the previous message in this thread."
+            case "claude_auth": return "Antigravity isn't signed in on the server. Sign in to Antigravity there, then try again."
+            case "claude_limit": return "The Antigravity usage limit is reached. Try again later."
+            case "thread_busy": return "Antigravity is still answering the previous message in this thread."
             default: return message.isEmpty ? "The server reported an error (\(code))." : message
             }
         case .badResponse(let detail): return "The server's reply wasn't understood (\(detail)). The app and server may be different versions."
