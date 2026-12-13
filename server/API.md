@@ -600,7 +600,8 @@ Response:
       "start": "2026-12-17T16:00:00Z",
       "end": "2026-12-17T17:00:00Z",
       "location": "CMS MR4",
-      "notes": null
+      "notes": null,
+      "handInDeadline": null
     },
     {
       "op": "add",
@@ -610,11 +611,14 @@ Response:
       "start": "2026-12-14T11:00:00Z",
       "end": "2026-12-14T12:00:00Z",
       "location": null,
-      "notes": null
+      "notes": null,
+      "handInDeadline": null
     }
   ]
 }
 ```
+
+**Hand-in deadlines (v0.22).** Supervisions (in `existingSupervisions`, `PUT /v1/calendar/supervisions`, `gcal-sync`) and operations carry an optional ISO 8601 `handInDeadline` (`null`/omitted if none). *"Add Analysis supo Thursday 2pm, hand-in Tuesday 5pm"* sets both `start`/`end` and `handInDeadline` on one `add`; *"Move my Algebra hand-in to Wednesday 4pm"* is one `update` that changes only `handInDeadline`. Operations carry the full resulting state: an `update` that omits `handInDeadline` keeps the existing one. The model clears one with an empty string (the response then has `null`).
 
 ### `POST /v1/schedule/fetch-ical`
 
@@ -649,11 +653,14 @@ Saves the owner's supervision events list (**supervisions only — no lectures**
       "start": "2026-12-17T16:00:00Z",
       "end": "2026-12-17T17:00:00Z",
       "location": "CMS MR4",
-      "notes": "Sheet 3 Q1-Q6"
+      "notes": "Sheet 3 Q1-Q6",
+      "handInDeadline": "2026-12-15T17:00:00Z"
     }
   ]
 }
 ```
+
+With `handInDeadline`, the `.ics` feed (and `gcal-sync`) add `Hand-in deadline: Tue 15 Dec 17:00` (UK time) to the supervision's description and emit a linked 15-minute `Hand-in: <title>` event at the deadline (id `<id>-handin`, so moves/deletes stay in sync). Invalid timestamps → 400 `bad_event`.
 
 Response:
 
@@ -714,7 +721,7 @@ Prerequisites: `library.json`, the course folder and `AI/card-guidelines.md` mus
 | `generate_cards` | `lectures?` ("13-16"), `documents?` (paths under the course folder), `instructions?` | optional | `{cards[], report}` |
 | `enhance_cards` | `cardIds?` (default: whole deck), `instructions?` | optional | `{changes[], report}` |
 | `explain` | `cardId` or `card`, `question?` | optional | `{html}` |
-| `check_attempt` | `cardId` or `card` (or `filename`, `questionNumber?`, `sheetHash?`), `instructions?` | **required**: the attempt as an image | `{verdict, summary, html, issues[], detectedWeaknesses?[]}` (multi-method Socratic check; consults cached `solutions.json` when available as sanity check only; optional `detectedWeaknesses` logs weaknesses automatically) |
+| `check_attempt` | `cardId` or `card` (or `filename`, `questionNumber?`, `sheetHash?`), `instructions?` | **required**: the attempt as an image | `{verdict, summary, html, issues[], detectedWeaknesses?[]}` (multi-method Socratic check; consults cached `solutions.json` when available as sanity check only; optional `detectedWeaknesses` logs weaknesses automatically; for a single flashcard it is *selective*: shorthand and minor skipped steps are never logged, only major conceptual errors / wrong claims / fundamental proof gaps, at most 2 (`[]` for minor slips); sheet and exam-practice checks keep thorough logging) |
 | `transcribe` | `mode?`: `card` (default) \| `math` \| `text` | **required**: the handwriting image | `{html, unclear[]}` |
 | `prepare_solutions` | `filename`, `sheetHash?`, `documentPath?`, `questionText?`, `questionNumbers?` | optional (up to 12 sheet pages) | `{sheetHash, filename, provider, model, generatedAt, questionCount, questionNumbers[]}` (writes hidden `solutions/<sheetHash>.json`; never exposes raw solutions in job result) |
 

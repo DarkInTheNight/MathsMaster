@@ -64,6 +64,7 @@ APPLY_NATURAL_SCHEMA = {
                     "end": {"type": "string"},
                     "location": {"type": ["string", "null"]},
                     "notes": {"type": ["string", "null"]},
+                    "handInDeadline": {"type": ["string", "null"]},
                 },
                 "required": ["op", "title", "start", "end"],
             },
@@ -154,6 +155,11 @@ def apply_natural_prompt(
             dt_start = parse_iso_datetime(start, tz_obj)
             day_hint = f" [{dt_start.astimezone(tz_obj).strftime('%a %d %b %H:%M')}]" if dt_start else ""
             extra = f" | notes={notes[:200]}" if notes else ""
+            hand_in = str(s.get("handInDeadline") or "").strip()
+            if hand_in:
+                dt_hi = parse_iso_datetime(hand_in, tz_obj)
+                hi_hint = f" [{dt_hi.astimezone(tz_obj).strftime('%a %d %b %H:%M')}]" if dt_hi else ""
+                extra += f" | handInDeadline={hand_in}{hi_hint}"
             supo_lines.append(
                 f"- eventId={sid} | title={title} | courseId={cid} | start={start}{day_hint} | end={end} | location={loc}{extra}"
             )
@@ -188,8 +194,19 @@ def apply_natural_prompt(
                 + "`), and output `start` and `end` as full ISO 8601 strings with explicit timezone offset or `Z`.\n"
                 "6. Match `courseId` verbatim to one of the Courses above whenever a course matches, else `null`.\n"
                 "7. Write a concise, clear one-sentence `summary` describing the changes.\n"
-                "8. Do not call any tools. Return ONLY valid JSON matching the schema:\n"
-                '{"summary": "...", "operations": [{"op": "add|update|delete", "eventId": "...|null", "title": "...", "courseId": "...|null", "start": "ISO8601", "end": "ISO8601", "location": "...|null", "notes": "...|null"}]}'
+                "8. HAND-IN DEADLINES: a supervision may have a linked work hand-in deadline (`handInDeadline`, a full ISO 8601 "
+                "string, `null` if none). When the instruction mentions a hand-in / deadline / due time "
+                "('Add Analysis supo Thursday 2pm, hand-in Tuesday 5pm'), set BOTH `start`/`end` (the supervision) AND "
+                "`handInDeadline` (Tuesday 5pm) on the same `\"add\"` operation. For 'Move my Algebra hand-in to "
+                "Wednesday 4pm', emit ONE `\"update\"` for the matching existing supervision (copy its `eventId`, "
+                "`title`, `start`, `end` unchanged) with the new `handInDeadline` only. Never move the supervision "
+                "itself when only the hand-in changes, and never move the hand-in when only the supervision moves. "
+                "If the instruction says to remove/clear a hand-in, `\"update\"` with `handInDeadline: \"\"` (empty string). "
+                "Otherwise copy `handInDeadline` from Existing supervisions (or use `null` when there is none). "
+                "The hand-in is normally BEFORE the supervision; resolve it relative to the same Reference dates, "
+                "in the user's timezone, with an explicit offset or `Z`. Do NOT create a separate supervision for a hand-in.\n"
+                "9. Do not call any tools. Return ONLY valid JSON matching the schema:\n"
+                '{"summary": "...", "operations": [{"op": "add|update|delete", "eventId": "...|null", "title": "...", "courseId": "...|null", "start": "ISO8601", "end": "ISO8601", "location": "...|null", "notes": "...|null", "handInDeadline": "ISO8601|null"}]}'
             ),
         ]
     )
@@ -363,6 +380,19 @@ class ScheduleAssistant:
             else:
                 notes = None
 
+            hand_in: str | None = None
+            raw_hi = item.get("handInDeadline")
+            if isinstance(raw_hi, str) and raw_hi.strip():
+                hi_dt = parse_iso_datetime(raw_hi, tz_obj)
+                if hi_dt is not None:
+                    hand_in = format_iso_datetime(hi_dt)
+            if hand_in is None and existing is not None and not (isinstance(raw_hi, str) and not raw_hi.strip()):
+                # Operations carry the full resulting state: keep the existing deadline unless the AI
+                # changed it (an explicit empty string clears it).
+                hi_dt = parse_iso_datetime(str(existing.get("handInDeadline") or ""), tz_obj)
+                if hi_dt is not None:
+                    hand_in = format_iso_datetime(hi_dt)
+
             operations.append(
                 {
                     "op": op,
@@ -373,6 +403,7 @@ class ScheduleAssistant:
                     "end": format_iso_datetime(end_dt),
                     "location": location,
                     "notes": notes,
+                    "handInDeadline": hand_in,
                 }
             )
 
@@ -578,6 +609,45 @@ def fold_ics_line(line: str, max_octets: int = 75) -> str:
     return "\r\n ".join(out)
 
 
+HANDIN_SUFFIX = "-handin"
+HANDIN_DURATION = timedelta(minutes=15)
+CAL_TZ_NAME = "Europe/London"
+
+
+def parse_hand_in(raw: Any) -> datetime | None:
+    """A supervision's optional `handInDeadline` as an aware datetime (None if unset/invalid)."""
+    return parse_iso_datetime(raw) if isinstance(raw, str) and raw.strip() else None
+
+
+def hand_in_line(deadline: datetime) -> str:
+    """e.g. `Hand-in deadline: Tue 15 Dec 17:00` (UK local time)."""
+    return "Hand-in deadline: " + deadline.astimezone(ZoneInfo(CAL_TZ_NAME)).strftime("%a %d %b %H:%M")
+
+
+def supervision_description(notes: Any, deadline: datetime | None) -> str:
+    """Event description: the notes plus the hand-in deadline line, if any."""
+    parts = [str(notes or "").strip()]
+    if deadline is not None:
+        parts.append(hand_in_line(deadline))
+    return "\n".join(p for p in parts if p)
+
+
+def hand_in_event(ev: dict, deadline: datetime) -> dict:
+    """The linked 15-minute `Hand-in: <title>` event, keyed `<id>-handin`."""
+    title = str(ev.get("title") or "Supervision").strip() or "Supervision"
+    out = {
+        **ev,
+        "id": f"{ev.get('id')}{HANDIN_SUFFIX}",
+        "title": f"Hand-in: {title}",
+        "start": format_iso_datetime(deadline),
+        "end": format_iso_datetime(deadline + HANDIN_DURATION),
+        "location": None,
+        "notes": f"Hand-in for supervision: {title}",
+    }
+    out.pop("handInDeadline", None)
+    return out
+
+
 def render_supervisions_ics(events: list[dict], *, dtstamp_dt: datetime | None = None) -> str:
     stamp = format_ics_utc(dtstamp_dt or datetime.now(timezone.utc))
     lines = [
@@ -591,7 +661,15 @@ def render_supervisions_ics(events: list[dict], *, dtstamp_dt: datetime | None =
         "REFRESH-INTERVAL;VALUE=DURATION:PT1H",
         "X-PUBLISHED-TTL:PT1H",
     ]
+    expanded: list[dict] = []
     for ev in events:
+        deadline = parse_hand_in(ev.get("handInDeadline"))
+        if deadline is None:
+            expanded.append(ev)
+            continue
+        expanded.append({**ev, "notes": supervision_description(ev.get("notes"), deadline)})
+        expanded.append(hand_in_event(ev, deadline))
+    for ev in expanded:
         start_dt = parse_iso_datetime(str(ev.get("start") or ""))
         end_dt = parse_iso_datetime(str(ev.get("end") or ""))
         if start_dt is None:
@@ -627,13 +705,14 @@ def render_supervisions_ics(events: list[dict], *, dtstamp_dt: datetime | None =
     return "\r\n".join(fold_ics_line(line) for line in lines) + "\r\n"
 
 
-def _event_fingerprint(ev: dict) -> tuple[str, str, str, str, str]:
+def _event_fingerprint(ev: dict) -> tuple[str, ...]:
     return (
         str(ev.get("title") or ""),
         str(ev.get("start") or ""),
         str(ev.get("end") or ""),
         str(ev.get("location") or ""),
         str(ev.get("notes") or ""),
+        str(ev.get("handInDeadline") or ""),
     )
 
 
@@ -726,6 +805,11 @@ class SupervisionsStore:
             notes_raw = item.get("notes")
             notes = str(notes_raw).strip()[:2000] if isinstance(notes_raw, str) and notes_raw.strip() else None
 
+            raw_hi = item.get("handInDeadline")
+            hand_in_dt = parse_hand_in(raw_hi)
+            if isinstance(raw_hi, str) and raw_hi.strip() and hand_in_dt is None:
+                raise ScheduleError(400, "bad_event", f"event {eid!r} has invalid ISO 8601 handInDeadline")
+
             normalized_by_id[eid] = {
                 "id": eid,
                 "title": title[:300],
@@ -734,6 +818,7 @@ class SupervisionsStore:
                 "end": format_iso_datetime(end_dt.astimezone(timezone.utc)),
                 "location": location,
                 "notes": notes,
+                "handInDeadline": format_iso_datetime(hand_in_dt.astimezone(timezone.utc)) if hand_in_dt else None,
             }
 
         now = now_iso()

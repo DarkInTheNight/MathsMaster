@@ -23,6 +23,44 @@ FAST_JOB_KINDS = ("explain", "check_attempt", "transcribe")
 BATCH_JOB_KINDS = ("generate_cards", "enhance_cards", "prepare_solutions")
 INTENTS = ("chat", "explain", "check_attempt")
 
+# Flashcard checks only flag genuinely important gaps; thorough mistake logging belongs to
+# example sheets / exam practice.
+FLASHCARD_MAX_WEAKNESSES = 2
+
+FLASHCARD_WEAKNESS_RULES = (
+    "- `detectedWeaknesses` is PRACTICAL and SELECTIVE for flashcards. Flashcards are dense: students "
+    "often write shorthand or skip trivial details they already know. DO NOT log minor omissions, "
+    "shorthand notation, or small skipped steps as `detectedWeaknesses` (if helpful, mention them "
+    "gently in the prose `html` feedback only). ONLY log a weakness for a major conceptual error, a "
+    "wrong mathematical claim, a fundamental proof gap, or a clearly recurring pattern: at most "
+    f"{FLASHCARD_MAX_WEAKNESSES} per attempt, and `[]` for minor slips. Full, thorough mistake logging "
+    "belongs to example sheets and exam practice, not to flashcard checks. Each entry is "
+    '`{"category": "<e.g. missing_hypothesis|quantifier_error|sign_error|edge_case|proof_structure|definition_gap>", '
+    '"concept": "<topic/concept>", "summary": "<concise description of the slip>"}`.'
+)
+
+SHEET_WEAKNESS_RULES = (
+    "- Also include `detectedWeaknesses`: an array of 0–5 concise weakness entries "
+    '`{"category": "<e.g. missing_hypothesis|quantifier_error|sign_error|edge_case|proof_structure|definition_gap>", '
+    '"concept": "<topic/concept>", "summary": "<concise description of the recurring slip>"}` '
+    "(use `[]` if the attempt shows no weaknesses). Example sheets and exam practice deserve thorough "
+    "mistake logging, but still skip pure typos."
+)
+
+THREAD_SELECTIVE_NOTE = (
+    "Be practical, not nit-picky: flashcards are dense and students write shorthand or skip trivial "
+    "details they already know. Mention minor omissions or notation shortcuts gently in passing (or not "
+    "at all); only dwell on a major conceptual error, a wrong mathematical claim, or a fundamental proof "
+    "gap. Never present a minor slip as a weakness or a pattern of mistakes."
+)
+
+
+def is_flashcard_check(params: dict) -> bool:
+    """A check_attempt on a single flashcard (not a sheet/past-paper question)."""
+    if params.get("filename") or params.get("sheetHash") or params.get("questionText"):
+        return False
+    return bool(params.get("card") or params.get("cardId"))
+
 _INLINE_PROPOSALS = re.compile(r"<!--\s*mm:proposals\s*(\[[\s\S]*?\]|\{[\s\S]*?\})\s*-->", re.M)
 
 _CHAT_RULES = (
@@ -315,10 +353,8 @@ def job_task(
             "- Be precise, kind, and deeply Socratic: say clearly what is right, pinpoint any logical slip or "
             "missing hypothesis, and in `suggestion` give the minimum guiding question or concept nudge needed "
             "without writing out or spoiling the rest of the proof. Do not grade for them.\n"
-            "- Also include `detectedWeaknesses`: an array of 0–5 concise weakness entries "
-            '`{"category": "<e.g. missing_hypothesis|quantifier_error|sign_error|edge_case|proof_structure|definition_gap>", '
-            '"concept": "<topic/concept>", "summary": "<concise description of the recurring slip>"}` '
-            "(use `[]` if the attempt shows no weaknesses)."
+            + (FLASHCARD_WEAKNESS_RULES if is_flashcard_check(params) else SHEET_WEAKNESS_RULES)
+            + "\n"
             f"{extra_block}\n\n# Output\n\nWrite `{out}`: "
             '{"verdict": "correct|minor_issues|incomplete|incorrect", "summary": "one line", '
             '"html": "<feedback, card HTML subset + MathJax>", '
@@ -544,7 +580,7 @@ def thread_prompt(
             "own mathematical merits. Multiple valid proof methods exist — treat the card back as one reference "
             "only, never a rigid script. Respect valid alternative proofs, say clearly what is right, pinpoint "
             "any missing step or logical slip, and guide them Socratically with the minimum nudge without "
-            "spoiling the rest of the proof, before they grade."
+            "spoiling the rest of the proof, before they grade.\n\n" + THREAD_SELECTIVE_NOTE
         )
     att = _attachments_block(run_id, attachments)
     if att:

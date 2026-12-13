@@ -356,6 +356,7 @@ class SupervisionEventIn(BaseModel):
     end: str = Field(..., min_length=1, max_length=64, description="ISO 8601 end timestamp")
     location: Optional[str] = Field(None, max_length=300, description="Optional room / college location")
     notes: Optional[str] = Field(None, max_length=2000, description="Optional supervision notes")
+    handInDeadline: Optional[str] = Field(None, max_length=64, description="Optional linked hand-in deadline, ISO 8601 (e.g. 2026-12-15T17:00:00Z); null/omitted if none")
 
 
 class ScheduleApplyNaturalIn(BaseModel):
