@@ -1,0 +1,41 @@
+# SideStore / sideloaded build of MathsMaster. Generated into MathsMaster.xcodeproj by xcodegen in CI
+# (.github/workflows/release-ipa.yml). The Swift sources are NOT copied: they are compiled straight from
+# ../MathsMaster2.swiftpm, so the Playgrounds project stays the single source of truth.
+#
+# Free Apple ID friendly: no entitlements file, no iCloud / push / app-group capabilities.
+name: MathsMaster
+options:
+  bundleIdPrefix: com.darkinthenight
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: false
+settings:
+  base:
+    SWIFT_VERSION: "5.0"            # matches swiftLanguageModes: [.v5] in Package.swift
+    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+    TARGETED_DEVICE_FAMILY: "1,2"   # iPhone + iPad
+    MARKETING_VERSION: "0.21"       # CI overrides on the xcodebuild command line
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_ASSET_PATHS: ""
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+targets:
+  MathsMaster:
+    type: application
+    platform: iOS
+    sources:
+      - path: ../MathsMaster2.swiftpm
+        includes:
+          - "**/*.swift"
+        excludes:
+          - Package.swift            # Playgrounds manifest (imports AppleProductTypes)
+      - path: Assets.xcassets
+    settings:
+      base:
+        PRODUCT_NAME: MathsMaster
+        PRODUCT_BUNDLE_IDENTIFIER: com.darkinthenight.mathsmaster
+        INFOPLIST_FILE: Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: ""
+        CODE_SIGN_ENTITLEMENTS: ""

@@ -1,8 +1,14 @@
 # Releasing and installing
 
-## How a release happens
+## SideStore (current route): `.github/workflows/release-ipa.yml`
 
-Every merge to `main` runs `.github/workflows/release.yml`, which:
+Run **Actions > Release IPA (SideStore) > Run workflow** with a version (e.g. `0.21`) and optional notes, or push a tag `ios-v0.21`. It builds the unsigned `MathsMaster-v<VERSION>.ipa` from `ios-app/project.yml` (xcodegen; Swift sources compiled directly from `MathsMaster2.swiftpm`, bundle ID `com.darkinthenight.mathsmaster`, no paid-only entitlements), publishes GitHub Release `ios-v<VERSION>` and prepends the version to the SideStore source `sidestore/apps.json` on `main` (previous versions kept).
+
+**One-time install on the iPad:** in SideStore > Sources > + add `https://raw.githubusercontent.com/DarkInTheNight/MathsMaster/main/sidestore/apps.json`, then tap Get on MathsMaster. Later releases appear as Update in SideStore. The first launch asks for the `iCloud Drive/MathsMaster` folder as before (Files picker, no iCloud entitlement needed).
+
+## Legacy: per-merge release (removed)
+
+Previously every merge to `main` ran `.github/workflows/release.yml`, which:
 
 1. builds the **unsigned** Release IPA (same build as the `app` job in CI);
 2. publishes a GitHub Release tagged `v0.<run number>` (always increasing) with the asset `MathsMaster2-<version>.ipa` and a changelog of the merged PRs since the previous release;
@@ -29,7 +35,7 @@ The tool takes the next number (`0.N`), copies `MathsMaster2.swiftpm` from the r
 
 **Owner:** open **Files › iCloud Drive › Playgrounds › MathsMaster-v0.N** (or **Pull** in Working Copy on `MathsMaster-ipad`) and open it in Swift Playgrounds. Ignore older versions. The new app has a fresh sandbox: on first launch pick the existing `iCloud Drive/MathsMaster` folder. An existing library is opened as is, never overwritten.
 
-SideStore is dropped for now. The GitHub release workflow still builds an unsigned IPA per merge; it is not used for delivery.
+SideStore is now the delivery route for MathsMaster (bundle ID `com.darkinthenight.mathsmaster`): see "SideStore" above. The old per-merge `release.yml` was removed.
 
 ## Fast path: a release in minutes
 
