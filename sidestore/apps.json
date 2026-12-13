@@ -1,0 +1,45 @@
+{
+  "name": "MathsMaster",
+  "subtitle": "Builds of MathsMaster for SideStore",
+  "description": "Unsigned MathsMaster builds. SideStore re-signs them on your iPad with your Apple ID.",
+  "identifier": "com.darkinthenight.mathsmaster.source",
+  "sourceURL": "https://raw.githubusercontent.com/DarkInTheNight/MathsMaster/main/sidestore/apps.json",
+  "iconURL": "https://raw.githubusercontent.com/DarkInTheNight/MathsMaster/main/sidestore/icon.png",
+  "tintColor": "#0D9488",
+  "apps": [
+    {
+      "name": "MathsMaster",
+      "bundleIdentifier": "com.darkinthenight.mathsmaster",
+      "developerName": "DarkInTheNight",
+      "subtitle": "Cambridge Part IB maths hub",
+      "localizedDescription": "The hub for the whole maths degree: courses, lecture-note PDFs with Apple Pencil annotation, example sheets, handwritten notes and spaced-repetition flashcards.",
+      "tintColor": "#0D9488",
+      "iconURL": "https://raw.githubusercontent.com/DarkInTheNight/MathsMaster/main/sidestore/icon.png",
+      "category": "productivity",
+      "screenshotURLs": [],
+      "versions": [
+        {
+          "version": "0.21",
+          "date": "2026-12-13T01:16:07Z",
+          "localizedDescription": "v0.16–v0.21: Search freeze fix, Today mini-calendar, Cambridge .ical subscriptions, AI Supo Manager, instant 1s Google Calendar push, Voice Mic, background PDF full-text (FTS5) indexing, Ask AI to find it, v0.18 crash hardening. First SideStore build.",
+          "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.21/MathsMaster-v0.21.ipa",
+          "size": 6754659,
+          "minOSVersion": "26.0"
+        }
+      ],
+      "version": "0.21",
+      "versionDate": "2026-12-13T01:16:07Z",
+      "versionDescription": "v0.16–v0.21: Search freeze fix, Today mini-calendar, Cambridge .ical subscriptions, AI Supo Manager, instant 1s Google Calendar push, Voice Mic, background PDF full-text (FTS5) indexing, Ask AI to find it, v0.18 crash hardening. First SideStore build.",
+      "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.21/MathsMaster-v0.21.ipa",
+      "size": 6754659,
+      "minOSVersion": "26.0",
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSMicrophoneUsageDescription": "Record voice notes and questions to transcribe into MathsMaster."
+        }
+      }
+    }
+  ],
+  "news": []
+}
