@@ -19,6 +19,14 @@
       "screenshotURLs": [],
       "versions": [
         {
+          "version": "0.23",
+          "date": "2026-12-13T10:28:57Z",
+          "localizedDescription": "- Fix two-finger scroll on the flashcard scratchpad in Finger + Pencil mode\n- Rebrand all user-facing AI labels to Antigravity",
+          "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.23/MathsMaster-v0.23.ipa",
+          "size": 7236098,
+          "minOSVersion": "26.0"
+        },
+        {
           "version": "0.22",
           "date": "2026-12-13T02:23:04Z",
           "localizedDescription": "- New Cambridge Maths heraldic app icon & logo\n- Voice mic fix (OSStatus -50 on iPadOS 26)\n- Supervision hand-in deadlines linked to events & calendar sync\n- Unified Check-my-work + per-card AI chat with MathJax\n- Flashcard scratchpad ghost-ink & smooth scroll fixes + 1-tap Flip back & try again\n- Selective flashcard mistake logging + 1-tap dismiss",
@@ -35,11 +43,11 @@
           "minOSVersion": "26.0"
         }
       ],
-      "version": "0.22",
-      "versionDate": "2026-12-13T02:23:04Z",
-      "versionDescription": "- New Cambridge Maths heraldic app icon & logo\n- Voice mic fix (OSStatus -50 on iPadOS 26)\n- Supervision hand-in deadlines linked to events & calendar sync\n- Unified Check-my-work + per-card AI chat with MathJax\n- Flashcard scratchpad ghost-ink & smooth scroll fixes + 1-tap Flip back & try again\n- Selective flashcard mistake logging + 1-tap dismiss",
-      "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.22/MathsMaster-v0.22.ipa",
-      "size": 7233896,
+      "version": "0.23",
+      "versionDate": "2026-12-13T10:28:57Z",
+      "versionDescription": "- Fix two-finger scroll on the flashcard scratchpad in Finger + Pencil mode\n- Rebrand all user-facing AI labels to Antigravity",
+      "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.23/MathsMaster-v0.23.ipa",
+      "size": 7236098,
       "minOSVersion": "26.0",
       "appPermissions": {
         "entitlements": [],
