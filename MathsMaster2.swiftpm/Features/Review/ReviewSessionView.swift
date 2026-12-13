@@ -17,7 +17,6 @@ struct ReviewSessionView: View {
 
     @Environment(CardStore.self) private var store
     @Environment(LibraryStore.self) private var library
-    @Environment(CoachingStore.self) private var coaching
     @Environment(\.dismiss) private var dismiss
 
     private enum UndoAction {
@@ -48,7 +47,7 @@ struct ReviewSessionView: View {
     @State private var section: Int?
     @State private var editing: Card?
     @State private var thread: ThreadRequest?
-    @State private var checker = AttemptChecker()
+    @State private var reflips = ReflipTracker()
 
     private var isFreeStudy: Bool { request.mode == .freeStudy }
     private var current: Card? { index < queue.count ? queue[index] : nil }
@@ -83,14 +82,7 @@ struct ReviewSessionView: View {
         .toolbar(.hidden, for: .navigationBar)
         .defersSystemGestures(on: .all)
         .task {
-            canvasController.onDrawingChange = { updated, canUndo, canRedo in
-                drawing = updated
-                canUndoInk = canUndo
-                canRedoInk = canRedo
-            }
-            canvasController.onPencilDoubleTap = { action in
-                scratchpad.handlePencilDoubleTap(action)
-            }
+            wire(canvasController)
             guard !started else { return }
             buildInitialQueue()
             started = true
@@ -109,6 +101,30 @@ struct ReviewSessionView: View {
         }) {
             CardThreadView(request: $0)
         }
+    }
+
+    private func wire(_ controller: AttemptCanvasController) {
+        controller.onDrawingChange = { updated, canUndo, canRedo in
+            drawing = updated
+            canUndoInk = canUndo
+            canRedoInk = canRedo
+        }
+        controller.onPencilDoubleTap = { action in
+            scratchpad.handlePencilDoubleTap(action)
+        }
+    }
+
+    /// Swaps in a brand-new `PKCanvasView` (and bumps the key below) so UIKit/PencilKit can never reuse stale ink tiles from
+    /// the previous card. `newCard: false` is a re-flip of the same card: the reflip count is kept.
+    private func resetScratchpad(newCard: Bool) {
+        canvasController.clear()
+        if newCard { reflips.newCard() } else { reflips.reflip() }
+        let fresh = AttemptCanvasController()
+        wire(fresh)
+        canvasController = fresh
+        drawing = PKDrawing()
+        canUndoInk = false
+        canRedoInk = false
     }
 
     private func buildInitialQueue() {
@@ -282,6 +298,7 @@ struct ReviewSessionView: View {
                             canRedo: canRedoInk,
                             bottomInset: (!horizontal && revealed) ? 24 : bottomClearance
                         )
+                        .id("\(card.id.uuidString)-\(reflips.scratchpadGeneration)")
                         .frame(height: (!horizontal && revealed) ? max(220, geo.size.height * 0.34) : nil)
                         if revealed {
                             Divider()
@@ -343,9 +360,6 @@ struct ReviewSessionView: View {
             ? CardText.progressiveHTML(stages: cardStages, revealedCount: max(1, revealedStages))
             : card.back
         return VStack(spacing: 0) {
-            AttemptMarkingPanel(card: card, checker: checker, mediaFolder: media) { summary in
-                thread = ThreadRequest(cardID: card.id, prefill: ThreadPrompts.discussMarking(summary: summary))
-            }
             if partial {
                 progressiveHeader(card: card, stages: cardStages)
             } else {
@@ -406,10 +420,14 @@ struct ReviewSessionView: View {
     /// Explain, Discuss, Check my attempt, and Jump to Source Proof (design plan §4.3 step 6, #3).
     private func claudeRow(_ card: Card) -> some View {
         HStack(spacing: 10) {
+            Button { flipBack(card) } label: { Label("Flip back & try again", systemImage: "arrow.uturn.backward.circle.fill") }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.accent)
+                .accessibilityHint("Hides the answer and gives you a fresh scratchpad")
             Button { thread = ThreadRequest(cardID: card.id, prefill: ThreadPrompts.explain) } label: { Label("Explain", systemImage: "lightbulb") }
             Button { thread = ThreadRequest(cardID: card.id) } label: { Label("Discuss", systemImage: "bubble.left.and.bubble.right") }
-            Button { checkAttempt(card) } label: { Label("Check my attempt", systemImage: "checkmark.bubble") }
-                .disabled(checker.isRunning || drawing.strokes.isEmpty)
+            Button { checkWork(card) } label: { Label("Check my work", systemImage: "checkmark.bubble") }
+                .disabled(drawing.strokes.isEmpty)
             if drawing.strokes.isEmpty { Text("Write an attempt first").font(.caption).foregroundStyle(Theme.ink2) }
             Spacer()
             if let anchor = card.source {
@@ -419,9 +437,21 @@ struct ReviewSessionView: View {
         .buttonStyle(.bordered)
     }
 
-    private func checkAttempt(_ card: Card) {
-        guard let png = AttemptImage.png(from: drawing) else { return }
-        checker.check(card: card, png: png, library: library, coachingStore: coaching)
+    /// *Check my work*: the cropped scratchpad PNG goes straight into the card's one conversation (`CardThreadView`), where the
+    /// marking is rendered with full MathJax and the student can keep asking follow-ups in the same session.
+    private func checkWork(_ card: Card) {
+        guard let png = AttemptImage.png(from: drawing, canvasSize: canvasController.canvasSize) else { return }
+        thread = ThreadRequest(cardID: card.id, attempt: png)
+    }
+
+    /// *Flip back & try again*: hides the back, fresh scratchpad, and counts the re-flip (logged with the review; never blocks rating).
+    private func flipBack(_ card: Card) {
+        withAnimation(.snappy) {
+            revealed = false
+            revealedStages = 0
+        }
+        section = nil
+        resetScratchpad(newCard: false)
     }
 
     private func mainBar(_ card: Card, portrait: Bool) -> some View {
@@ -670,11 +700,10 @@ struct ReviewSessionView: View {
     private func stepFreeStudy(by delta: Int) {
         let target = index + delta
         guard target >= 0 && target <= queue.count else { return }
-        checker.reset()
         index = target
         revealed = false
         revealedStages = 0
-        canvasController.clear()
+        resetScratchpad(newCard: true)
         shownAt = Date()
         section = nil
     }
@@ -687,13 +716,13 @@ struct ReviewSessionView: View {
         queue = head + tail
         revealed = false
         revealedStages = 0
-        canvasController.clear()
+        resetScratchpad(newCard: true)
         section = nil
     }
 
     private func grade(_ card: Card, _ rating: Rating) async {
         let ms = Int(Date().timeIntervalSince(shownAt) * 1000)
-        let entry = await store.grade(card, rating: rating, ms: ms, session: session)
+        let entry = await store.grade(card, rating: rating, ms: ms, session: session, reflips: reflips.count)
         done.append(entry)
         // A card still in a learning step comes back later in this session.
         let s = store.state(of: card)
@@ -707,21 +736,19 @@ struct ReviewSessionView: View {
     }
 
     private func advance() {
-        checker.reset()
         index += 1
         revealed = false
         revealedStages = 0
-        canvasController.clear()
+        resetScratchpad(newCard: true)
         shownAt = Date()
         section = nil
     }
 
     private func undoLast() async {
         guard let last = undoStack.popLast() else { return }
-        checker.reset()
         revealed = false
         revealedStages = 0
-        canvasController.clear()
+        resetScratchpad(newCard: true)
         shownAt = Date()
         section = nil
 
@@ -765,8 +792,7 @@ struct ReviewSessionView: View {
         revealedStages = 0
         freeProgress = FreeStudyProgress()
         undoStack = []
-        checker.reset()
-        canvasController.clear()
+        resetScratchpad(newCard: true)
         shownAt = Date()
         section = nil
     }

@@ -17,6 +17,8 @@ struct ScheduleChangePreviewItem: Identifiable, Hashable, Sendable {
     var newEnd: Date?
     var location: String?
     var notes: String?
+    /// The supervision's linked hand-in deadline after this change (nil when it has none).
+    var handInDeadline: Date? = nil
 }
 
 /// Pure Foundation applier for `POST /v1/schedule/apply-natural` operations.
@@ -61,7 +63,8 @@ enum ScheduleAIApplier {
                     newStart: op.start,
                     newEnd: newEnd,
                     location: nonEmpty(op.location),
-                    notes: nonEmpty(op.notes)
+                    notes: nonEmpty(op.notes),
+                    handInDeadline: op.handInDeadline
                 ))
 
             case .update:
@@ -85,6 +88,8 @@ enum ScheduleAIApplier {
                 if location == nil { location = existingMatch?.location }
                 var notes: String? = nonEmpty(op.notes)
                 if notes == nil { notes = existingMatch?.notes }
+                var handIn: Date? = op.handInDeadline
+                if handIn == nil { handIn = existingMatch?.handInDeadline }
 
                 items.append(ScheduleChangePreviewItem(
                     id: itemID,
@@ -94,7 +99,8 @@ enum ScheduleAIApplier {
                     newStart: newStart,
                     newEnd: newEnd,
                     location: location,
-                    notes: notes
+                    notes: notes,
+                    handInDeadline: handIn
                 ))
 
             case .delete:
@@ -188,7 +194,8 @@ enum ScheduleAIApplier {
             start: start,
             end: end,
             location: op.location,
-            notes: op.notes
+            notes: op.notes,
+            handInDeadline: op.handInDeadline
         )
     }
 
@@ -217,6 +224,9 @@ enum ScheduleAIApplier {
         }
         if let notes = nonEmpty(op.notes) {
             current.notes = notes
+        }
+        if let handIn = op.handInDeadline, current.kind == .supervision {
+            current.handInDeadline = handIn
         }
         return current
     }

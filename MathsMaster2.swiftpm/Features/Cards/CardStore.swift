@@ -494,7 +494,7 @@ final class CardStore {
 
     /// Grades a card: appends one line to this install's log and updates the derived state in O(1).
     @discardableResult
-    func grade(_ card: Card, rating: Rating, ms: Int, session: UUID, at now: Date = Date()) async -> ReviewEntry {
+    func grade(_ card: Card, rating: Rating, ms: Int, session: UUID, reflips: Int = 0, at now: Date = Date()) async -> ReviewEntry {
         let phase = state(of: card).phase
         let kind: ReviewKind
         switch phase {
@@ -503,7 +503,7 @@ final class CardStore {
         case .relearning: kind = .relearn
         }
         let entry = ReviewEntry(card: card.id, t: now, rating: rating, ms: ms, session: session,
-                                kind: kind, source: "app")
+                                kind: kind, source: "app", reflips: reflips)
         await append(entry, cardForIncremental: card)
         return entry
     }

@@ -24,6 +24,9 @@ enum ThreadPrompts {
         return compose(question: q, quote: quote)
     }
 
+    /// The user message *Check my work* sends along with the cropped scratchpad PNG (intent `check_attempt`).
+    static let checkMyWork = "Check my work on this card: my handwritten attempt is in the attached image."
+
     /// Opens a thread from *Check my attempt* with a follow-up question about the marking.
     static func discussMarking(summary: String?) -> String {
         guard let s = summary?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else {

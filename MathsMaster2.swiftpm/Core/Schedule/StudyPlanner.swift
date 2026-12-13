@@ -61,6 +61,13 @@ struct StudyPlan: Hashable, Sendable {
     var todaysEvents: [ScheduleEvent]
     /// Next event that has not yet finished.
     var nextUpcomingEvent: ScheduleEvent?
+    /// Linked supervision hand-in deadlines (soonest first), including overdue ones for supervisions still to come.
+    var upcomingHandIns: [HandInPlanItem] = []
+
+    /// Hand-ins due within 7 days (or overdue): shown first on Today, since that is what the work is planned towards.
+    var soonHandIns: [HandInPlanItem] {
+        upcomingHandIns.filter { $0.daysUntil <= 7 }
+    }
 
     /// Supervisions within 7 days (shown in the Today highlight card).
     var soonSupervisions: [SupervisionPlanItem] {
@@ -74,7 +81,7 @@ struct StudyPlan: Hashable, Sendable {
 
     /// True whenever the Today highlight card should appear.
     var hasTodayHighlight: Bool {
-        !soonSupervisions.isEmpty || !soonExams.isEmpty
+        !soonSupervisions.isEmpty || !soonExams.isEmpty || !soonHandIns.isEmpty
     }
 }
 
@@ -221,12 +228,25 @@ enum StudyPlanner {
         let todaysEvents = sorted.filter { $0.occursOn(today, calendar: calendar) }
         let nextEvent = sorted.first { $0.end > now }
 
+        var remainingByEvent: [UUID: Int] = [:]
+        for item in supervisions {
+            remainingByEvent[item.event.id] = item.remainingQuestions
+        }
+        let handIns: [HandInPlanItem] = HandInPlanning.items(
+            events: sorted,
+            courses: courses,
+            remainingQuestionsByEvent: remainingByEvent,
+            now: now,
+            calendar: calendar
+        )
+
         return StudyPlan(
             upcomingSupervisions: supervisions,
             examCountdowns: exams,
             prioritizedExamFocus: prioritized,
             todaysEvents: todaysEvents,
-            nextUpcomingEvent: nextEvent
+            nextUpcomingEvent: nextEvent,
+            upcomingHandIns: handIns
         )
     }
 

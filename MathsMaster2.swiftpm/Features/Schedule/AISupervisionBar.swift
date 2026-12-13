@@ -207,6 +207,12 @@ struct AISupervisionBar: View {
                         .font(.caption2)
                         .foregroundStyle(Theme.ink2)
                 }
+
+                if item.kind != .delete, let handIn = item.handInDeadline {
+                    Label(HandInPlanning.label(for: handIn), systemImage: "tray.and.arrow.up.fill")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Theme.hard)
+                }
             }
             Spacer(minLength: 0)
         }

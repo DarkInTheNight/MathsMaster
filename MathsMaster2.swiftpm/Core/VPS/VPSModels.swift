@@ -281,6 +281,8 @@ struct VPSDetectedWeakness: Codable, Hashable, Sendable {
     var category: String
     var concept: String
     var summary: String
+    /// Optional `"minor"` / `"major"` from the server (flashcard checks only log major mistakes by default).
+    var severity: String? = nil
 }
 
 struct VPSCheckAttemptResult: Codable, Hashable, Sendable {

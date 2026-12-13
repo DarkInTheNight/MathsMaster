@@ -59,6 +59,9 @@ struct ScheduleEvent: Codable, Hashable, Identifiable, Sendable {
     var sourceICSUID: String?
     /// True for estimated Tripos exam placeholders until the student edits or confirms them.
     var isEstimated: Bool
+    /// Supervisions only: when the linked work (an example sheet) is due in. Omitted from `schedule.json` when nil, so
+    /// files written before v0.22 decode unchanged.
+    var handInDeadline: Date?
 
     init(
         id: UUID = UUID(),
@@ -71,7 +74,8 @@ struct ScheduleEvent: Codable, Hashable, Identifiable, Sendable {
         notes: String? = nil,
         linkedSheetName: String? = nil,
         sourceICSUID: String? = nil,
-        isEstimated: Bool = false
+        isEstimated: Bool = false,
+        handInDeadline: Date? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -84,10 +88,11 @@ struct ScheduleEvent: Codable, Hashable, Identifiable, Sendable {
         self.linkedSheetName = Self.cleanedOptional(linkedSheetName)
         self.sourceICSUID = Self.cleanedOptional(sourceICSUID)
         self.isEstimated = isEstimated
+        self.handInDeadline = kind == .supervision ? handInDeadline : nil
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, title, courseID, start, end, location, notes, linkedSheetName, sourceICSUID, isEstimated
+        case id, kind, title, courseID, start, end, location, notes, linkedSheetName, sourceICSUID, isEstimated, handInDeadline
     }
 
     init(from decoder: Decoder) throws {
@@ -104,6 +109,8 @@ struct ScheduleEvent: Codable, Hashable, Identifiable, Sendable {
         linkedSheetName = Self.cleanedOptional(try c.decodeIfPresent(String.self, forKey: .linkedSheetName))
         sourceICSUID = Self.cleanedOptional(try c.decodeIfPresent(String.self, forKey: .sourceICSUID))
         isEstimated = try c.decodeIfPresent(Bool.self, forKey: .isEstimated) ?? false
+        let decodedHandIn = try c.decodeIfPresent(Date.self, forKey: .handInDeadline)
+        handInDeadline = kind == .supervision ? decodedHandIn : nil
     }
 
     func encode(to encoder: Encoder) throws {
@@ -121,9 +128,29 @@ struct ScheduleEvent: Codable, Hashable, Identifiable, Sendable {
         if isEstimated {
             try c.encode(true, forKey: .isEstimated)
         }
+        try c.encodeIfPresent(handInDeadline, forKey: .handInDeadline)
     }
 
     var duration: TimeInterval { max(0, end.timeIntervalSince(start)) }
+
+    /// The default hand-in when the toggle is switched on: 17:00, two days before the supervision's day.
+    static func defaultHandIn(forSupervisionStart start: Date, calendar: Calendar = .current) -> Date {
+        let twoDaysBefore = calendar.date(byAdding: .day, value: -2, to: start) ?? start.addingTimeInterval(-48 * 3600)
+        return calendar.date(bySettingHour: 17, minute: 0, second: 0, of: twoDaysBefore) ?? twoDaysBefore
+    }
+
+    /// True for a supervision that has a hand-in deadline.
+    var hasHandIn: Bool { kind == .supervision && handInDeadline != nil }
+
+    /// The day the hand-in is due (nil if none).
+    func handInDay(in calendar: Calendar = .current) -> CalendarDate? {
+        handInDeadline.map { CalendarDate($0, calendar: calendar) }
+    }
+
+    /// Whether the hand-in falls on `day`.
+    func handInOccursOn(_ day: CalendarDate, calendar: Calendar = .current) -> Bool {
+        handInDay(in: calendar) == day
+    }
 
     /// Imported from an `.ics` / `.ical` lecture feed (excluding synthetic estimated-exam UIDs).
     var isImported: Bool {
