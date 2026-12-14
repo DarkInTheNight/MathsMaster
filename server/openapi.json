@@ -629,6 +629,63 @@
     }
    }
   },
+  "/v1/notes/detect-lectures": {
+   "post": {
+    "tags": [
+     "notes"
+    ],
+    "summary": "AI-detect lecture boundaries in a typed or scanned/handwritten notes PDF",
+    "operationId": "detect_lectures_v1_notes_detect_lectures_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "multipart/form-data": {
+       "schema": {
+        "$ref": "#/components/schemas/Body_detect_lectures_v1_notes_detect_lectures_post"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/v1/sheets/detect-questions": {
    "post": {
     "tags": [
@@ -2491,6 +2548,25 @@
      "weaknesses"
     ],
     "title": "BlindPracticeIn"
+   },
+   "Body_detect_lectures_v1_notes_detect_lectures_post": {
+    "properties": {
+     "file": {
+      "type": "string",
+      "contentMediaType": "application/octet-stream",
+      "title": "File"
+     },
+     "course_name": {
+      "type": "string",
+      "title": "Course Name",
+      "default": ""
+     }
+    },
+    "type": "object",
+    "required": [
+     "file"
+    ],
+    "title": "Body_detect_lectures_v1_notes_detect_lectures_post"
    },
    "CardSnapshot": {
     "properties": {

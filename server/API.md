@@ -225,6 +225,10 @@ The same conversion runs offline: `mathsmaster-server import-apkg deck.apkg -o o
 
 ## Example sheets
 
+### `POST /v1/notes/detect-lectures`
+
+`multipart/form-data`: `file` (the notes PDF) and optional `course_name`. Typed pages go to the AI as a compact page index; scanned / handwritten pages are rendered into labelled contact sheets (`PAGE n` per tile, 8 pages per sheet, 3 sheets per AI call). Returns `{"lectures": [{"number", "title", "start_page", "end_page", "confidence"}], "page_count", "method": "text"|"vision"|"hybrid"}` with contiguous 1-indexed inclusive ranges covering `1..page_count`. Malformed AI output yields a single lecture spanning the whole PDF. Errors: `400 bad_pdf`, `413 too_large`, `503 ai_unavailable` / `pdf_tools_missing`. Needs poppler-utils (`pdftoppm`, `pdftotext`) and Pillow.
+
 ### `POST /v1/sheets/detect-questions`
 
 Fast vision-based detection of numbered question bounding boxes on rendered example-sheet pages. Stages the page images in a temporary directory, runs the fast AI lane (`agy` `gemini-4-hydrogen-low` with `--json-schema`, or Claude Sonnet `low` fallback), and returns tight PDF-point crop rectangles.

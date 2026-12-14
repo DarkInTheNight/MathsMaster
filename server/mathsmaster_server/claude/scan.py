@@ -88,6 +88,15 @@ class PdfTools:
         proc = self._run([self.pdftotext, "-q", "-f", str(page), "-l", str(page), str(pdf), "-"], 60)
         return len(re.sub(rb"\s+", b"", proc.stdout)) if proc.returncode == 0 else 0
 
+    def all_text(self, pdf: Path, pages: int) -> list[str]:
+        """Text layer of every page (index 0 = page 1), from one pdftotext run (pages separated by form feeds)."""
+        proc = self._run([self.pdftotext, "-q", "-layout", str(pdf), "-"], 120)
+        if proc.returncode != 0:
+            return [""] * pages
+        parts = proc.stdout.decode("utf-8", "replace").split("\f")
+        parts = (parts + [""] * pages)[:pages]
+        return parts
+
     def render(self, pdf: Path, first: int, last: int, out_dir: Path, long_edge: int, quality: int) -> list[tuple[int, Path]]:
         """Render pages first..last to out_dir/page-NNNN.jpg (NNNN = the PDF page number); returns (page, file)."""
         out_dir.mkdir(parents=True, exist_ok=True)
