@@ -928,7 +928,7 @@ If a Claude Code session has been lost on the VPS (e.g. after moving servers), t
 | 404 | `not_found`, `not_ready`, `unknown_course` | |
 | 409 | `library_not_mirrored`, `course_not_mirrored`, `guidelines_missing` | sync first: Claude needs these files in the mirror |
 | 409 | `path_conflict`, `thread_busy`, `course_mismatch` | |
-| 413 | `too_large` | over `MM_MAX_UPLOAD_MB` (files/packages), `MM_MAX_JSON_BODY_MB` (40 MB JSON cap), 15 MB (sheet/theory pages or voice audio), 5 MB (`.ical` fetch), or 25 MB (attachments) |
+| 413 | `too_large` | over `MM_MAX_UPLOAD_MB` (files/packages), `MM_MAX_JSON_BODY_MB` (40 MB JSON cap; multipart `detect-lectures` uses `MM_MAX_UPLOAD_MB`), 15 MB (sheet/theory pages or voice audio), 5 MB (`.ical` fetch), or 25 MB (attachments) |
 | 422 | `invalid_request` | JSON body doesn't match the schema |
 
 Job/thread failure codes (in `job.error.code` or the `error` event): `claude_auth` (Claude Code isn't signed in on the VPS), `claude_limit` (subscription usage limit reached: try later), `claude_missing` (Claude Code not installed), `timeout`, `bad_output` (no valid result file after the fix rounds), `claude_error`, `pdf_renderer_missing`, `pdf_unreadable`, `cancelled`, `interrupted`, `internal_error`.
