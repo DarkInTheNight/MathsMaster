@@ -54,8 +54,11 @@ struct DocumentEditorView: View {
 private struct EditorScreen: View {
     @Bindable var model: EditorModel
     @Environment(CardStore.self) private var cardStore
+    @Environment(LibraryStore.self) private var library
     @Environment(\.openRoute) private var openRoute
     @Environment(\.scenePhase) private var scenePhase
+    /// v0.25: the lectures of the Main Notes, when this document is it (drives the lecture bar).
+    @State private var lectureSections: [LectureSection] = []
     @State private var showingPages = false
     @State private var showingExport = false
     @State private var exportHandIn = false
@@ -76,6 +79,7 @@ private struct EditorScreen: View {
     var body: some View {
         content
             .toolbar { toolbar }
+            .task(id: model.document.id) { await loadLectureBar() }
             .sheet(isPresented: $showingPages, onDismiss: { model.canvasController.activateToolPicker() }) {
                 PagesSheet(model: model)
             }
@@ -148,6 +152,10 @@ private struct EditorScreen: View {
             ContentUnavailableView("Couldn't open", systemImage: "exclamationmark.triangle", description: Text(message))
         case .ready:
             VStack(spacing: 0) {
+                if !lectureSections.isEmpty {
+                    EditorLectureBar(model: model, sections: lectureSections)
+                    Divider()
+                }
                 if showsQuestionPanel {
                     QuestionStrip(
                         model: model,
@@ -188,6 +196,15 @@ private struct EditorScreen: View {
                 if model.needsFormatChoice { AnswerFormatChooser(model: model) }
             }
         }
+    }
+
+    /// Lecture bar: only for the course's Main Notes (lecture-notes PDF or notebook) with a lecture index.
+    private func loadLectureBar() async {
+        let doc = model.document
+        guard doc.kind == .lectureNotes || doc.kind == .notebook, let course = library.manifest.course(doc.courseID) else { return }
+        let index = await library.loadLectureIndex(course)
+        guard !index.sections.isEmpty, library.mainNotes(in: course, index: index)?.id == doc.id else { lectureSections = []; return }
+        lectureSections = LectureLogic.normalised(index.sections, totalPages: max(1, model.manifest.pages.count))
     }
 
     private var showsQuestionPanel: Bool { model.isExampleSheet && model.sheetFormat != nil }
@@ -670,6 +687,53 @@ final class InkSaveBackgroundTask {
 }
 
 /// Wraps the canvas controller once; SwiftUI updates never touch the canvas (design plan §3.10).
+/// By-lecture navigation inside the viewer: the lecture you're in, Previous / Next lecture, and a menu of every lecture.
+private struct EditorLectureBar: View {
+    var model: EditorModel
+    let sections: [LectureSection]
+
+    private var ordered: [LectureSection] { LectureLogic.sorted(sections) }
+    private var page: Int { model.currentPageIndex + 1 }
+    private var current: LectureSection? { LectureLogic.lecture(forPage: page, in: sections) }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button { go(-1) } label: { Image(systemName: "chevron.left") }
+                .disabled(target(-1) == nil)
+            Menu {
+                ForEach(ordered) { section in
+                    Button { model.goToPage(section.startPage - 1) } label: {
+                        Label("\(section.title) · \(section.pageRangeLabel)", systemImage: section.id == current?.id ? "checkmark" : "doc.text")
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(current.map { "\($0.title)" } ?? "Lectures").font(.subheadline.weight(.semibold))
+                    if let current { Text("p. \(page - current.startPage + 1) of \(current.pageCount)").font(.caption).foregroundStyle(Theme.ink2) }
+                    Image(systemName: "chevron.down").font(.caption2)
+                }
+            }
+            Button { go(1) } label: { Image(systemName: "chevron.right") }
+                .disabled(target(1) == nil)
+            Spacer()
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .padding(.horizontal, 14).padding(.vertical, 6)
+        .background(Theme.surface)
+    }
+
+    /// The lecture to jump to: the neighbour of the current one (or the first one after / last one before the current page).
+    private func target(_ step: Int) -> LectureSection? {
+        if let current { return LectureLogic.neighbour(of: current, in: sections, step: step) }
+        return step > 0 ? ordered.first { $0.startPage > page } : ordered.last { $0.endPage < page }
+    }
+
+    private func go(_ step: Int) {
+        if let t = target(step) { model.goToPage(t.startPage - 1) }
+    }
+}
+
 struct InkCanvasView: UIViewControllerRepresentable {
     let controller: InkCanvasController
 

@@ -103,7 +103,7 @@ final class InboxStore {
     /// Backs the library up, checks Claude is ready, submits the job and starts following it. Returns the pending job, or nil with
     /// `errorMessage` set (also reflected in `readiness`).
     @discardableResult
-    func submit(course: Course, options: InboxJobOptions) async -> PendingJob? {
+    func submit(course: Course, options: InboxJobOptions, existingCardFronts: [String] = []) async -> PendingJob? {
         errorMessage = nil
         guard let library else { return nil }
         let client: VPSClient
@@ -122,7 +122,7 @@ final class InboxStore {
             let status = try await client.status()
             readiness = AIReadiness.from(status: status)
             guard readiness.isReady else { errorMessage = readiness.message; return nil }
-            let job = try await client.submitJob(InboxLogic.request(course: course.id, options: options))
+            let job = try await client.submitJob(InboxLogic.request(course: course.id, options: options, existingCardFronts: existingCardFronts))
             let item = PendingJob(id: job.id, courseID: course.id, courseName: course.name,
                                   title: InboxTitle.make(courseName: course.name, options: options),
                                   options: options, submittedAt: Date(), state: .waiting, statusLine: job.statusLine)
@@ -217,6 +217,9 @@ final class InboxStore {
                 pending.removeAll { $0.id == item.id }
                 await persistPending()
                 await reload()
+                if let number = item.options.lectureNumber {
+                    await library?.markLecturesGenerated(courseID: item.courseID, numbers: [number])
+                }
             } catch {
                 await fail(item.id, code: "bad_result", message: "The result couldn't be read or saved: \(error.localizedDescription)")
             }

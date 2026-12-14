@@ -153,8 +153,18 @@ struct VPSJobRequest: Codable, Hashable, Sendable {
     var params: [String: JSONValue] = [:]
     var attachments: [VPSAttachment] = []
 
-    static func generateCards(courseId: String, lectures: String? = nil, documents: [String]? = nil, instructions: String? = nil) -> VPSJobRequest {
+    static func generateCards(courseId: String, lectures: String? = nil, documents: [String]? = nil, instructions: String? = nil,
+                              lectureNumber: Int? = nil, lectureTitle: String? = nil, pageStart: Int? = nil, pageEnd: Int? = nil,
+                              existingCardFronts: [String] = []) -> VPSJobRequest {
         var params: [String: JSONValue] = [:]
+        // v0.25 incremental lecture-range generation (server/API.md): all optional, ignored by older servers.
+        if let lectureNumber { params["lecture_number"] = .number(Double(lectureNumber)) }
+        if let lectureTitle, !lectureTitle.isEmpty { params["lecture_title"] = .string(lectureTitle) }
+        if let pageStart {
+            params["page_start"] = .number(Double(pageStart))
+            if let pageEnd { params["page_end"] = .number(Double(max(pageStart, pageEnd))) }
+        }
+        if !existingCardFronts.isEmpty { params["existing_card_fronts"] = .array(existingCardFronts.map { .string($0) }) }
         if let lectures { params["lectures"] = .string(lectures) }
         if let documents { params["documents"] = .array(documents.map { .string($0) }) }
         if let instructions { params["instructions"] = .string(instructions) }

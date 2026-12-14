@@ -12,6 +12,7 @@ struct CoursePageView: View {
     @State private var importKind: DocumentKind = .lectureNotes
     @State private var showingImporter = false
     @State private var showingNewNotebook = false
+    @State private var showingMultiImport = false
     @State private var showingAnkiImport = false
     @State private var makeCards: MakeCardsRequest?
     @State private var pastPapersNeedsWorkOnly = false
@@ -25,10 +26,14 @@ struct CoursePageView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
                 header
-                shelf(.lectureNotes, empty: "Import the lecture notes PDF for this course.")
+                CourseNotesSection(course: course, importPDF: { importKind = .lectureNotes; showingImporter = true },
+                                   newNotebook: { showingNewNotebook = true },
+                                   makeCards: { document in
+                                       makeCards = MakeCardsRequest(documentPath: "\(LibraryLayout.Shelf(kind: document.kind).rawValue)/\(document.fileURL.lastPathComponent)")
+                                   },
+                                   showingMultiImport: $showingMultiImport)
                 shelf(.exampleSheet, empty: "Import example sheet PDFs. Each gets an answers notebook.")
                 pastPapersShelf
-                shelf(.notebook, empty: "Blank, dotted, squared or ruled pages for your own notes.")
                 cardsShelf
             }
             .padding(24)
@@ -105,6 +110,11 @@ struct CoursePageView: View {
                 showingImporter = true
             } label: {
                 Label("Import lecture notes…", systemImage: "doc.richtext")
+            }
+            Button {
+                showingMultiImport = true
+            } label: {
+                Label("Import Lecture PDFs (combine)…", systemImage: "doc.on.doc")
             }
             Button {
                 importKind = .exampleSheet
@@ -612,6 +622,7 @@ struct CoursePageView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Cards").font(.title2.bold())
             CourseDeckSummaryView(course: course)
+            LectureCardActions(course: course)
         }
     }
 }

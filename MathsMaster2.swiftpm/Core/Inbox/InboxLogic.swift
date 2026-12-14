@@ -88,6 +88,7 @@ enum InboxLogic {
         var card = Card(id: proposal.id, courseID: job.courseID, front: proposal.front, back: proposal.back,
                         label: proposal.label, origin: CardOrigin(kind: .claude, jobID: job.id), createdAt: now, updatedAt: now)
         card.lecture = proposal.lecture
+        card.sourcePage = proposal.source?.page
         card.tags = proposal.tags
         card.source = anchor
         return card
@@ -130,13 +131,16 @@ enum InboxLogic {
     }
 
     /// The request for a generation: whole course by default, or the chosen lectures and documents.
-    static func request(course: UUID, options: InboxJobOptions) -> VPSJobRequest {
+    static func request(course: UUID, options: InboxJobOptions, existingCardFronts: [String] = []) -> VPSJobRequest {
         let instructions = options.instructions?.trimmingCharacters(in: .whitespacesAndNewlines)
         let lectures = options.lectures?.trimmingCharacters(in: .whitespacesAndNewlines)
         return .generateCards(courseId: course.uuidString,
                               lectures: (lectures ?? "").isEmpty ? nil : lectures,
                               documents: (options.documents ?? []).isEmpty ? nil : options.documents,
-                              instructions: (instructions ?? "").isEmpty ? nil : instructions)
+                              instructions: (instructions ?? "").isEmpty ? nil : instructions,
+                              lectureNumber: options.lectureNumber, lectureTitle: options.lectureTitle,
+                              pageStart: options.pageStart, pageEnd: options.pageEnd,
+                              existingCardFronts: existingCardFronts)
     }
 
     /// "13-16", "13–16", "13", "1,3,5-7" → the form the server takes; nil if it isn't a lecture range.
