@@ -25,6 +25,7 @@ from typing import Any
 from .claude.jobs import RunFailed, run_claude
 from .claude.runner import LaneConfig, RunRequest, RunnerRouter
 from .config import Settings
+from .proposed import PROPOSED_CARDS_INSTRUCTION, normalize_proposed_cards, with_proposed_cards
 from .study import StudyError, decode_attempt_image
 from .util import new_id, parse_json_payload
 
@@ -230,7 +231,9 @@ def evaluate_practice_prompt(
         "harmless shorthand.\n"
         "- Return ONLY valid JSON matching the schema:\n"
         '{"verdict": "correct|minor_issues|incorrect", "feedbackMarkdown": "...", '
-        '"resolvedWeaknessIds": ["..."], "newWeaknesses": [{"category": "...", "concept": "...", "summary": "..."}]}'
+        '"resolvedWeaknessIds": ["..."], "newWeaknesses": [{"category": "...", "concept": "...", "summary": "..."}], '
+        '"proposed_cards": [...] (optional)}\n'
+        "- " + PROPOSED_CARDS_INSTRUCTION
     )
     return "\n\n".join(sections)
 
@@ -431,7 +434,7 @@ class CoachingAssistant:
                 prompt,
                 root,
                 tools="Read" if attempt_filename else "",
-                schema=EVALUATE_PRACTICE_SCHEMA,
+                schema=with_proposed_cards(EVALUATE_PRACTICE_SCHEMA),
             )
 
         verdict = str(payload.get("verdict") or "").strip()
@@ -460,4 +463,5 @@ class CoachingAssistant:
             "feedbackMarkdown": feedback,
             "resolvedWeaknessIds": resolved,
             "newWeaknesses": new_weaknesses,
+            "proposed_cards": normalize_proposed_cards(payload.get("proposed_cards")),
         }
