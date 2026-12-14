@@ -1463,7 +1463,7 @@ final class EditorModel {
     // MARK: Socratic Hint Canvas Snapshot & Prepare Solutions
 
     /// Renders the student's current handwritten partial working for the active question/page onto white paper
-    /// as PNG data (light-mode ink, cropped & stacked across inked pages, capped to ~1800 px max dimension).
+    /// as PNG data (light-mode ink, full pages stacked across inked pages, capped to ~1800 px max dimension).
     func captureCurrentWorkingPNG() -> (data: Data, mediaType: String, strokeCount: Int, pageCount: Int)? {
         let drawings = currentDrawings()
         let pagesToInspect: [Page]
@@ -1483,7 +1483,9 @@ final class EditorModel {
 
         for page in pagesToInspect {
             guard let drawing = drawings[page.id], !drawing.strokes.isEmpty else { continue }
-            let bounds = drawing.bounds.insetBy(dx: -28, dy: -28)
+            // Full page (never tight-cropped to the ink) plus any ink that strays outside it.
+            let pageRect = CGRect(x: 0, y: 0, width: page.size.width, height: page.size.height)
+            let bounds = pageRect.union(drawing.bounds.insetBy(dx: -28, dy: -28))
             guard bounds.width > 1, bounds.height > 1 else { continue }
             totalStrokes += drawing.strokes.count
             let scale = min(2.0, max(0.35, maxSide / max(bounds.width, bounds.height)))
