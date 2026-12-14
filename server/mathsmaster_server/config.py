@@ -82,7 +82,7 @@ class Settings:
     job_timeout_s: int = 6 * 3600
     thread_timeout_s: int = 30 * 60
     sheets_timeout_s: int = 45
-    lectures_timeout_s: int = 150
+    lectures_timeout_s: int = 300
     study_timeout_s: int = 45
     reasoning_timeout_s: int = 120
     job_concurrency: int = 1
@@ -183,7 +183,7 @@ class Settings:
             job_timeout_s=_int("MM_JOB_TIMEOUT_S", 6 * 3600),
             thread_timeout_s=_int("MM_THREAD_TIMEOUT_S", 30 * 60),
             sheets_timeout_s=_int("MM_SHEETS_TIMEOUT_S", 45),
-            lectures_timeout_s=_int("MM_LECTURES_TIMEOUT_S", 150),
+            lectures_timeout_s=_int("MM_LECTURES_TIMEOUT_S", 300),
             study_timeout_s=_int("MM_STUDY_TIMEOUT_S", 45),
             reasoning_timeout_s=_int("MM_REASONING_TIMEOUT_S", 120),
             job_concurrency=max(1, _int("MM_JOB_CONCURRENCY", 1)),

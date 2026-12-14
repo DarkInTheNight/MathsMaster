@@ -99,7 +99,9 @@ class JsonBodyLimitMiddleware:
 
     @staticmethod
     def _is_streaming_upload(method: str, path: str) -> bool:
-        return (method == "PUT" and path.startswith("/v1/files/")) or (method == "POST" and path == "/v1/imports")
+        # detect-lectures streams its multipart PDF to a temp file and enforces MM_MAX_UPLOAD_MB itself.
+        return ((method == "PUT" and path.startswith("/v1/files/"))
+                or (method == "POST" and path in ("/v1/imports", "/v1/notes/detect-lectures")))
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":

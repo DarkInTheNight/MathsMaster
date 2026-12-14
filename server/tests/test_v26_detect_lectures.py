@@ -138,3 +138,35 @@ def test_auth_and_bad_pdf(settings, fake_runner, auth):
         r = post(c, auth, data=b"hello")
         assert r.status_code == 400 and r.json()["error"]["code"] == "bad_pdf"
         assert any(p.endswith("/v1/notes/detect-lectures") for p in [x.path for x in c.app.routes])
+
+
+def test_large_pdf_beyond_json_cap_is_accepted(settings, fake_runner, auth):
+    """A PDF bigger than the 40 MB JSON body cap must not be rejected by the body-limit middleware."""
+    assert settings.max_json_body_bytes == 40 * 1024 * 1024
+    big = PDF + b"\0" * (41 * 1024 * 1024)
+    fake_runner.handler = lambda req: answer([{"page": 1, "number": 1, "title": "A", "confidence": 0.9}])
+    with make_client(settings, fake_runner, FakeTools(3, typed=range(1, 4))) as c:
+        r = post(c, auth, data=big)
+        assert r.status_code == 200, r.text
+
+
+def test_upload_limit_enforced_and_tempfile_cleaned(settings, fake_runner, auth, tmp_path, monkeypatch):
+    import tempfile
+    seen = []
+    real = tempfile.TemporaryDirectory
+
+    class Spy(real):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            seen.append(self.name)
+
+    monkeypatch.setattr(tempfile, "TemporaryDirectory", Spy)
+    small = settings.model_copy(update={"max_upload_mb": 1}) if hasattr(settings, "model_copy") else settings
+    if small is settings:
+        import dataclasses
+        small = dataclasses.replace(settings, max_upload_mb=1)
+    with make_client(small, fake_runner, FakeTools(3, typed=range(1, 4))) as c:
+        r = post(c, auth, data=PDF + b"\0" * (2 * 1024 * 1024))
+        assert r.status_code == 413 and r.json()["error"]["code"] == "too_large"
+    import os
+    assert seen and not any(os.path.exists(p) for p in seen)
