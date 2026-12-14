@@ -211,7 +211,11 @@ struct CourseNotesSection: View {
                     if main.kind == .lectureNotes {
                         Button { showingDetect = true } label: { Label("Detect lectures (Antigravity)", systemImage: "sparkles") }.buttonStyle(.borderedProminent)
                     }
-                    Button { showingSplit = true } label: { Label("Split into lectures…", systemImage: "scissors") }.buttonStyle(main.kind == .lectureNotes ? .bordered : .borderedProminent)
+                    if main.kind == .lectureNotes {
+                        Button { showingSplit = true } label: { Label("Split into lectures…", systemImage: "scissors") }.buttonStyle(.bordered)
+                    } else {
+                        Button { showingSplit = true } label: { Label("Split into lectures…", systemImage: "scissors") }.buttonStyle(.borderedProminent)
+                    }
                     Button { showingMultiImport = true } label: { Label("Import Lecture PDFs…", systemImage: "doc.on.doc") }.buttonStyle(.bordered)
                 }
             } else {
