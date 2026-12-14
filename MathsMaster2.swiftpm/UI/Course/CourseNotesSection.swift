@@ -23,6 +23,9 @@ struct CourseNotesSection: View {
     @State private var mode: Mode = .full
     @State private var selected: Int?
     @State private var showingSplit = false
+    @State private var showingDetect = false
+    @State private var promptDocID: UUID?
+    @State private var lastDocCount: Int?
     @State private var showingGenerate = false
     @State private var showingAllCards = false
     @State private var generatePreselected: [LectureSection] = []
@@ -41,6 +44,7 @@ struct CourseNotesSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             header
+            if let main, promptDocID == main.id, main.kind == .lectureNotes, sections.count <= 1 { detectBanner }
             if documents.isEmpty { emptyState } else {
                 DocumentGrid(documents: documents, colourFor: { _ in course.colour.color },
                              makeCards: { makeCards($0) }, mainID: main?.id, setMain: { doc in
@@ -51,7 +55,19 @@ struct CourseNotesSection: View {
             if main != nil { LectureCardActions(course: course) }
         }
         .task(id: course.id) { await reload() }
-        .onChange(of: library.documentsByCourse[course.id]?.count) { _, _ in Task { await reload() } }
+        .onChange(of: library.documentsByCourse[course.id]?.count) { _, new in
+            Task {
+                await reload()
+                // A single lecture PDF was just uploaded (no per-file lectures yet): offer one-tap detection.
+                if let new, let old = lastDocCount, new > old, let main, main.kind == .lectureNotes, sections.count <= 1 { promptDocID = main.id }
+                lastDocCount = new
+            }
+        }
+        .sheet(isPresented: $showingDetect) {
+            if let main {
+                DetectLecturesSheet(course: course, notes: main) { Task { await reload(); mode = .byLecture } }
+            }
+        }
         .sheet(isPresented: $showingMultiImport, onDismiss: { Task { await reload() } }) {
             ImportLecturePDFsSheet(course: course, appendTo: mainPDF, existingSections: sections) { Task { await reload() } }
         }
@@ -71,6 +87,7 @@ struct CourseNotesSection: View {
 
     private func reload() async {
         index = await library.loadLectureIndex(course)
+        if lastDocCount == nil { lastDocCount = library.documentsByCourse[course.id]?.count }
         if selected == nil || !sections.contains(where: { $0.number == selected }) { selected = sections.first?.number }
     }
 
@@ -86,6 +103,9 @@ struct CourseNotesSection: View {
                 Button { newNotebook() } label: { Label("New notebook", systemImage: "square.and.pencil") }
                 if main != nil {
                     Divider()
+                    if main?.kind == .lectureNotes {
+                        Button { showingDetect = true } label: { Label("Detect lectures (Antigravity)", systemImage: "sparkles") }
+                    }
                     Button { showingSplit = true } label: { Label("Split into lectures…", systemImage: "scissors") }
                 }
             } label: {
@@ -93,6 +113,18 @@ struct CourseNotesSection: View {
             }
             .buttonStyle(.bordered).controlSize(.small)
         }
+    }
+
+    private var detectBanner: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "sparkles").foregroundStyle(Theme.accent)
+            Text("Detect lectures automatically with Antigravity?").font(.subheadline.weight(.semibold))
+            Spacer()
+            Button("Dismiss") { promptDocID = nil }.buttonStyle(.bordered).controlSize(.small)
+            Button("Detect") { promptDocID = nil; showingDetect = true }.buttonStyle(.borderedProminent).controlSize(.small)
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.accent.opacity(0.12)))
     }
 
     private var emptyState: some View {
@@ -158,6 +190,10 @@ struct CourseNotesSection: View {
                 Button { openRoute(.document(main)) } label: { Label("Open Full Document", systemImage: "book") }
                     .buttonStyle(.borderedProminent)
                 if sections.isEmpty {
+                    if main.kind == .lectureNotes {
+                        Button { showingDetect = true } label: { Label("Detect lectures (Antigravity)", systemImage: "sparkles") }
+                            .buttonStyle(.bordered)
+                    }
                     Button { showingSplit = true } label: { Label("Split into lectures…", systemImage: "scissors") }
                         .buttonStyle(.bordered)
                 }
@@ -172,7 +208,14 @@ struct CourseNotesSection: View {
             if sections.isEmpty {
                 Text("No lectures marked yet. Split this document, or import each lecture's PDF.").foregroundStyle(Theme.ink2)
                 HStack(spacing: 10) {
-                    Button { showingSplit = true } label: { Label("Split into lectures…", systemImage: "scissors") }.buttonStyle(.borderedProminent)
+                    if main.kind == .lectureNotes {
+                        Button { showingDetect = true } label: { Label("Detect lectures (Antigravity)", systemImage: "sparkles") }.buttonStyle(.borderedProminent)
+                    }
+                    if main.kind == .lectureNotes {
+                        Button { showingSplit = true } label: { Label("Split into lectures…", systemImage: "scissors") }.buttonStyle(.bordered)
+                    } else {
+                        Button { showingSplit = true } label: { Label("Split into lectures…", systemImage: "scissors") }.buttonStyle(.borderedProminent)
+                    }
                     Button { showingMultiImport = true } label: { Label("Import Lecture PDFs…", systemImage: "doc.on.doc") }.buttonStyle(.bordered)
                 }
             } else {

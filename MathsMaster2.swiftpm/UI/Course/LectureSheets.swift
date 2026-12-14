@@ -180,6 +180,7 @@ struct SplitLecturesSheet: View {
     @State private var markerPage = 1
     @State private var detecting = false
     @State private var message: String?
+    @State private var showingDetectAI = false
 
     init(course: Course, notes: DocumentSummary, sections: [LectureSection], onSaved: @escaping () -> Void = {}) {
         self.course = course
@@ -194,10 +195,19 @@ struct SplitLecturesSheet: View {
                 VStack(alignment: .leading, spacing: 16) {
                     Text("Mark where each lecture starts in “\(notes.title)” (\(notes.pageCount) pages). Lectures run until the next one starts.")
                         .foregroundStyle(Theme.ink2)
+                    if notes.kind == .lectureNotes {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Button { showingDetectAI = true } label: {
+                                Label("Detect lectures with Antigravity", systemImage: "sparkles").frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent).controlSize(.large)
+                            Text("Works on handwritten scans and typed PDFs").font(.caption).foregroundStyle(Theme.ink2)
+                        }
+                    }
                     HStack(spacing: 10) {
                         if notes.kind == .lectureNotes {
                             Button { Task { await detect() } } label: {
-                                Label(detecting ? "Reading…" : "Detect “Lecture N” headings", systemImage: "text.magnifyingglass")
+                                Label(detecting ? "Reading…" : "Quick text scan (offline)", systemImage: "text.magnifyingglass")
                             }
                             .buttonStyle(.bordered).disabled(detecting)
                         }
@@ -221,6 +231,9 @@ struct SplitLecturesSheet: View {
             .background(Theme.background)
             .navigationTitle("Split into lectures")
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showingDetectAI) {
+                DetectLecturesSheet(course: course, notes: notes) { onSaved(); dismiss() }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { Button("Save") { Task { await save() } } }
@@ -476,5 +489,112 @@ struct LinkCardsSheet: View {
         await cardStore.saveMany(changed)
         onApplied()
         phase = .done(linked)
+    }
+}
+
+// MARK: Detect lectures (Antigravity)
+
+/// Runs `POST /v1/notes/detect-lectures` on the Main Notes PDF, shows the result for a quick tweak, and applies it in one tap.
+struct DetectLecturesSheet: View {
+    @Environment(LibraryStore.self) private var library
+    @Environment(\.dismiss) private var dismiss
+    let course: Course
+    let notes: DocumentSummary
+    var onApplied: () -> Void = {}
+
+    private enum Phase: Equatable { case running, review, failed(String) }
+    @State private var phase: Phase = .running
+    @State private var sections: [LectureSection] = []
+    @State private var method = "text"
+    @State private var saving = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    switch phase {
+                    case .running:
+                        HStack(spacing: 10) { ProgressView(); Text("Antigravity is scanning pages for lecture headings…") }
+                        Text("Handwritten scans can take up to a minute.").font(.caption).foregroundStyle(Theme.ink2)
+                    case .failed(let message):
+                        Label(message, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.again)
+                        Button("Try again") { Task { await run() } }.buttonStyle(.borderedProminent)
+                    case .review:
+                        HStack {
+                            Text("Found \(sections.count) lecture\(sections.count == 1 ? "" : "s")").font(.headline)
+                            Text(method == "vision" ? "Vision" : (method == "hybrid" ? "Hybrid" : "Text"))
+                                .font(.caption2.weight(.bold)).padding(.horizontal, 7).padding(.vertical, 2)
+                                .foregroundStyle(.white).background(Theme.accent, in: Capsule())
+                        }
+                        Text("Check the titles and pages, then Apply. Lectures that already have cards keep them.").foregroundStyle(Theme.ink2)
+                        ForEach(sections) { section in row(section) }
+                        Button { Task { await apply() } } label: {
+                            Text(saving ? "Saving…" : "Apply").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent).controlSize(.large).disabled(saving || sections.isEmpty)
+                    }
+                }
+                .padding(24)
+                .frame(maxWidth: 720, alignment: .leading)
+            }
+            .background(Theme.background)
+            .navigationTitle("Detect lectures (Antigravity)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+        }
+        .task { await run() }
+    }
+
+    private func row(_ section: LectureSection) -> some View {
+        let binding = Binding<LectureSection>(
+            get: { sections.first { $0.id == section.id } ?? section },
+            set: { new in
+                if let i = sections.firstIndex(where: { $0.id == new.id }) { sections[i] = new }
+            })
+        return Panel {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("\(section.title) · \(section.pageRangeLabel)").font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Button(role: .destructive) { sections = LectureLogic.removing(section.id, from: sections) } label: { Image(systemName: "trash") }
+                        .buttonStyle(.bordered)
+                }
+                Stepper("Starts on page \(binding.wrappedValue.startPage)",
+                        value: Binding(get: { binding.wrappedValue.startPage },
+                                       set: { binding.wrappedValue.startPage = $0
+                                              sections = LectureLogic.normalised(sections, totalPages: notes.pageCount) }),
+                        in: 1...max(1, notes.pageCount))
+                TextEntryField("Title", text: Binding(get: { binding.wrappedValue.title }, set: { binding.wrappedValue.title = $0 }))
+            }
+        }
+    }
+
+    private func run() async {
+        phase = .running
+        do {
+            let client = try VPSConnection.shared.makeClient()
+            let response = try await client.detectLectures(pdfURL: notes.fileURL, courseName: course.name)
+            let existing = await library.loadLectureIndex(course).sections
+            let found = LectureLogic.sections(from: response.lectures, totalPages: notes.pageCount, merging: existing)
+            guard !found.isEmpty else {
+                phase = .failed("Antigravity couldn't find any lecture headings. Add markers by hand instead.")
+                return
+            }
+            sections = found
+            method = response.method
+            phase = .review
+        } catch {
+            phase = .failed(VPSError.from(error).userMessage)
+        }
+    }
+
+    private func apply() async {
+        saving = true
+        defer { saving = false }
+        var index = await library.loadLectureIndex(course)
+        index.sections = LectureLogic.normalised(sections, totalPages: notes.pageCount)
+        await library.saveLectureIndex(index, for: course)
+        onApplied()
+        dismiss()
     }
 }
