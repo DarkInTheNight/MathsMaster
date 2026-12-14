@@ -1046,6 +1046,63 @@
     }
    }
   },
+  "/v1/cards/link-notes": {
+   "post": {
+    "tags": [
+     "study"
+    ],
+    "summary": "Link existing flashcards to their lecture, page and section (read-only; never edits cards)",
+    "operationId": "link_cards_to_notes_v1_cards_link_notes_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/LinkNotesIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/v1/coaching/blind-practice": {
    "post": {
     "tags": [
@@ -2765,6 +2822,108 @@
      "kind"
     ],
     "title": "JobIn"
+   },
+   "LinkCardIn": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Id"
+     },
+     "front": {
+      "type": "string",
+      "maxLength": 20000,
+      "title": "Front",
+      "default": ""
+     },
+     "back": {
+      "type": "string",
+      "maxLength": 20000,
+      "title": "Back",
+      "default": ""
+     }
+    },
+    "type": "object",
+    "required": [
+     "id"
+    ],
+    "title": "LinkCardIn"
+   },
+   "LinkNotesIn": {
+    "properties": {
+     "course_name": {
+      "type": "string",
+      "maxLength": 200,
+      "title": "Course Name",
+      "default": ""
+     },
+     "cards": {
+      "items": {
+       "$ref": "#/components/schemas/LinkCardIn"
+      },
+      "type": "array",
+      "maxItems": 1000,
+      "title": "Cards"
+     },
+     "pages": {
+      "items": {
+       "$ref": "#/components/schemas/LinkPageIn"
+      },
+      "type": "array",
+      "maxItems": 2000,
+      "title": "Pages"
+     }
+    },
+    "type": "object",
+    "title": "LinkNotesIn"
+   },
+   "LinkPageIn": {
+    "properties": {
+     "page": {
+      "type": "integer",
+      "maximum": 100000.0,
+      "minimum": 1.0,
+      "title": "Page",
+      "description": "1-indexed page of the unified course PDF"
+     },
+     "lecture_number": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "maximum": 10000.0,
+        "minimum": 0.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Lecture Number"
+     },
+     "lecture_title": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 300
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Lecture Title"
+     },
+     "text": {
+      "type": "string",
+      "maxLength": 200000,
+      "title": "Text",
+      "default": ""
+     }
+    },
+    "type": "object",
+    "required": [
+     "page"
+    ],
+    "title": "LinkPageIn"
    },
    "OutlinePageIn": {
     "properties": {

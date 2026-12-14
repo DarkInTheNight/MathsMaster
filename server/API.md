@@ -380,6 +380,14 @@ Response:
 
 ## AI study helpers
 
+### `POST /v1/cards/link-notes`
+
+Links existing flashcards to the lecture/page/section they came from (read-only: never edits card text or review history). Body: `{"course_name": "Quantum Mechanics", "cards": [{"id", "front", "back"}], "pages": [{"page": 1, "lecture_number": 1, "lecture_title": "Lecture 1", "text": "..."}]}` (`page` is the 1-indexed page of the unified course PDF). Cards go to the AI in chunks of 40. Response: `{"links": [{"card_id", "lecture_number", "lecture_title", "source_page", "section", "confidence", "suggested_order"}], "provider", "model", "durationMs", "heuristicChunks"}` with one link per input card (unmatched cards: null fields, confidence 0), `source_page` snapped to a real page, `suggested_order` a global 1..N in lecture/page order. Chunks the AI garbles fall back to a low-confidence word-overlap match (`heuristicChunks`).
+
+### Incremental lecture-range `generate_cards`
+
+`POST /v1/jobs` `generate_cards` accepts optional `params`: `lecture_number`, `lecture_title`, `page_start`, `page_end` (1-indexed, inclusive, pages of the unified PDF; camelCase spellings also work) and `existing_card_fronts` (list of strings; truncated server-side). With `page_start` the server slices the PDFs to that range, the AI generates only for it (skipping existing fronts, chronological order), and each card comes back with `lectureNumber`, `lecture` and `source.page`/`sourcePage` shifted to full-PDF numbers.
+
 ### `POST /v1/cards/gather-topic`
 
 Gathers flashcards relevant to a topic or exam concept from up to 1,000 compact card summaries, ordered from foundational definitions/theorems to applications, and lists important concepts not yet covered. Runs on the fast AI lane (`agy` `gemini-4-hydrogen-low` + `--json-schema`, with automatic runtime fallback to `claude` in `auto` mode).
