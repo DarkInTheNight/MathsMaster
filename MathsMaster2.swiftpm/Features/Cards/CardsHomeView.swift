@@ -130,6 +130,14 @@ struct CardsHomeView: View {
                         }
 
                         Button {
+                            openRoute(.study(.freeStudy(.all, filter: .all, inOrder: true)))
+                        } label: {
+                            Label("In Course Order", systemImage: "list.number")
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(allCount == 0)
+
+                        Button {
                             openRoute(.study(.freeStudy(.all, filter: .all, shuffled: true)))
                         } label: {
                             Label("Shuffle", systemImage: "shuffle")
@@ -314,6 +322,11 @@ struct CardsHomeView: View {
                         }
                     }
                     Button {
+                        openRoute(.study(.freeStudy(.course(course.id), filter: .all, inOrder: true)))
+                    } label: {
+                        Label("In Course Order", systemImage: "list.number")
+                    }
+                    Button {
                         openRoute(.study(.freeStudy(.course(course.id), filter: .all, shuffled: true)))
                     } label: {
                         Label("Shuffle all", systemImage: "shuffle")
@@ -427,6 +440,14 @@ struct CourseDeckSummaryView: View {
                             .disabled(starredCount == 0)
 
                             Button {
+                                openRoute(.study(.freeStudy(.course(course.id), filter: .all, inOrder: true)))
+                            } label: {
+                                Label("In Course Order", systemImage: "list.number")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button {
                                 openRoute(.study(.freeStudy(.course(course.id), filter: .all, shuffled: true)))
                             } label: {
                                 Label("Shuffle", systemImage: "shuffle")
@@ -535,10 +556,24 @@ struct CardBrowserView: View {
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if !shown.isEmpty {
-                    Button {
+                    Menu {
                         let scope: ReviewScope = courseID.map { .course($0) } ?? .all
                         let title = search.isEmpty ? "\(filter.rawValue) cards" : "Search: \(search)"
-                        openRoute(.study(.customCards(shown.map(\.id), scope: scope, title: title)))
+                        Button {
+                            openRoute(.study(.customCards(shown.map(\.id), scope: scope, title: title, inOrder: true)))
+                        } label: {
+                            Label("Course Order", systemImage: "list.number")
+                        }
+                        Button {
+                            openRoute(.study(.customCards(shown.map(\.id), scope: scope, title: title, shuffled: true)))
+                        } label: {
+                            Label("Shuffled", systemImage: "shuffle")
+                        }
+                        Button {
+                            openRoute(.study(.customCards(shown.map(\.id), scope: scope, title: title)))
+                        } label: {
+                            Label("As listed", systemImage: "list.bullet")
+                        }
                     } label: {
                         Label("Free Study (\(shown.count))", systemImage: "rectangle.stack")
                     }
@@ -586,6 +621,7 @@ private struct CardBrowserRow: View {
                         if card.starred { Image(systemName: "star.fill").foregroundStyle(Theme.hard) }
                         if card.flagged { Image(systemName: "flag.fill").foregroundStyle(Theme.hard) }
                         if card.suspended { Image(systemName: "pause.circle").foregroundStyle(Theme.ink2) }
+                        if let n = card.courseOrder { CourseOrderBadge(order: n) }
                         Spacer()
                         Text(courseName).font(.caption).foregroundStyle(Theme.ink2)
                     }

@@ -10,6 +10,8 @@ struct Card: Codable, Hashable, Identifiable, Sendable {
     var back: String
     var label: CardLabel
     var lecture: Int?
+    /// Stable chronological position within the course (1, 2, 3 …), shown as `#34`.
+    var courseOrder: Int?
     var tags: [String] = []
     var source: Anchor?
     /// Relative path inside the course's `cards-media/` folder.
@@ -46,7 +48,7 @@ struct Card: Codable, Hashable, Identifiable, Sendable {
 
 extension Card {
     enum CodingKeys: String, CodingKey {
-        case id, courseID, front, back, label, lecture, tags, source, image, frontInk, backInk
+        case id, courseID, front, back, label, lecture, courseOrder, tags, source, image, frontInk, backInk
         case flagged, starred, suspended, origin, revisions, createdAt, updatedAt, deletedAt
     }
 
@@ -59,6 +61,7 @@ extension Card {
         back = (try? c.decodeIfPresent(String.self, forKey: .back)) ?? ""
         label = (try? c.decodeIfPresent(CardLabel.self, forKey: .label)) ?? CardLabel.infer(fromFront: front)
         lecture = try? c.decodeIfPresent(Int.self, forKey: .lecture)
+        courseOrder = try? c.decodeIfPresent(Int.self, forKey: .courseOrder)
         tags = (try? c.decodeIfPresent([String].self, forKey: .tags)) ?? []
         source = try? c.decodeIfPresent(Anchor.self, forKey: .source)
         image = try? c.decodeIfPresent(String.self, forKey: .image)

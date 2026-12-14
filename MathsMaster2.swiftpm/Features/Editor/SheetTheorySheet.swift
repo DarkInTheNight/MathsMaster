@@ -185,13 +185,19 @@ struct SheetTheorySheet: View {
         if !matchedCards.isEmpty {
             HStack(spacing: 12) {
                 Button {
-                    launchFreeStudy(shuffled: false)
+                    launchFreeStudy(shuffled: false, inOrder: true)
                 } label: {
-                    Label("Study all \(matchedCards.count) cards (Free Study)", systemImage: "play.fill")
+                    Label("Study all \(matchedCards.count) cards in Course Order", systemImage: "list.number")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
+
+                Button {
+                    launchFreeStudy(shuffled: false)
+                } label: {
+                    Label("By relevance", systemImage: "sparkles")
+                }
 
                 Button {
                     launchFreeStudy(shuffled: true)
@@ -276,13 +282,14 @@ struct SheetTheorySheet: View {
         }
     }
 
-    private func launchFreeStudy(shuffled: Bool) {
+    private func launchFreeStudy(shuffled: Bool, inOrder: Bool = false) {
         let scope: ReviewScope = thisCourseOnly ? .course(model.document.courseID) : .all
         studyLaunch = StudyLaunch(request: ReviewSessionRequest.customCards(
             matchedCards.map(\.id),
             scope: scope,
             title: titleText,
-            shuffled: shuffled
+            shuffled: shuffled,
+            inOrder: inOrder
         ))
     }
 
