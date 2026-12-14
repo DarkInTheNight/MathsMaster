@@ -19,6 +19,14 @@
       "screenshotURLs": [],
       "versions": [
         {
+          "version": "0.25",
+          "date": "2026-12-14T14:23:36Z",
+          "localizedDescription": "Past Papers: faster background/lazy loading and exact individual question cropping (1-tap Show full page toggle)\nUnified Notes section combining Lecture Notes & Notebooks with a Main Notes designation\nFull Document | By Lecture mode toggle, lecture boundary splitter, and + New Lecture daily workflow\nImport & combine multiple lecture PDFs into one course PDF + automatic lecture index\nIncremental flashcard generation for new or selected lectures (earlier cards untouched)\nBidirectional AI linking: Link existing cards to notes (Anki/existing cards to lecture notes & chronological order)",
+          "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.25/MathsMaster-v0.25.ipa",
+          "size": 7684077,
+          "minOSVersion": "26.0"
+        },
+        {
           "version": "0.24",
           "date": "2026-12-14T13:03:55Z",
           "localizedDescription": "- Remove auto-cropping on handwritten answer uploads so nothing is clipped\n- Preserve scratchpad ink and typed text on 'Flip back & try again'\n- Live, editable, auto-extending, zoomable/pannable split scratchpad on card back with draggable divider\n- Chronological course numbering (#1, #2, ...) on existing, Anki-imported, and AI-generated flashcards\n- 'In Course Order' practice mode (with Skip) for courses, decks, manual subsets, and AI-selected topic subsets",
@@ -51,11 +59,11 @@
           "minOSVersion": "26.0"
         }
       ],
-      "version": "0.24",
-      "versionDate": "2026-12-14T13:03:55Z",
-      "versionDescription": "- Remove auto-cropping on handwritten answer uploads so nothing is clipped\n- Preserve scratchpad ink and typed text on 'Flip back & try again'\n- Live, editable, auto-extending, zoomable/pannable split scratchpad on card back with draggable divider\n- Chronological course numbering (#1, #2, ...) on existing, Anki-imported, and AI-generated flashcards\n- 'In Course Order' practice mode (with Skip) for courses, decks, manual subsets, and AI-selected topic subsets",
-      "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.24/MathsMaster-v0.24.ipa",
-      "size": 7284558,
+      "version": "0.25",
+      "versionDate": "2026-12-14T14:23:36Z",
+      "versionDescription": "Past Papers: faster background/lazy loading and exact individual question cropping (1-tap Show full page toggle)\nUnified Notes section combining Lecture Notes & Notebooks with a Main Notes designation\nFull Document | By Lecture mode toggle, lecture boundary splitter, and + New Lecture daily workflow\nImport & combine multiple lecture PDFs into one course PDF + automatic lecture index\nIncremental flashcard generation for new or selected lectures (earlier cards untouched)\nBidirectional AI linking: Link existing cards to notes (Anki/existing cards to lecture notes & chronological order)",
+      "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.25/MathsMaster-v0.25.ipa",
+      "size": 7684077,
       "minOSVersion": "26.0",
       "appPermissions": {
         "entitlements": [],
