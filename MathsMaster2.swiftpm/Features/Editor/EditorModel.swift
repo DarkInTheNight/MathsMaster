@@ -906,10 +906,47 @@ final class EditorModel {
         Task { await flush() }
     }
 
+    /// Bounded cache of rendered question crops, shared across editors so flipping questions is instant.
+    private static let cropCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 48
+        return c
+    }()
+
+    /// The whole PDF page(s) the question sits on (the "Show full page" peek), or nil if it has no regions.
+    func fullPageQuestionImage(for number: Int) -> UIImage? {
+        guard let questionsPDF, let regions = manifest.sheet?.questions.first(where: { $0.number == number })?.regions,
+              !regions.isEmpty else { return nil }
+        let key = "\(document.id.uuidString)|\(number)|full|\(regions.map(\.page))" as NSString
+        if let cached = Self.cropCache.object(forKey: key) { return cached }
+        let pages = Array(Set(regions.map(\.page))).sorted()
+        let full = pages.compactMap { p -> QuestionRegion? in
+            guard let page = questionsPDF.page(at: p) else { return nil }
+            let b = page.bounds(for: .mediaBox)
+            return QuestionRegion(page: p, rect: Rect(x: 0, y: 0, width: b.width, height: b.height))
+        }
+        guard let image = QuestionImageRenderer.render(regions: full, from: questionsPDF) else { return nil }
+        Self.cropCache.setObject(image, forKey: key)
+        return image
+    }
+
     /// The question as an image cropped from the sheet, or nil if the sheet has no rectangle for it.
     func questionImage(for number: Int) -> UIImage? {
         _ = layoutRevision
         if let cached = questionImages[number] { return cached }
+        if let regions = manifest.sheet?.questions.first(where: { $0.number == number })?.regions, !regions.isEmpty {
+            let key = "\(document.id.uuidString)|\(number)|crop|\(regions.hashValue)" as NSString
+            if let cached = Self.cropCache.object(forKey: key) {
+                questionImages[number] = cached
+                return cached
+            }
+            if let questionsPDF, let image = QuestionImageRenderer.render(regions: regions, from: questionsPDF) {
+                Self.cropCache.setObject(image, forKey: key)
+                questionImages[number] = image
+                return image
+            }
+            return nil
+        }
         guard let questionsPDF, let regions = manifest.sheet?.questions.first(where: { $0.number == number })?.regions,
               !regions.isEmpty, let image = QuestionImageRenderer.render(regions: regions, from: questionsPDF) else { return nil }
         questionImages[number] = image

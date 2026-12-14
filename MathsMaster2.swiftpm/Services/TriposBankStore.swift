@@ -14,8 +14,10 @@ final class TriposBankStore {
     /// Deterministic sentinel course ID used when opening a Tripos paper that isn't linked to a user course yet.
     static let unassignedCourseID = UUID(uuidString: "00000000-0000-0000-0000-000000007719")!
 
-    private(set) var bank: TriposBankFile?
-    private(set) var state: TriposBankState = TriposBankState()
+    private(set) var bank: TriposBankFile? { didSet { revision &+= 1 } }
+    private(set) var state: TriposBankState = TriposBankState() { didSet { revision &+= 1 } }
+    /// Bumps whenever the bank or progress state changes (drives background re-filtering in the views).
+    private(set) var revision = 0
     private(set) var loaded = false
     var lastError: String?
 
@@ -254,7 +256,14 @@ final class TriposBankStore {
         if exists || hasConflicts {
             do {
                 let resolved = try await store.readDocumentManifest(at: manifestURL)
-                manifest = resolved.value
+                var existing = resolved.value
+                // Upgrade untouched page-level fallback regions to tight per-question crops.
+                if await Self.upgradeToCroppedRegions(&existing, paper: paper, pdfURL: pdfURL, store: store) {
+                    if let written = try? await store.writeDocumentManifest(existing, to: manifestURL, knownDiskModifiedAt: resolved.diskModifiedAt) {
+                        existing = written.value
+                    }
+                }
+                manifest = existing
             } catch {
                 AppLog.shared.error("Couldn't read Tripos sidecar for \(paper.displayTitle): \(error.localizedDescription)")
                 lastError = "Couldn't open \(paper.displayTitle): \(error.localizedDescription)"
@@ -287,6 +296,40 @@ final class TriposBankStore {
         )
     }
 
+    /// Extracts page text off the main thread and crops every question of `paper` to its exact bounds.
+    nonisolated private static func croppedRegions(paper: TriposPaper, pdfURL: URL, store: FileStore) async -> [String: [QuestionRegion]] {
+        guard let data = try? await store.readData(at: pdfURL) else { return [:] }
+        return await Task.detached(priority: .userInitiated) {
+            guard let texts = SheetPDFReader.pageTexts(data: data), !texts.isEmpty else { return [:] }
+            return PastPaperQuestionCropLogic.regionsByQuestionID(paper: paper, pages: PastPaperQuestionCropLogic.cropPages(from: texts))
+        }.value
+    }
+
+    /// Replaces full-page fallback bands of an unedited, locally generated layout with cropped ones. Returns true if changed.
+    private static func upgradeToCroppedRegions(_ manifest: inout DocumentManifest, paper: TriposPaper, pdfURL: URL, store: FileStore) async -> Bool {
+        guard let layout = manifest.sheet?.layout, !layout.edited, layout.source == .local else { return false }
+        let bands = layout.resolvedBands
+        let needsCrop = bands.contains { band in
+            band.regions.contains { PastPaperQuestionCropLogic.isFullPage($0, pageHeight: layout.pages.indices.contains($0.page) ? layout.pages[$0.page].height : nil) }
+        }
+        guard needsCrop else { return false }
+        let cropped = await croppedRegions(paper: paper, pdfURL: pdfURL, store: store)
+        guard !cropped.isEmpty else { return false }
+        var newBands = bands
+        var changed = false
+        for i in newBands.indices {
+            guard let q = paper.questions.first(where: { $0.questionNumber == newBands[i].number }),
+                  let r = cropped[q.id], r != newBands[i].regions else { continue }
+            newBands[i].regions = r
+            changed = true
+        }
+        guard changed else { return false }
+        var newLayout = layout
+        newLayout.bands = newBands
+        manifest.applyDetectedLayout(newLayout)
+        return true
+    }
+
     private func makeInitialManifest(for paper: TriposPaper, pdfURL: URL, store: FileStore) async -> DocumentManifest {
         let now = Date()
         let pageSizes = (try? await store.pdfPageSizes(pdfURL)) ?? []
@@ -298,6 +341,7 @@ final class TriposBankStore {
         var sheetQuestions: [SheetQuestion] = []
         var bands: [QuestionBand] = []
         var seenNumbers = Set<Int>()
+        let cropped = await Self.croppedRegions(paper: paper, pdfURL: pdfURL, store: store)
 
         for q in paper.questions {
             guard seenNumbers.insert(q.questionNumber).inserted else { continue }
@@ -312,7 +356,9 @@ final class TriposBankStore {
             // Build clean page-level fallback regions for `pageStart...pageEnd` so the question panel
             // immediately shows the exact page of this question (and the student can refine crops anytime).
             var regions: [QuestionRegion] = []
-            if !pageBands.isEmpty {
+            if let tight = cropped[q.id] {
+                regions = tight
+            } else if !pageBands.isEmpty {
                 let startIdx = min(q.pageStartZeroBased, pageBands.count - 1)
                 let endIdx = min(max(startIdx, q.pageEndZeroBased), pageBands.count - 1)
                 for p in startIdx...endIdx {

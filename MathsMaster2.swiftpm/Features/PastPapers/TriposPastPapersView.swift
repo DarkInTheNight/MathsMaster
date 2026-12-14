@@ -29,6 +29,7 @@ struct TriposPastPapersView: View {
     @State private var attemptStatus: TriposAttemptFilter = .all
     @State private var searchText = ""
     @State private var shownQuestionLimit = 60
+    @State private var questionResults: [TriposQuestion] = []
 
     @State private var isOpeningPaper = false
     @State private var openError: String?
@@ -37,7 +38,7 @@ struct TriposPastPapersView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            LazyVStack(alignment: .leading, spacing: 22) {
                 modePickerBar
 
                 if let error = triposBank.lastError {
@@ -65,6 +66,13 @@ struct TriposPastPapersView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(Theme.background)
+        .task(id: questionFilterKey) {
+            guard mode == .allQuestions || questionResults.isEmpty, triposBank.hasBank else { return }
+            await recomputeQuestionResults()
+        }
+        .onChange(of: mode) { _, new in
+            if new == .allQuestions { Task { await recomputeQuestionResults() } }
+        }
         .navigationTitle("Past Papers")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -178,7 +186,7 @@ struct TriposPastPapersView: View {
                         .controlSize(.mini)
                     }
 
-                    VStack(spacing: 12) {
+                    LazyVStack(spacing: 12) {
                         ForEach(group.papers) { paper in
                             fullPaperCard(paper)
                         }
@@ -367,7 +375,7 @@ struct TriposPastPapersView: View {
 
         questionsFilterPanel
 
-        let results = filteredQuestions
+        let results = questionResults
         HStack {
             Text("\(results.count) question\(results.count == 1 ? "" : "s")")
                 .font(.subheadline.weight(.semibold))
@@ -568,26 +576,47 @@ struct TriposPastPapersView: View {
         }
     }
 
-    private var filteredQuestions: [TriposQuestion] {
-        let baseFilter = TriposBankFilter(
-            part: selectedPartQuestions,
-            courseName: selectedCourse,
-            coursePart: nil,
-            minYear: minYear,
-            maxYear: maxYear,
-            section: selectedSection,
-            attemptStatus: attemptStatus,
-            searchText: searchText,
-            excludeMockLocked: true
+    /// Filter inputs bundled so `.task(id:)` re-runs the (off-main) filtering whenever any of them changes.
+    private struct QuestionFilterKey: Hashable {
+        var part: String?
+        var course: String?
+        var myCoursesOnly: Bool
+        var minYear: Int?
+        var maxYear: Int?
+        var section: TriposSection?
+        var attempt: TriposAttemptFilter
+        var search: String
+        var revision: Int
+    }
+
+    private var questionFilterKey: QuestionFilterKey {
+        QuestionFilterKey(part: selectedPartQuestions, course: selectedCourse, myCoursesOnly: myCoursesOnly,
+                          minYear: minYear, maxYear: maxYear, section: selectedSection, attempt: attemptStatus,
+                          search: searchText, revision: triposBank.revision)
+    }
+
+    /// Filters the 2,500-question bank on a background task so typing/switching never blocks the main thread.
+    private func recomputeQuestionResults() async {
+        let filter = TriposBankFilter(
+            part: selectedPartQuestions, courseName: selectedCourse, coursePart: nil,
+            minYear: minYear, maxYear: maxYear, section: selectedSection, attemptStatus: attemptStatus,
+            searchText: searchText, excludeMockLocked: true
         )
-        let list = triposBank.questions(matching: baseFilter)
-        if myCoursesOnly {
-            let activeCourses = library.manifest.courses.filter { !$0.archived }
-            return list.filter { q in
-                activeCourses.contains { q.matchesCourse(name: $0.name, part: $0.knownPart) }
-            }
-        }
-        return list
+        let papers = triposBank.papers
+        let state = triposBank.state
+        let courses: [(String, TriposPart?)] = myCoursesOnly
+            ? library.manifest.courses.filter { !$0.archived }.map { ($0.name, $0.knownPart) }
+            : []
+        let onlyMine = myCoursesOnly
+        // Debounce keystrokes.
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        if Task.isCancelled { return }
+        let list = await Task.detached(priority: .userInitiated) { () -> [TriposQuestion] in
+            let base = filter.filter(papers: papers, state: state)
+            guard onlyMine else { return base }
+            return base.filter { q in courses.contains { q.matchesCourse(name: $0.0, part: $0.1) } }
+        }.value
+        if !Task.isCancelled { questionResults = list }
     }
 
     private var hasActiveQuestionFilters: Bool {

@@ -351,9 +351,11 @@ struct QuestionImageArea: View {
     /// Question text is shown at most this much bigger than on paper.
     private static let maxMagnification: CGFloat = 1.35
 
+    @State private var showFullPage = false
+
     var body: some View {
         Group {
-            if let image = model.questionImage(for: number) {
+            if let image = (showFullPage ? model.fullPageQuestionImage(for: number) : nil) ?? model.questionImage(for: number) {
                 let scale = min(Self.maxMagnification, max(0.1, (availableWidth - 24) / max(1, image.size.width)))
                 let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
                 ScrollView(.vertical, showsIndicators: size.height > maxHeight) {
@@ -366,6 +368,22 @@ struct QuestionImageArea: View {
                 }
                 .frame(height: fillsHeight ? maxHeight : min(size.height + 12, maxHeight))
                 .accessibilityLabel("Question \(number)")
+                .overlay(alignment: .topTrailing) {
+                    if model.isPastPaper {
+                        Button {
+                            showFullPage.toggle()
+                        } label: {
+                            Label(showFullPage ? "Cropped question" : "Show full page",
+                                  systemImage: showFullPage ? "crop" : "doc.text.image")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(.ultraThinMaterial, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(6)
+                    }
+                }
             } else {
                 missing
                     .frame(height: fillsHeight ? maxHeight : min(96, maxHeight))
