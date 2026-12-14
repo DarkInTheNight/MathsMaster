@@ -41,6 +41,7 @@ from .schedule import ScheduleAssistant, ScheduleError, SupervisionsStore, fetch
 from .sheets import SheetDetectError, SheetDetector
 from .solutions import SolutionsError, SolutionsStore, normalize_sheet_hash
 from .study import StudyAssistant, StudyError
+from .linking import link_notes
 from .util import BadPath, resolve_under, valid_id
 
 log = logging.getLogger("mathsmaster")
@@ -207,6 +208,25 @@ class CardSummaryIn(BaseModel):
     courseId: Optional[str] = Field(None, max_length=128, description="Course UUID")
     front: str = Field(..., max_length=2000, description="Card front (plain or HTML/MathJax)")
     tags: list[str] = Field(default_factory=list, max_length=50, description="Card tags")
+
+
+class LinkCardIn(BaseModel):
+    id: str = Field(..., min_length=1, max_length=128)
+    front: str = Field("", max_length=20000)
+    back: str = Field("", max_length=20000)
+
+
+class LinkPageIn(BaseModel):
+    page: int = Field(..., ge=1, le=100000, description="1-indexed page of the unified course PDF")
+    lecture_number: Optional[int] = Field(None, ge=0, le=10000)
+    lecture_title: Optional[str] = Field(None, max_length=300)
+    text: str = Field("", max_length=200000)
+
+
+class LinkNotesIn(BaseModel):
+    course_name: str = Field("", max_length=200)
+    cards: list[LinkCardIn] = Field(default_factory=list, max_length=1000)
+    pages: list[LinkPageIn] = Field(default_factory=list, max_length=2000)
 
 
 class TopicGatherIn(BaseModel):
@@ -838,6 +858,14 @@ def create_app(
             body.topic,
             body.courseName,
             [c.model_dump() for c in body.cards],
+        )
+
+    @app.post("/v1/cards/link-notes", tags=["study"],
+              summary="Link existing flashcards to their lecture, page and section (read-only; never edits cards)")
+    async def link_cards_to_notes(body: LinkNotesIn, dev: Device = Depends(device)):
+        return await link_notes(
+            study, body.course_name or "this course",
+            [c.model_dump() for c in body.cards], [p.model_dump() for p in body.pages],
         )
 
     # ------------------------------------------------------------------ coaching

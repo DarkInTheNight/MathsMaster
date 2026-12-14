@@ -16,6 +16,7 @@ import re
 from importlib import resources
 
 from ..solutions import PREPARE_SOLUTIONS_SCHEMA, prepare_solutions_prompt
+from . import lecture_range
 from .workspace import Workspace
 
 JOB_KINDS = ("generate_cards", "enhance_cards", "explain", "check_attempt", "transcribe", "prepare_solutions")
@@ -271,6 +272,11 @@ def _cached_solution_block(cached_solution: dict | None) -> str:
     return "\n\n".join(lines)
 
 
+def _range_section(params: dict) -> str:
+    block = lecture_range.range_block(params)
+    return f"\n\n{block}" if block else ""
+
+
 def job_task(
     kind: str,
     params: dict,
@@ -297,7 +303,7 @@ def job_task(
             "Follow the guidelines' workflow end to end: read all the relevant material first, chunk it, "
             "plan and write the cards cleanly. Don't duplicate cards already in `course/cards.json`; "
             "if an existing card covers something, leave it. Do not grep or re-read `result.json` after writing it."
-            f"{extra_block}\n\n{att}\n\n"
+            f"{extra_block}{_range_section(params)}\n\n{att}\n\n"
             f"# Output\n\nWrite `{out}` (or return the JSON directly when schema-constrained):\n"
             '{"cards": [{"front": "...", "back": "...", "label": "Theorem", "lecture": 14, '
             '"source": {"document": "Lecture notes/LA notes.pdf", "page": 61}, "tags": ["..."], "status": "new"}], '
@@ -498,7 +504,7 @@ def pages_task(
         "guidelines' rules for handwritten notes in full (transcribe faithfully, keep the author's notation, and where a word or symbol "
         "can't be read with confidence write `[unclear in notes: read as …]` and list it in the report's `unclear`). Zero omission "
         "still applies to every primary page of this part: skipping a page means writing it under `notDone`. Write clean cards directly; "
-        f"do NOT grep or re-read `result.json` afterwards (the server checks it automatically).{boundary_block}{spillovers_block}{glossary_block}{earlier}{lectures}{extra_block}\n\n"
+        f"do NOT grep or re-read `result.json` afterwards (the server checks it automatically).{boundary_block}{spillovers_block}{glossary_block}{earlier}{lectures}{extra_block}{_range_section(params)}\n\n"
         f"Each card's `source` is `{{\"document\": \"{document}\", \"page\": <the PDF page number, as in the file name>}}`.\n\n"
         "Also include a compact `handoff` object for the next chunk:\n"
         "- `handoff.definitionsAndNotation`: key new definitions, symbols, and notation introduced on your primary pages "

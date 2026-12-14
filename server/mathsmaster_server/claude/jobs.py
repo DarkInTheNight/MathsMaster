@@ -25,7 +25,7 @@ from typing import Callable
 from ..config import Settings
 from ..solutions import SolutionsError, SolutionsStore, compute_sheet_hash, normalize_sheet_hash
 from ..util import BadPath, atomic_write_json, new_id, now_iso, parse_json_payload, read_json, resolve_under
-from . import prompts
+from . import lecture_range, prompts
 from .runner import ClaudeRunner, Lane, RunEvent, RunRequest, RunnerRouter
 from .scan import (
     PdfTools,
@@ -80,6 +80,8 @@ def decorate_result(kind: str, data: dict, ws: Workspace, job_id: str, params: d
                 card["id"] = str(uuid.uuid4())
                 card["origin"] = {"kind": "claude", "job": job_id}
                 card["lint"] = lint_html(card.get("front", "")) + lint_html(card.get("back", ""))
+        if params:
+            lecture_range.apply_range_to_cards(data.get("cards", []), params)
     elif kind == "enhance_cards":
         existing = ws.cards()
         for ch in data.get("changes", []):
@@ -278,6 +280,13 @@ class JobManager:
         else:
             if not course_id:
                 raise ClaudeRequestError(400, "bad_course_id", "courseId is required")
+            if kind == "generate_cards":
+                try:
+                    params = lecture_range.normalize_params(params)
+                except lecture_range.RangeError as exc:
+                    raise ClaudeRequestError(400, exc.code, exc.message) from exc
+                params.pop("rangeSlices", None)
+                params.pop("rangeDocuments", None)
             course = self.workspaces.check(course_id)
             if kind in ("check_attempt", "transcribe") and not attachments:
                 raise ClaudeRequestError(400, "attachment_required", f"{kind} needs an image attachment")
@@ -497,6 +506,16 @@ class JobManager:
                 await asyncio.to_thread(shutil.copy2, mirror_doc, att_dir / staged_name)
                 staged_attachments.insert(0, staged_name)
                 prompt_params.pop("documentPath", None)
+
+            if job["kind"] == "generate_cards" and lecture_range.has_range(job["params"]):
+                try:
+                    job["params"] = await asyncio.to_thread(
+                        lecture_range.slice_documents, ws.course_dir, job["params"], job["id"])
+                except lecture_range.RangeError as exc:
+                    self._finish(job, "failed", {"code": exc.code, "message": exc.message})
+                    return
+                prompt_params = dict(job["params"])
+                self._save(job)
 
             if job["kind"] == "generate_cards":
                 try:
@@ -886,7 +905,7 @@ class JobManager:
             for k in usage:
                 usage[k] += (u.get("usage") or {}).get(k) or 0
         job["usage"] = usage
-        job["result"] = decorate_result("generate_cards", merged, ws, job["id"])
+        job["result"] = decorate_result("generate_cards", merged, ws, job["id"], job.get("params") or {})
         job["checks"] = {"passed": not problems, "problems": problems}
         if problems:
             self._progress(job, f"Delivered with {len(problems)} unresolved check problem(s)")
