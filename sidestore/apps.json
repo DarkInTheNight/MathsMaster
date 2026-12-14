@@ -19,6 +19,14 @@
       "screenshotURLs": [],
       "versions": [
         {
+          "version": "0.26",
+          "date": "2026-12-14T19:40:07Z",
+          "localizedDescription": "- AI \"Detect lectures (Antigravity)\" for typed PDFs and handwritten scanned lecture notes, with automatic post-upload prompt\n- Mine example sheets for high-value exam flashcards (cached solutions.json or solves on the fly; never touches existing cards)\n- Course & global \"Chat with Antigravity\" deck manager: add cards, preview bulk edits, reschedule or pause/resume flashcards in natural language\n- Universal \"Add flashcard\" preview cards inside every AI chat (example sheets, past papers, coaching)",
+          "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.26/MathsMaster-v0.26.ipa",
+          "size": 7993425,
+          "minOSVersion": "26.0"
+        },
+        {
           "version": "0.25",
           "date": "2026-12-14T14:23:36Z",
           "localizedDescription": "Past Papers: faster background/lazy loading and exact individual question cropping (1-tap Show full page toggle)\nUnified Notes section combining Lecture Notes & Notebooks with a Main Notes designation\nFull Document | By Lecture mode toggle, lecture boundary splitter, and + New Lecture daily workflow\nImport & combine multiple lecture PDFs into one course PDF + automatic lecture index\nIncremental flashcard generation for new or selected lectures (earlier cards untouched)\nBidirectional AI linking: Link existing cards to notes (Anki/existing cards to lecture notes & chronological order)",
@@ -59,11 +67,11 @@
           "minOSVersion": "26.0"
         }
       ],
-      "version": "0.25",
-      "versionDate": "2026-12-14T14:23:36Z",
-      "versionDescription": "Past Papers: faster background/lazy loading and exact individual question cropping (1-tap Show full page toggle)\nUnified Notes section combining Lecture Notes & Notebooks with a Main Notes designation\nFull Document | By Lecture mode toggle, lecture boundary splitter, and + New Lecture daily workflow\nImport & combine multiple lecture PDFs into one course PDF + automatic lecture index\nIncremental flashcard generation for new or selected lectures (earlier cards untouched)\nBidirectional AI linking: Link existing cards to notes (Anki/existing cards to lecture notes & chronological order)",
-      "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.25/MathsMaster-v0.25.ipa",
-      "size": 7684077,
+      "version": "0.26",
+      "versionDate": "2026-12-14T19:40:07Z",
+      "versionDescription": "- AI \"Detect lectures (Antigravity)\" for typed PDFs and handwritten scanned lecture notes, with automatic post-upload prompt\n- Mine example sheets for high-value exam flashcards (cached solutions.json or solves on the fly; never touches existing cards)\n- Course & global \"Chat with Antigravity\" deck manager: add cards, preview bulk edits, reschedule or pause/resume flashcards in natural language\n- Universal \"Add flashcard\" preview cards inside every AI chat (example sheets, past papers, coaching)",
+      "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.26/MathsMaster-v0.26.ipa",
+      "size": 7993425,
       "minOSVersion": "26.0",
       "appPermissions": {
         "entitlements": [],
