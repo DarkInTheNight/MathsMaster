@@ -7,9 +7,11 @@ import contextlib
 import json
 import logging
 import re
+import tempfile
+from pathlib import Path
 from typing import Any, Literal, Optional, Union
 
-from fastapi import Depends, FastAPI, Header, Query, Request
+from fastapi import Depends, FastAPI, File, Form, Header, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
@@ -38,6 +40,7 @@ from .outline import (
     outline_available,
 )
 from .schedule import ScheduleAssistant, ScheduleError, SupervisionsStore, fetch_ical_url
+from .lectures import LectureDetectError, LectureDetector
 from .sheets import SheetDetectError, SheetDetector
 from .solutions import SolutionsError, SolutionsStore, normalize_sheet_hash
 from .study import StudyAssistant, StudyError
@@ -443,6 +446,7 @@ def create_app(
     jobs = JobManager(settings, workspaces, router, pdf_tools, solutions=solutions)
     threads = ThreadManager(settings, workspaces, router)
     sheets = SheetDetector(settings, router)
+    lectures = LectureDetector(settings, router, jobs.pdf_tools)
     study = StudyAssistant(settings, router, solutions=solutions)
     coaching = CoachingAssistant(settings, router)
     search_index = SearchIndex(settings.mirror_dir, settings.search_index_path)
@@ -532,6 +536,10 @@ def create_app(
 
     @app.exception_handler(SheetDetectError)
     async def _sheet_error(_req, exc: SheetDetectError):
+        return _err(exc.status, exc.code, exc.message)
+
+    @app.exception_handler(LectureDetectError)
+    async def _lecture_error(_req, exc: LectureDetectError):
         return _err(exc.status, exc.code, exc.message)
 
     @app.exception_handler(StudyError)
@@ -683,6 +691,26 @@ def create_app(
         if not imports.delete(import_id):
             raise ApiError(404, "not_found", "no such finished import")
         return {"deleted": import_id}
+
+    # ------------------------------------------------------------------ notes
+    @app.post("/v1/notes/detect-lectures", tags=["notes"],
+              summary="AI-detect lecture boundaries in a typed or scanned/handwritten notes PDF")
+    async def detect_lectures(file: UploadFile = File(...), course_name: str = Form(""),
+                              dev: Device = Depends(device)):
+        limit = settings.max_upload_bytes
+        with tempfile.TemporaryDirectory(prefix="mm-lecup-") as tmp:
+            path = Path(tmp) / "notes.pdf"
+            size, head = 0, b""
+            with open(path, "wb") as fh:
+                while block := await file.read(1024 * 1024):
+                    head = head or block[:5]
+                    size += len(block)
+                    if size > limit:
+                        raise LectureDetectError(413, "too_large", f"PDF exceeds {settings.max_upload_mb} MB")
+                    fh.write(block)
+            if not head.startswith(b"%PDF"):
+                raise LectureDetectError(400, "bad_pdf", "file is not a PDF")
+            return await lectures.detect(path, course_name.strip()[:200])
 
     # ------------------------------------------------------------------ sheets & study
     @app.post("/v1/sheets/detect-questions", tags=["sheets"],
