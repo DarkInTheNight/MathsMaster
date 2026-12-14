@@ -15,6 +15,7 @@ struct CoursePageView: View {
     @State private var showingMultiImport = false
     @State private var showingAnkiImport = false
     @State private var makeCards: MakeCardsRequest?
+    @State private var showingMineSheets = false
     @State private var pastPapersNeedsWorkOnly = false
     @State private var bankYearFilter: Int? = nil
     @State private var bankSectionFilter: TriposSection? = nil
@@ -86,6 +87,9 @@ struct CoursePageView: View {
         }
         .sheet(isPresented: $showingAnkiImport) {
             AnkiImportView(preferredCourseID: course.id)
+        }
+        .sheet(isPresented: $showingMineSheets) {
+            MineSheetsSheet(course: course, preselected: Set(library.documents(in: course, kind: .exampleSheet).map(\.id)))
         }
         .alert("Couldn't open past paper", isPresented: Binding(get: { bankOpenError != nil }, set: { if !$0 { bankOpenError = nil } })) {
             Button("OK", role: .cancel) {}
@@ -187,7 +191,19 @@ struct CoursePageView: View {
     private func shelf(_ kind: DocumentKind, empty: String) -> some View {
         let documents = library.documents(in: course, kind: kind)
         VStack(alignment: .leading, spacing: 14) {
-            Text(shelfTitle(kind)).font(.title2.bold())
+            HStack {
+                Text(shelfTitle(kind)).font(.title2.bold())
+                Spacer()
+                if kind == .exampleSheet && !documents.isEmpty {
+                    Button {
+                        showingMineSheets = true
+                    } label: {
+                        Label("Mine example sheets for flashcards (Antigravity)", systemImage: "sparkles")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
             if documents.isEmpty {
                 Button {
                     if kind == .notebook {

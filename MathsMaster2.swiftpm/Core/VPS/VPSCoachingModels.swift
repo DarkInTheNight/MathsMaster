@@ -107,9 +107,12 @@ struct VPSEvaluatePracticeResponse: Codable, Hashable, Sendable {
     var feedbackMarkdown: String
     var resolvedWeaknessIds: [String]
     var newWeaknesses: [VPSDetectedWeakness]
+    /// v0.27: flashcards the student asked for in this chat. Optional and backward-compatible.
+    var proposedCards: [VPSProposedCard]?
 
     enum CodingKeys: String, CodingKey {
         case provider, model, durationMs, verdict, feedbackMarkdown, resolvedWeaknessIds, newWeaknesses
+        case proposedCards = "proposed_cards"
     }
 
     init(
@@ -119,8 +122,10 @@ struct VPSEvaluatePracticeResponse: Codable, Hashable, Sendable {
         verdict: String,
         feedbackMarkdown: String,
         resolvedWeaknessIds: [String] = [],
-        newWeaknesses: [VPSDetectedWeakness] = []
+        newWeaknesses: [VPSDetectedWeakness] = [],
+        proposedCards: [VPSProposedCard]? = nil
     ) {
+        self.proposedCards = proposedCards
         self.provider = provider
         self.model = model
         self.durationMs = durationMs
@@ -139,6 +144,7 @@ struct VPSEvaluatePracticeResponse: Codable, Hashable, Sendable {
         feedbackMarkdown = try c.decode(String.self, forKey: .feedbackMarkdown)
         resolvedWeaknessIds = (try? c.decode([String].self, forKey: .resolvedWeaknessIds)) ?? []
         newWeaknesses = (try? c.decode([VPSDetectedWeakness].self, forKey: .newWeaknesses)) ?? []
+        proposedCards = try? c.decodeIfPresent([VPSProposedCard].self, forKey: .proposedCards)
     }
 }
 

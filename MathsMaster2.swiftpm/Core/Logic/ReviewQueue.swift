@@ -24,6 +24,15 @@ struct ReviewQueue {
         s.phase == .review && (s.due ?? now) < StudyDay.end(of: now, calendar: calendar)
     }
 
+    /// v0.27: an accepted "repeat before" plan asks for an extra review today (a planned day has arrived and the card
+    /// hasn't been reviewed since). Paused/deleted cards never qualify (callers filter with `isStudyable` first).
+    func isPlanDue(_ card: Card, _ s: CardSchedule) -> Bool {
+        guard let dates = card.repeatDates, !dates.isEmpty else { return false }
+        let end = StudyDay.end(of: now, calendar: calendar)
+        let last = s.lastReview ?? .distantPast
+        return dates.contains { $0 < end && last < $0 }
+    }
+
     static func isStudyable(_ card: Card) -> Bool { !card.isDeleted && !card.suspended }
 
     /// Cards introduced (first reviewed) today, across all decks.
@@ -45,12 +54,12 @@ struct ReviewQueue {
             .sorted { (states[$0.id]?.due ?? now) < (states[$1.id]?.due ?? now) }
 
         let reviews = ReviewQueue.roundRobin(
-            live.filter { isDueReview(states[$0.id] ?? .new) },
+            live.filter { isDueReview(states[$0.id] ?? .new) || (!isDueLearning(states[$0.id] ?? .new) && isPlanDue($0, states[$0.id] ?? .new)) },
             sortedBy: { fsrs.exactRetrievability(of: states[$0.id] ?? .new, at: now) }
         )
 
         let newCards = Array(ReviewQueue.roundRobin(
-            live.filter { (states[$0.id] ?? .new).isNew && allowsNew($0) },
+            live.filter { (states[$0.id] ?? .new).isNew && allowsNew($0) && !isPlanDue($0, states[$0.id] ?? .new) },
             sortedBy: { $0.createdAt.timeIntervalSince1970 }
         ).prefix(max(newLimit, 0)))
 
@@ -64,7 +73,7 @@ struct ReviewQueue {
         for card in cards where ReviewQueue.isStudyable(card) && !buried.contains(card.id) {
             let s = states[card.id] ?? .new
             if isDueLearning(s) { c.learning += 1 }
-            else if isDueReview(s) { c.review += 1 }
+            else if isDueReview(s) || isPlanDue(card, s) { c.review += 1 }
             else if s.isNew && allowsNew(card) { newAvailable += 1 }
         }
         c.new = min(newAvailable, max(newLimit, 0))

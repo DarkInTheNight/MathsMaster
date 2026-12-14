@@ -289,9 +289,12 @@ struct VPSSocraticHintResponse: Codable, Hashable, Sendable {
     var hint: String
     var hintLevel: Int
     var referencedCachedSolution: Bool?
+    /// v0.27: flashcards the student asked for in this chat ("add a flashcard about this"). Optional and backward-compatible.
+    var proposedCards: [VPSProposedCard]?
 
     enum CodingKeys: String, CodingKey {
         case provider, model, durationMs, hint, hintLevel, referencedCachedSolution
+        case proposedCards = "proposed_cards"
     }
 
     init(
@@ -300,7 +303,8 @@ struct VPSSocraticHintResponse: Codable, Hashable, Sendable {
         durationMs: Int? = nil,
         hint: String,
         hintLevel: Int = 1,
-        referencedCachedSolution: Bool? = nil
+        referencedCachedSolution: Bool? = nil,
+        proposedCards: [VPSProposedCard]? = nil
     ) {
         self.provider = provider
         self.model = model
@@ -308,6 +312,7 @@ struct VPSSocraticHintResponse: Codable, Hashable, Sendable {
         self.hint = hint
         self.hintLevel = min(3, max(1, hintLevel))
         self.referencedCachedSolution = referencedCachedSolution
+        self.proposedCards = proposedCards
     }
 
     init(from decoder: Decoder) throws {
@@ -318,6 +323,7 @@ struct VPSSocraticHintResponse: Codable, Hashable, Sendable {
         hint = (try? c.decode(String.self, forKey: .hint)) ?? ""
         hintLevel = min(3, max(1, (try? c.decode(Int.self, forKey: .hintLevel)) ?? 1))
         referencedCachedSolution = try c.decodeIfPresent(Bool.self, forKey: .referencedCachedSolution)
+        proposedCards = try? c.decodeIfPresent([VPSProposedCard].self, forKey: .proposedCards)
     }
 }
 

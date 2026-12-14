@@ -18,6 +18,7 @@ struct CardsHomeView: View {
             VStack(alignment: .leading, spacing: 22) {
                 ReviewHeroCard()
                 flexibleStudyBar
+                Panel { DeckAntigravityBar(course: nil) }
                 pastPapersRevisionSection
                 Text("Decks").font(.title2.bold())
                 let courses = library.manifest.courses.filter { !$0.archived }
@@ -388,6 +389,8 @@ struct CourseDeckSummaryView: View {
                         .buttonStyle(.bordered)
                     Button("Browse") { openRoute(.cardBrowser(courseID: course.id)) }.buttonStyle(.bordered)
                 }
+
+                DeckAntigravityBar(course: course)
 
                 if studyableCount > 0 {
                     ScrollView(.horizontal, showsIndicators: false) {

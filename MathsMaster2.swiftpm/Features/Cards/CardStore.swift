@@ -519,6 +519,43 @@ final class CardStore {
         return entry
     }
 
+    // MARK: Antigravity deck assistant (v0.27): applied only after the owner approves a previewed proposal
+
+    /// Applies an approved `proposed_schedule`. Never changes FSRS stability/difficulty and never deletes anything.
+    @discardableResult
+    func applyDeckSchedule(_ actions: [VPSScheduleAction], now: Date = Date()) async -> DeckAssistant.ScheduleOutcome {
+        let outcome = DeckAssistant.applySchedule(actions, cards: cards, states: states, now: now)
+        if !outcome.updatedCards.isEmpty { await saveMany(outcome.updatedCards) }
+        for entry in outcome.entries {
+            if let card = cards.first(where: { $0.id == entry.card }) {
+                await append(entry, cardForIncremental: card)
+            }
+        }
+        return outcome
+    }
+
+    /// Applies approved `proposed_edits` (old text is kept as a card revision; review history is untouched). Returns how many cards changed.
+    @discardableResult
+    func applyDeckEdits(_ edits: [VPSProposedEdit], now: Date = Date()) async -> Int {
+        var changed: [Card] = []
+        for edit in edits {
+            guard let current = cards.first(where: { $0.id.uuidString.lowercased() == edit.cardID.lowercased() }),
+                  let updated = DeckAssistant.applyEdit(edit, to: changed.first(where: { $0.id == current.id }) ?? current, now: now) else { continue }
+            changed.removeAll { $0.id == updated.id }
+            changed.append(updated)
+        }
+        if !changed.isEmpty { await saveMany(changed) }
+        return changed.count
+    }
+
+    /// Resumes every paused card in `courseID` (nil = all courses).
+    @discardableResult
+    func resumePausedCards(in courseID: UUID?) async -> Int {
+        let paused = DeckAssistant.pausedCards(cards(in: courseID)).map { card -> Card in var c = card; c.suspended = false; return c }
+        if !paused.isEmpty { await saveMany(paused) }
+        return paused.count
+    }
+
     func undo(_ entry: ReviewEntry) async {
         await ensureReviewsLoaded()
         await append(.undo(of: entry), cardForIncremental: nil)

@@ -30,6 +30,9 @@ struct Card: Codable, Hashable, Identifiable, Sendable {
     var createdAt: Date
     var updatedAt: Date
     var deletedAt: Date?
+    /// v0.27: extra review days an accepted "repeat before" schedule asked for (start of each study day). Never alters FSRS state:
+    /// the queue just shows the card on those days, and a date is satisfied once the card has been reviewed on/after it.
+    var repeatDates: [Date]?
 
     var isDeleted: Bool { deletedAt != nil }
 
@@ -53,7 +56,7 @@ struct Card: Codable, Hashable, Identifiable, Sendable {
 extension Card {
     enum CodingKeys: String, CodingKey {
         case id, courseID, front, back, label, lecture, courseOrder, sourcePage, section, tags, source, image, frontInk, backInk
-        case flagged, starred, suspended, origin, revisions, createdAt, updatedAt, deletedAt
+        case flagged, starred, suspended, origin, revisions, createdAt, updatedAt, deletedAt, repeatDates
     }
 
     /// Tolerant decoding: only `id` is required, so cards written by other tools (or older builds) still load.
@@ -82,6 +85,7 @@ extension Card {
         createdAt = created
         updatedAt = (try? c.decodeIfPresent(Date.self, forKey: .updatedAt)) ?? created
         deletedAt = try? c.decodeIfPresent(Date.self, forKey: .deletedAt)
+        repeatDates = try? c.decodeIfPresent([Date].self, forKey: .repeatDates)
     }
 
     /// Applies an edit, keeping the previous text as a revision (design plan §4.5: edits are reversible).

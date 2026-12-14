@@ -24,6 +24,7 @@ struct SocraticHintSheet: View {
         let hint: String
         let modelName: String?
         let referencedCachedSolution: Bool
+        var proposedCards: [VPSProposedCard] = []
     }
 
     @State private var workingData: Data?
@@ -262,6 +263,11 @@ struct SocraticHintSheet: View {
                     fontSize: 16,
                     minHeight: 28
                 )
+
+                if !entry.proposedCards.isEmpty {
+                    ProposedCardsPanel(proposals: entry.proposedCards, defaultCourseID: model.course?.id,
+                                       sourceTag: "\(model.manifest.title) \(questionTitle)")
+                }
             }
         }
     }
@@ -401,7 +407,8 @@ struct SocraticHintSheet: View {
                 includedWorking: attachedWorking != nil,
                 hint: response.hint.isEmpty ? "No hint was returned — try adding a short note about where you're stuck." : response.hint,
                 modelName: response.model,
-                referencedCachedSolution: response.referencedCachedSolution ?? false
+                referencedCachedSolution: response.referencedCachedSolution ?? false,
+                proposedCards: response.proposedCards ?? []
             )
             entries.append(entry)
             if message != nil {

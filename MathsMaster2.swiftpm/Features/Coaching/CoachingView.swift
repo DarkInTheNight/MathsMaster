@@ -531,6 +531,10 @@ struct CoachingView: View {
                     minHeight: 40
                 )
 
+                if let proposed = eval.proposedCards, !proposed.isEmpty {
+                    ProposedCardsPanel(proposals: proposed, defaultCourseID: practiceCourseID ?? effectiveCourse?.id, sourceTag: "practice")
+                }
+
                 // Reveal the hidden trap AFTER evaluation
                 if !practice.hiddenTrapNote.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
