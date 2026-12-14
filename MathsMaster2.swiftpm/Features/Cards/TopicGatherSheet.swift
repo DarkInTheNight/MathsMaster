@@ -166,12 +166,20 @@ struct TopicGatherSheet: View {
         if !matchedCards.isEmpty {
             HStack(spacing: 12) {
                 Button {
-                    launchStudy(shuffled: false)
+                    launchStudy(shuffled: false, inOrder: true)
                 } label: {
-                    Label("Study these \(matchedCards.count) cards (Free Study)", systemImage: "play.fill")
+                    Label("Study \(matchedCards.count) cards in Course Order", systemImage: "list.number")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+
+                Button {
+                    launchStudy(shuffled: false)
+                } label: {
+                    Label("By relevance", systemImage: "sparkles")
+                }
+                .buttonStyle(.bordered)
                 .controlSize(.large)
 
                 Button {
@@ -256,13 +264,14 @@ struct TopicGatherSheet: View {
         }
     }
 
-    private func launchStudy(shuffled: Bool) {
+    private func launchStudy(shuffled: Bool, inOrder: Bool = false) {
         let title = "Topic: \(topic.trimmingCharacters(in: .whitespacesAndNewlines))"
         let request = ReviewSessionRequest.customCards(
             matchedCards.map(\.id),
             scope: scope,
             title: title,
-            shuffled: shuffled
+            shuffled: shuffled,
+            inOrder: inOrder
         )
         dismiss()
         onStartStudy(request)

@@ -75,6 +75,7 @@ final class CardStore {
             desiredRetention = settings.desiredRetention
         }
         var all: [Card] = []
+        var needsOrderWrite: [UUID] = []
         deckFiles = [:]
         schedulers = [:]
         unreadableDecks = []
@@ -99,11 +100,14 @@ final class CardStore {
                 deck = DeckFile(courseID: course.id, cards: [])
             }
             for i in deck.cards.indices where deck.cards[i].courseID != course.id { deck.cards[i].courseID = course.id }
+            if CourseOrder.backfill(&deck.cards) { needsOrderWrite.append(course.id) }
             deckFiles[course.id] = deck
             schedulers[course.id] = deck.scheduler
             all += deck.cards
         }
         cards = all
+        // Persist freshly backfilled course numbers once so they stay stable across launches.
+        for id in needsOrderWrite { await writeDeck(id) }
         buried.prune()
         saveBuried()
 
@@ -321,6 +325,11 @@ final class CardStore {
     func save(_ card: Card) async {
         var card = card
         card.updatedAt = Date()
+        if card.courseOrder == nil {
+            var one = [card]
+            CourseOrder.assign(&one, after: cards)
+            card = one[0]
+        }
         let previousCourseID: UUID?
         if let i = cards.firstIndex(where: { $0.id == card.id }) {
             previousCourseID = cards[i].courseID
@@ -338,6 +347,8 @@ final class CardStore {
     /// Adds or replaces several cards (Inbox: accept all) and writes each affected deck once.
     func saveMany(_ newCards: [Card]) async {
         var courses = Set<UUID>()
+        var newCards = newCards
+        CourseOrder.assign(&newCards, after: cards)
         for var card in newCards {
             card.updatedAt = Date()
             if let i = cards.firstIndex(where: { $0.id == card.id }) {
@@ -473,8 +484,8 @@ final class CardStore {
         })
     }
 
-    func freeStudyQueue(scope: ReviewScope, filter: FreeStudyFilter, shuffled: Bool = false) -> [Card] {
-        FreeStudyBuilder.build(cards: cards, states: states, scope: scope, filter: filter, shuffled: shuffled)
+    func freeStudyQueue(scope: ReviewScope, filter: FreeStudyFilter, shuffled: Bool = false, inOrder: Bool = false) -> [Card] {
+        FreeStudyBuilder.build(cards: cards, states: states, scope: scope, filter: filter, shuffled: shuffled, inOrder: inOrder)
     }
 
     func counts(scope: ReviewScope, now: Date = Date()) -> ReviewQueue.Counts {

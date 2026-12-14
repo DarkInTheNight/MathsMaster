@@ -102,7 +102,7 @@ enum AnkiImporter {
 
             // Which media names does this course need? (cards still to be added only)
             var newCards: [AnkiImportResult.WireCard] = []
-            for wire in group.cards {
+            for wire in CourseOrder.ankiSorted(group.cards) {
                 mappedCardIDs.insert(wire.id)
                 if let old = existing[wire.id] {
                     if old.isDeleted { summary.cardsDeletedLocally += 1 } else { summary.cardsAlreadyThere += 1 }
@@ -140,7 +140,9 @@ enum AnkiImporter {
                     progress(AnkiImportProgress(stage: "Cards", fraction: 0.5 + 0.25 * Double(i) / Double(max(1, newCards.count))))
                     try Task.checkCancellation()
                 }
-                deck.cards.append(makeCard(wire, courseID: courseID, renames: renames, now: now))
+                var made = makeCard(wire, courseID: courseID, renames: renames, now: now)
+                made.courseOrder = (deck.cards.compactMap(\.courseOrder).max() ?? 0) + 1
+                deck.cards.append(made)
                 summary.cardsAdded += 1
                 summary.cardsPerCourse[courseID, default: 0] += 1
             }

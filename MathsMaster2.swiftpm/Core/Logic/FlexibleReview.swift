@@ -43,6 +43,8 @@ struct ReviewSessionRequest: Hashable, Sendable {
     var mode: ReviewMode = .scheduled
     var filter: FreeStudyFilter = .all
     var shuffled: Bool = false
+    /// "In Course Order": sort by `Card.courseOrder` (#1 onwards) instead of FSRS/shuffle/relevance order.
+    var inOrder: Bool = false
     var title: String? = nil
 
     static func scheduled(_ scope: ReviewScope) -> ReviewSessionRequest {
@@ -50,13 +52,13 @@ struct ReviewSessionRequest: Hashable, Sendable {
     }
 
     static func freeStudy(_ scope: ReviewScope, filter: FreeStudyFilter = .all,
-                          shuffled: Bool = false, title: String? = nil) -> ReviewSessionRequest {
-        ReviewSessionRequest(scope: scope, mode: .freeStudy, filter: filter, shuffled: shuffled, title: title)
+                          shuffled: Bool = false, inOrder: Bool = false, title: String? = nil) -> ReviewSessionRequest {
+        ReviewSessionRequest(scope: scope, mode: .freeStudy, filter: filter, shuffled: shuffled, inOrder: inOrder, title: title)
     }
 
     static func customCards(_ cardIDs: [UUID], scope: ReviewScope = .all,
-                            title: String, shuffled: Bool = false) -> ReviewSessionRequest {
-        ReviewSessionRequest(scope: scope, mode: .freeStudy, filter: .custom(cardIDs), shuffled: shuffled, title: title)
+                            title: String, shuffled: Bool = false, inOrder: Bool = false) -> ReviewSessionRequest {
+        ReviewSessionRequest(scope: scope, mode: .freeStudy, filter: .custom(cardIDs), shuffled: shuffled, inOrder: inOrder, title: title)
     }
 }
 
@@ -155,6 +157,7 @@ enum FreeStudyBuilder {
         scope: ReviewScope,
         filter: FreeStudyFilter,
         shuffled: Bool = false,
+        inOrder: Bool = false,
         seed: UInt64? = nil
     ) -> [Card] {
         var result: [Card]
@@ -209,6 +212,9 @@ enum FreeStudyBuilder {
             }
         }
 
+        if inOrder {
+            return CourseOrder.sorted(result)
+        }
         if shuffled, result.count > 1 {
             if let seed {
                 var rng = SeededGenerator(seed: seed)

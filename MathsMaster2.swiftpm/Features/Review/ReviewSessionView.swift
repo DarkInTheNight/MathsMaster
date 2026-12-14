@@ -132,7 +132,7 @@ struct ReviewSessionView: View {
         case .scheduled:
             queue = store.queue(scope: request.scope)
         case .freeStudy:
-            queue = store.freeStudyQueue(scope: request.scope, filter: request.filter, shuffled: request.shuffled)
+            queue = store.freeStudyQueue(scope: request.scope, filter: request.filter, shuffled: request.shuffled, inOrder: request.inOrder)
         }
     }
 
@@ -261,15 +261,25 @@ struct ReviewSessionView: View {
     private var countsLabel: some View {
         if isFreeStudy {
             let pos = min(index + 1, max(queue.count, 1))
-            Text("\(queue.isEmpty ? 0 : pos) / \(queue.count) · ✓ \(freeProgress.gotItCount) · ↻ \(freeProgress.stillLearningCount)")
-                .font(.subheadline.monospacedDigit())
-                .foregroundStyle(Theme.ink2)
+            HStack(spacing: 8) {
+                Text("\(queue.isEmpty ? 0 : pos) / \(queue.count) · ✓ \(freeProgress.gotItCount) · ↻ \(freeProgress.stillLearningCount)")
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(Theme.ink2)
+                if let n = current?.courseOrder {
+                    CourseOrderBadge(order: n)
+                }
+            }
         } else {
             let rest = queue.dropFirst(index)
             let n = rest.filter { store.state(of: $0).isNew }.count
             let l = rest.filter { store.state(of: $0).isLearning }.count
-            Text("New \(n) · Learning \(l) · Review \(rest.count - n - l)")
-                .font(.subheadline.monospacedDigit())
+            HStack(spacing: 8) {
+                Text("New \(n) · Learning \(l) · Review \(rest.count - n - l)")
+                    .font(.subheadline.monospacedDigit())
+                if let o = current?.courseOrder {
+                    CourseOrderBadge(order: o)
+                }
+            }
                 .foregroundStyle(Theme.ink2)
         }
     }
