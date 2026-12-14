@@ -169,46 +169,50 @@ private func v22Supo(title: String = "Groups Supervision", start: Date, handIn: 
         #expect(ScratchpadGeometry.contentHeight(viewportHeight: 400, currentHeight: 5000, lowestInkY: 10) == 5000)
     }
 
-    @Test func cropRectPadsBy24AndClampsToTheCanvas() throws {
+    @Test func exportRectKeepsFullCanvasWidthAndAllInk() throws {
         let canvas = CGSize(width: 800, height: 1400)
         let ink = CGRect(x: 100, y: 200, width: 300, height: 120)
-        let crop = try #require(ScratchpadGeometry.cropRect(inkBounds: ink, canvasSize: canvas))
-        #expect(crop == CGRect(x: 76, y: 176, width: 348, height: 168))
+        let r = try #require(ScratchpadGeometry.exportRect(inkBounds: ink, canvasSize: canvas))
+        #expect(r == CGRect(x: 0, y: 0, width: 800, height: 368))
 
-        let corner = CGRect(x: 5, y: 10, width: 100, height: 50)
-        let clamped = try #require(ScratchpadGeometry.cropRect(inkBounds: corner, canvasSize: canvas))
-        #expect(clamped.minX == 0)
-        #expect(clamped.minY == 0)
-        #expect(clamped.maxX == 129)
-        #expect(clamped.maxY == 84)
-
-        let bottom = CGRect(x: 700, y: 1380, width: 90, height: 20)
-        let atEdge = try #require(ScratchpadGeometry.cropRect(inkBounds: bottom, canvasSize: canvas))
-        #expect(atEdge.maxX == 800)
-        #expect(atEdge.maxY == 1400)
+        // Ink hanging off the canvas edges is still fully included.
+        let stray = CGRect(x: -30, y: -10, width: 900, height: 50)
+        let s = try #require(ScratchpadGeometry.exportRect(inkBounds: stray, canvasSize: canvas))
+        #expect(s.contains(stray))
+        #expect(s.minX <= -30 && s.maxX >= 870)
     }
 
-    @Test func cropRectIsNilWithoutInk() {
+    @Test func exportRectIsNilWithoutInk() {
         let canvas = CGSize(width: 800, height: 1400)
-        #expect(ScratchpadGeometry.cropRect(inkBounds: .null, canvasSize: canvas) == nil)
-        #expect(ScratchpadGeometry.cropRect(inkBounds: .zero, canvasSize: canvas) == nil)
-        #expect(ScratchpadGeometry.cropRect(inkBounds: .infinite, canvasSize: canvas) == nil)
+        #expect(ScratchpadGeometry.exportRect(inkBounds: .null, canvasSize: canvas) == nil)
+        #expect(ScratchpadGeometry.exportRect(inkBounds: .zero, canvasSize: canvas) == nil)
+        #expect(ScratchpadGeometry.exportRect(inkBounds: .infinite, canvasSize: canvas) == nil)
+    }
+
+    @Test func fitZoomAndSplitClamp() {
+        #expect(ScratchpadGeometry.fitZoom(viewportWidth: 500, logicalWidth: 1000) == 0.5)
+        #expect(ScratchpadGeometry.fitZoom(viewportWidth: 1200, logicalWidth: 1000) == 1)
+        #expect(ScratchpadGeometry.fitZoom(viewportWidth: 100, logicalWidth: 1000) == 0.35)
+        #expect(ScratchpadGeometry.fitZoom(viewportWidth: 0, logicalWidth: 1000) == 1)
+        #expect(ScratchpadGeometry.clampSplit(0.1) == 0.25)
+        #expect(ScratchpadGeometry.clampSplit(0.95) == 0.80)
+        #expect(ScratchpadGeometry.clampSplit(0.5) == 0.5)
     }
 }
 
 @Suite struct ReflipTrackerTests {
-    @Test func reflipCountsAndKeysAFreshScratchpadEachTime() {
+    @Test func reflipCountsButKeepsTheScratchpad() {
         var tracker = ReflipTracker()
         #expect(tracker.count == 0)
         let g0 = tracker.scratchpadGeneration
         tracker.reflip()
         tracker.reflip()
         #expect(tracker.count == 2)
-        #expect(tracker.scratchpadGeneration == g0 + 2)
-        // A new card starts from zero but still gets a new scratchpad key.
+        #expect(tracker.scratchpadGeneration == g0)
+        // A new card starts from zero and gets a new scratchpad key.
         tracker.newCard()
         #expect(tracker.count == 0)
-        #expect(tracker.scratchpadGeneration == g0 + 3)
+        #expect(tracker.scratchpadGeneration == g0 + 1)
     }
 
     @Test func reviewEntryLogsReflipsOnlyWhenPositive() throws {

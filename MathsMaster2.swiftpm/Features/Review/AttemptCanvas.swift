@@ -27,6 +27,11 @@ final class AttemptCanvasController: UIViewController, PKCanvasViewDelegate, UIP
     /// Scrollable height so far; only ever grows (see `ScratchpadGeometry.contentHeight`).
     private var contentHeight: CGFloat = 0
     private var isApplyingExternal = false
+    /// Logical page width (the full-width front scratchpad); captured at the first layout. The content is always this
+    /// wide, so shrinking the pane (back of the card) zooms out to show all of it instead of hiding the right side.
+    private var logicalWidth: CGFloat = 0
+    /// True while the zoom tracks "fit whole width"; cleared when the student pinches or taps 100%.
+    private var fitMode = true
     /// Two-finger scroll driver used while fingers draw: PencilKit's own pan recogniser is unreliable with `.anyInput`
     /// (the draw recogniser wins), so we scroll manually and cancel the in-flight finger stroke.
     private lazy var twoFingerPan: UIPanGestureRecognizer = {
@@ -38,7 +43,7 @@ final class AttemptCanvasController: UIViewController, PKCanvasViewDelegate, UIP
         pan.delegate = self
         return pan
     }()
-    private var panStartOffsetY: CGFloat = 0
+    private var panStartOffset: CGPoint = .zero
     private var lastStrokeCount = 0
     private var lastStrokeAddedAt = Date.distantPast
     private var savedNavGestureTouchTypes: [(UIGestureRecognizer, [NSNumber])] = []
@@ -56,8 +61,12 @@ final class AttemptCanvasController: UIViewController, PKCanvasViewDelegate, UIP
         canvas.isMultipleTouchEnabled = true
         canvas.isScrollEnabled = true
         canvas.alwaysBounceVertical = true
+        canvas.alwaysBounceHorizontal = true
+        canvas.minimumZoomScale = CGFloat(ScratchpadGeometry.minimumZoom)
+        canvas.maximumZoomScale = CGFloat(ScratchpadGeometry.maximumZoom)
+        canvas.bouncesZoom = true
         canvas.showsVerticalScrollIndicator = true
-        canvas.showsHorizontalScrollIndicator = false
+        canvas.showsHorizontalScrollIndicator = true
         canvas.contentInsetAdjustmentBehavior = .never
         canvas.delaysContentTouches = false
         canvas.canCancelContentTouches = false
@@ -85,6 +94,43 @@ final class AttemptCanvasController: UIViewController, PKCanvasViewDelegate, UIP
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        if logicalWidth <= 0, canvas.bounds.width > 0 { logicalWidth = canvas.bounds.width }
+        ensureContentSize()
+        if fitMode { applyFit() }
+    }
+
+    // MARK: Zoom
+
+    /// Zoom so the whole logical width is visible (the reveal / overview state).
+    func fitWidth() {
+        fitMode = true
+        guard isViewLoaded else { return }
+        applyFit()
+    }
+
+    /// 1:1 writing zoom.
+    func actualSize() {
+        fitMode = false
+        guard isViewLoaded else { return }
+        canvas.setZoomScale(1, animated: true)
+    }
+
+    private func applyFit() {
+        guard logicalWidth > 0, canvas.bounds.width > 0 else { return }
+        let target = CGFloat(ScratchpadGeometry.fitZoom(viewportWidth: Double(canvas.bounds.width), logicalWidth: Double(logicalWidth)))
+        if abs(canvas.zoomScale - target) > 0.001 {
+            canvas.setZoomScale(target, animated: false)
+        }
+        if abs(canvas.contentOffset.x) > 0.5 {
+            canvas.setContentOffset(CGPoint(x: 0, y: canvas.contentOffset.y), animated: false)
+        }
+    }
+
+    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+        fitMode = false
+    }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
         ensureContentSize()
     }
 
@@ -147,8 +193,9 @@ final class AttemptCanvasController: UIViewController, PKCanvasViewDelegate, UIP
         // forced redraw so no stale Metal ink tile of the previous card can survive.
         canvas.drawing = PKDrawing()
         canvas.undoManager?.removeAllActions()
+        fitMode = true
+        applyFit()
         canvas.setContentOffset(.zero, animated: false)
-        canvas.contentOffset = .zero
         contentHeight = 0
         ensureContentSize()
         forceRedraw()
@@ -156,10 +203,10 @@ final class AttemptCanvasController: UIViewController, PKCanvasViewDelegate, UIP
         notifyChange()
     }
 
-    /// Size of the whole scrollable canvas (ink coordinates), used to clamp the *Check my work* crop.
+    /// Size of the whole scrollable canvas (ink coordinates), used to size the *Check my work* export (full width, never cropped).
     var canvasSize: CGSize {
         guard isViewLoaded else { return CGSize(width: 100_000, height: 100_000) }
-        return CGSize(width: max(canvas.contentSize.width, canvas.bounds.width), height: max(canvas.contentSize.height, canvas.bounds.height))
+        return CGSize(width: max(logicalWidth, canvas.bounds.width / max(canvas.zoomScale, 0.01)), height: contentHeight)
     }
 
     private func forceRedraw() {
@@ -181,12 +228,17 @@ final class AttemptCanvasController: UIViewController, PKCanvasViewDelegate, UIP
             canvas.drawingGestureRecognizer.isEnabled = false
             canvas.drawingGestureRecognizer.isEnabled = true
             discardStrayDot()
-            panStartOffsetY = canvas.contentOffset.y
+            panStartOffset = canvas.contentOffset
         case .changed:
+            // Don't fight an in-flight pinch; it positions the content itself.
+            guard canvas.pinchGestureRecognizer?.state != .changed else { return }
+            let zoom = canvas.zoomScale
             let minY = -canvas.contentInset.top
-            let maxY = max(minY, canvas.contentSize.height - canvas.bounds.height + canvas.contentInset.bottom)
-            let y = panStartOffsetY - pan.translation(in: canvas).y
-            canvas.contentOffset = CGPoint(x: 0, y: min(max(y, minY), maxY))
+            let maxY = max(minY, contentHeight * zoom - canvas.bounds.height + canvas.contentInset.bottom)
+            let maxX = max(0, contentWidth * zoom - canvas.bounds.width)
+            let t = pan.translation(in: canvas)
+            canvas.contentOffset = CGPoint(x: min(max(panStartOffset.x - t.x, 0), maxX),
+                                           y: min(max(panStartOffset.y - t.y, minY), maxY))
         case .ended, .cancelled, .failed:
             discardStrayDot()
         default: break
@@ -242,10 +294,14 @@ final class AttemptCanvasController: UIViewController, PKCanvasViewDelegate, UIP
         onDrawingChange?(canvas.drawing, canUndo, canRedo)
     }
 
+    private var contentWidth: CGFloat { max(logicalWidth, canvas.bounds.width) }
+
     private func ensureContentSize() {
-        let width = canvas.bounds.width
-        let height = canvas.bounds.height
-        guard width > 0, height > 0 else { return }
+        let viewWidth = canvas.bounds.width
+        // Viewport height in canvas units (a zoomed-out view shows more of the page).
+        let height = canvas.bounds.height / max(canvas.zoomScale, 0.01)
+        guard viewWidth > 0, height > 0 else { return }
+        let width = contentWidth
 
         let lowest = canvas.drawing.bounds.isEmpty ? 0.0 : Double(canvas.drawing.bounds.maxY)
         // Generous room from the start, then +900 pt whenever ink gets within 450 pt of the bottom.
@@ -326,8 +382,8 @@ struct AttemptScratchpadView: View {
                 AttemptCanvasView(controller: controller, state: state, bottomInset: bottomInset)
                 if !hasInk {
                     Text(state.allowsFingerDrawing
-                         ? "Scratchpad — write with Apple Pencil or finger (2 fingers to scroll)"
-                         : "Scratchpad — write with Apple Pencil (1 finger to scroll)")
+                         ? "Scratchpad — write with Apple Pencil or finger (2 fingers to scroll, pinch to zoom)"
+                         : "Scratchpad — write with Apple Pencil (1 finger to scroll, pinch to zoom)")
                         .font(.subheadline)
                         .foregroundStyle(Theme.ink2.opacity(0.7))
                         .padding(.horizontal, 18)
@@ -411,6 +467,27 @@ struct AttemptScratchpadView: View {
                 .controlSize(.small)
                 .disabled(!hasInk)
                 .accessibilityLabel("Clear scratchpad")
+
+                dividerBar
+
+                // Zoom: whole-width overview vs 1:1 writing zoom
+                HStack(spacing: 0) {
+                    Button { controller.fitWidth() } label: {
+                        Label("Fit", systemImage: "arrow.up.left.and.arrow.down.right")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                    }
+                    .accessibilityLabel("Fit whole width")
+                    Button { controller.actualSize() } label: {
+                        Text("100%")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                    }
+                    .accessibilityLabel("Actual size")
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.ink2)
+                .background(Theme.surface2, in: Capsule())
 
                 dividerBar
 

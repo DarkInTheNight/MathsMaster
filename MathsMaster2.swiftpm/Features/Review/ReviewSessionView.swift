@@ -48,6 +48,8 @@ struct ReviewSessionView: View {
     @State private var editing: Card?
     @State private var thread: ThreadRequest?
     @State private var reflips = ReflipTracker()
+    @AppStorage("review.splitRatio") private var splitRatio = ScratchpadGeometry.defaultSplit
+    @State private var splitDragStart: Double?
 
     private var isFreeStudy: Bool { request.mode == .freeStudy }
     private var current: Card? { index < queue.count ? queue[index] : nil }
@@ -117,8 +119,13 @@ struct ReviewSessionView: View {
     /// Swaps in a brand-new `PKCanvasView` (and bumps the key below) so UIKit/PencilKit can never reuse stale ink tiles from
     /// the previous card. `newCard: false` is a re-flip of the same card: the reflip count is kept.
     private func resetScratchpad(newCard: Bool) {
+        // A re-flip keeps the student's ink (and the same canvas); only the count changes.
+        guard newCard else {
+            reflips.reflip()
+            return
+        }
         canvasController.clear()
-        if newCard { reflips.newCard() } else { reflips.reflip() }
+        reflips.newCard()
         let fresh = AttemptCanvasController()
         wire(fresh)
         canvasController = fresh
@@ -299,9 +306,14 @@ struct ReviewSessionView: View {
                             bottomInset: (!horizontal && revealed) ? 24 : bottomClearance
                         )
                         .id("\(card.id.uuidString)-\(reflips.scratchpadGeneration)")
-                        .frame(height: (!horizontal && revealed) ? max(220, geo.size.height * 0.34) : nil)
+                        .frame(width: (horizontal && revealed) ? max(0, geo.size.width - Self.handleWidth) * ScratchpadGeometry.clampSplit(splitRatio) : nil,
+                               height: (!horizontal && revealed) ? max(220, geo.size.height * 0.34) : nil)
                         if revealed {
-                            Divider()
+                            if horizontal {
+                                splitHandle(totalWidth: max(1, geo.size.width - Self.handleWidth))
+                            } else {
+                                Divider()
+                            }
                             answerPane(card, media: media)
                         }
                     }
@@ -309,6 +321,51 @@ struct ReviewSessionView: View {
                 }
             }
         }
+    }
+
+    private static let handleWidth: CGFloat = 26
+
+    /// Draggable divider between the live scratchpad (left) and the answer pane (right).
+    /// Drag to resize, double-tap to reset to the default split, chevron button to tuck the answer to the right (≈75/25).
+    private func splitHandle(totalWidth: CGFloat) -> some View {
+        ZStack {
+            Rectangle().fill(Theme.surface2)
+            Rectangle().fill(Theme.line).frame(width: 1)
+            Capsule()
+                .fill(Theme.ink2.opacity(0.55))
+                .frame(width: 6, height: 54)
+            VStack {
+                Button {
+                    withAnimation(.snappy) {
+                        splitRatio = splitRatio >= 0.7 ? ScratchpadGeometry.defaultSplit : 0.75
+                    }
+                } label: {
+                    Image(systemName: splitRatio >= 0.7 ? "chevron.left.circle.fill" : "chevron.right.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(Theme.accent)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(splitRatio >= 0.7 ? "Restore answer pane" : "Tuck answer to the right")
+                .padding(.top, 8)
+                Spacer()
+            }
+        }
+        .frame(width: Self.handleWidth)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                .onChanged { value in
+                    let start = splitDragStart ?? ScratchpadGeometry.clampSplit(splitRatio)
+                    splitDragStart = start
+                    splitRatio = ScratchpadGeometry.clampSplit(start + Double(value.translation.width / totalWidth))
+                }
+                .onEnded { _ in splitDragStart = nil }
+        )
+        .onTapGesture(count: 2) {
+            withAnimation(.snappy) { splitRatio = 0.5 }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Resize divider")
     }
 
     private func frontPane(_ card: Card, media: URL?) -> some View {
@@ -423,7 +480,7 @@ struct ReviewSessionView: View {
             Button { flipBack(card) } label: { Label("Flip back & try again", systemImage: "arrow.uturn.backward.circle.fill") }
                 .buttonStyle(.borderedProminent)
                 .tint(Theme.accent)
-                .accessibilityHint("Hides the answer and gives you a fresh scratchpad")
+                .accessibilityHint("Hides the answer; your drawing is kept so you can add to it")
             Button { thread = ThreadRequest(cardID: card.id, prefill: ThreadPrompts.explain) } label: { Label("Explain", systemImage: "lightbulb") }
             Button { thread = ThreadRequest(cardID: card.id) } label: { Label("Discuss", systemImage: "bubble.left.and.bubble.right") }
             Button { checkWork(card) } label: { Label("Check my work", systemImage: "checkmark.bubble") }
@@ -437,20 +494,21 @@ struct ReviewSessionView: View {
         .buttonStyle(.bordered)
     }
 
-    /// *Check my work*: the cropped scratchpad PNG goes straight into the card's one conversation (`CardThreadView`), where the
+    /// *Check my work*: the scratchpad PNG (full canvas width, not cropped) goes straight into the card's one conversation (`CardThreadView`), where the
     /// marking is rendered with full MathJax and the student can keep asking follow-ups in the same session.
     private func checkWork(_ card: Card) {
         guard let png = AttemptImage.png(from: drawing, canvasSize: canvasController.canvasSize) else { return }
         thread = ThreadRequest(cardID: card.id, attempt: png)
     }
 
-    /// *Flip back & try again*: hides the back, fresh scratchpad, and counts the re-flip (logged with the review; never blocks rating).
+    /// *Flip back & try again*: hides the back, keeps the student's ink, and counts the re-flip (logged with the review; never blocks rating).
     private func flipBack(_ card: Card) {
         withAnimation(.snappy) {
             revealed = false
             revealedStages = 0
         }
         section = nil
+        canvasController.fitWidth()
         resetScratchpad(newCard: false)
     }
 
@@ -628,6 +686,7 @@ struct ReviewSessionView: View {
         withAnimation(.snappy) {
             if !revealed {
                 revealed = true
+                canvasController.fitWidth()
                 revealedStages = (stepByStepReveal && total > 1) ? 1 : total
             } else if revealedStages < total {
                 revealedStages += 1
@@ -640,6 +699,7 @@ struct ReviewSessionView: View {
         let total = max(1, stages(for: card).count)
         withAnimation(.snappy) {
             revealed = true
+            canvasController.fitWidth()
             revealedStages = total
         }
         section = nil
