@@ -12,6 +12,10 @@ struct Card: Codable, Hashable, Identifiable, Sendable {
     var lecture: Int?
     /// Stable chronological position within the course (1, 2, 3 …), shown as `#34`.
     var courseOrder: Int?
+    /// v0.25: 1-indexed page in the course's unified lecture-notes PDF this card came from / was linked to, and its section.
+    /// (`lecture` is the lecture number.) Link metadata only: never part of the card's content.
+    var sourcePage: Int?
+    var section: String?
     var tags: [String] = []
     var source: Anchor?
     /// Relative path inside the course's `cards-media/` folder.
@@ -48,7 +52,7 @@ struct Card: Codable, Hashable, Identifiable, Sendable {
 
 extension Card {
     enum CodingKeys: String, CodingKey {
-        case id, courseID, front, back, label, lecture, courseOrder, tags, source, image, frontInk, backInk
+        case id, courseID, front, back, label, lecture, courseOrder, sourcePage, section, tags, source, image, frontInk, backInk
         case flagged, starred, suspended, origin, revisions, createdAt, updatedAt, deletedAt
     }
 
@@ -62,6 +66,8 @@ extension Card {
         label = (try? c.decodeIfPresent(CardLabel.self, forKey: .label)) ?? CardLabel.infer(fromFront: front)
         lecture = try? c.decodeIfPresent(Int.self, forKey: .lecture)
         courseOrder = try? c.decodeIfPresent(Int.self, forKey: .courseOrder)
+        sourcePage = try? c.decodeIfPresent(Int.self, forKey: .sourcePage)
+        section = try? c.decodeIfPresent(String.self, forKey: .section)
         tags = (try? c.decodeIfPresent([String].self, forKey: .tags)) ?? []
         source = try? c.decodeIfPresent(Anchor.self, forKey: .source)
         image = try? c.decodeIfPresent(String.self, forKey: .image)

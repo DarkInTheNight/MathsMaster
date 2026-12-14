@@ -22,6 +22,9 @@ struct InboxSource: Codable, Hashable, Sendable {
     }
 }
 
+/// v0.25 server cards also carry `lectureNumber`.
+private struct AltLectureKey: Decodable { var lectureNumber: Int? }
+
 /// One card Claude proposed.
 struct InboxCard: Codable, Hashable, Identifiable, Sendable {
     var id: UUID
@@ -49,7 +52,7 @@ struct InboxCard: Codable, Hashable, Identifiable, Sendable {
         front = (try? c.decodeIfPresent(String.self, forKey: .front)) ?? ""
         back = (try? c.decodeIfPresent(String.self, forKey: .back)) ?? ""
         label = (try? c.decodeIfPresent(CardLabel.self, forKey: .label)) ?? CardLabel.infer(fromFront: front)
-        lecture = try? c.decodeIfPresent(Int.self, forKey: .lecture)
+        lecture = (try? c.decodeIfPresent(Int.self, forKey: .lecture)) ?? (try? AltLectureKey(from: decoder))?.lectureNumber
         tags = (try? c.decodeIfPresent([String].self, forKey: .tags)) ?? []
         source = try? c.decodeIfPresent(InboxSource.self, forKey: .source)
         let rawLint = (try? c.decodeIfPresent([JSONValue].self, forKey: .lint)) ?? []
@@ -109,14 +112,28 @@ struct InboxJobOptions: Codable, Hashable, Sendable {
     /// Paths relative to the course folder, e.g. "Lecture notes/LA notes.pdf"; nil/empty = everything.
     var documents: [String]?
     var instructions: String?
+    /// v0.25 incremental generation: one lecture of the unified PDF (`page_start`/`page_end` are 1-indexed, inclusive).
+    var lectureNumber: Int?
+    var lectureTitle: String?
+    var pageStart: Int?
+    var pageEnd: Int?
 
-    var isWholeCourse: Bool { (lectures ?? "").isEmpty && (documents ?? []).isEmpty }
+    init(lectures: String? = nil, documents: [String]? = nil, instructions: String? = nil,
+         lectureNumber: Int? = nil, lectureTitle: String? = nil, pageStart: Int? = nil, pageEnd: Int? = nil) {
+        self.lectures = lectures; self.documents = documents; self.instructions = instructions
+        self.lectureNumber = lectureNumber; self.lectureTitle = lectureTitle; self.pageStart = pageStart; self.pageEnd = pageEnd
+    }
+
+    var isWholeCourse: Bool { (lectures ?? "").isEmpty && (documents ?? []).isEmpty && pageStart == nil }
 
     /// "Lectures 13–16", "2 documents", "whole course"
     var summary: String {
         var parts: [String] = []
+        if pageStart != nil {
+            parts.append(lectureTitle ?? lectureNumber.map { "lecture \($0)" } ?? "selected pages")
+        }
         if let lectures, !lectures.isEmpty { parts.append("lectures \(lectures.replacingOccurrences(of: "-", with: "–"))") }
-        if let documents, !documents.isEmpty {
+        if let documents, !documents.isEmpty, pageStart == nil {
             parts.append(documents.count == 1 ? (documents[0] as NSString).lastPathComponent : "\(documents.count) documents")
         }
         return parts.isEmpty ? "whole course" : parts.joined(separator: ", ")
