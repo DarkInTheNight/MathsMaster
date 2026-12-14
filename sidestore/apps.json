@@ -19,6 +19,14 @@
       "screenshotURLs": [],
       "versions": [
         {
+          "version": "0.24",
+          "date": "2026-12-14T13:03:55Z",
+          "localizedDescription": "- Remove auto-cropping on handwritten answer uploads so nothing is clipped\n- Preserve scratchpad ink and typed text on 'Flip back & try again'\n- Live, editable, auto-extending, zoomable/pannable split scratchpad on card back with draggable divider\n- Chronological course numbering (#1, #2, ...) on existing, Anki-imported, and AI-generated flashcards\n- 'In Course Order' practice mode (with Skip) for courses, decks, manual subsets, and AI-selected topic subsets",
+          "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.24/MathsMaster-v0.24.ipa",
+          "size": 7284558,
+          "minOSVersion": "26.0"
+        },
+        {
           "version": "0.23",
           "date": "2026-12-13T10:28:57Z",
           "localizedDescription": "- Fix two-finger scroll on the flashcard scratchpad in Finger + Pencil mode\n- Rebrand all user-facing AI labels to Antigravity",
@@ -43,11 +51,11 @@
           "minOSVersion": "26.0"
         }
       ],
-      "version": "0.23",
-      "versionDate": "2026-12-13T10:28:57Z",
-      "versionDescription": "- Fix two-finger scroll on the flashcard scratchpad in Finger + Pencil mode\n- Rebrand all user-facing AI labels to Antigravity",
-      "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.23/MathsMaster-v0.23.ipa",
-      "size": 7236098,
+      "version": "0.24",
+      "versionDate": "2026-12-14T13:03:55Z",
+      "versionDescription": "- Remove auto-cropping on handwritten answer uploads so nothing is clipped\n- Preserve scratchpad ink and typed text on 'Flip back & try again'\n- Live, editable, auto-extending, zoomable/pannable split scratchpad on card back with draggable divider\n- Chronological course numbering (#1, #2, ...) on existing, Anki-imported, and AI-generated flashcards\n- 'In Course Order' practice mode (with Skip) for courses, decks, manual subsets, and AI-selected topic subsets",
+      "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.24/MathsMaster-v0.24.ipa",
+      "size": 7284558,
       "minOSVersion": "26.0",
       "appPermissions": {
         "entitlements": [],
