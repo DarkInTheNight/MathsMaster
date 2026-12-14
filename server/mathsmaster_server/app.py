@@ -44,6 +44,7 @@ from .lectures import LectureDetectError, LectureDetector
 from .sheets import SheetDetectError, SheetDetector
 from .solutions import SolutionsError, SolutionsStore, normalize_sheet_hash
 from .study import StudyAssistant, StudyError
+from . import deck as deckmod
 from .linking import link_notes
 from .util import BadPath, resolve_under, valid_id
 
@@ -300,6 +301,50 @@ class SheetPrepareSolutionsIn(BaseModel):
     questionNumbers: Optional[list[int]] = Field(None, description="Optional subset of 1-based question numbers to solve")
     pages: list[SheetTheoryPageIn] = Field(default_factory=list, max_length=12, description="Optional rendered sheet page images (max 12, ≤ 15 MB total)")
     force: bool = Field(False, description="Re-generate solutions even if already cached")
+
+
+class SheetQuestionIn(BaseModel):
+    number: str = Field(..., min_length=1, max_length=20)
+    prompt_text: str = Field("", max_length=20000)
+    solution_text: Optional[str] = Field(None, max_length=40000, description="Cached solution; solved on the fly when null/empty")
+
+
+class SheetMineIn(BaseModel):
+    course_name: str = Field(..., min_length=1, max_length=200)
+    sheet_name: str = Field(..., min_length=1, max_length=255)
+    questions: list[SheetQuestionIn] = Field(default_factory=list, max_length=deckmod.MAX_SHEET_QUESTIONS)
+    existing_card_fronts: list[str] = Field(default_factory=list, max_length=3000)
+    sheet_pdf_base64: Optional[str] = Field(None, description="Fallback when question text was not extracted (<= 15 MB decoded)")
+
+
+class DeckMessageIn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(..., max_length=8000)
+
+
+class DeckCardIn(BaseModel):
+    id: str = Field(..., min_length=1, max_length=128)
+    front: str = Field("", max_length=8000)
+    back: str = Field("", max_length=8000)
+    lecture_number: Optional[int] = None
+    tags: list[str] = Field(default_factory=list, max_length=30)
+    due_date: Optional[str] = Field(None, max_length=40)
+    suspended: bool = False
+    course_order: Optional[int] = None
+
+
+class DeckEventIn(BaseModel):
+    title: str = Field(..., max_length=300)
+    date: str = Field(..., max_length=40)
+    kind: str = Field("", max_length=60)
+
+
+class DeckChatIn(BaseModel):
+    course_name: Optional[str] = Field(None, max_length=200)
+    messages: list[DeckMessageIn] = Field(..., min_length=1, max_length=60)
+    cards: list[DeckCardIn] = Field(default_factory=list, max_length=deckmod.MAX_DECK_CARDS)
+    upcoming_events: list[DeckEventIn] = Field(default_factory=list, max_length=200)
+    today: str = Field(..., max_length=40, description="ISO date YYYY-MM-DD")
 
 
 class SheetHintIn(BaseModel):
@@ -878,6 +923,34 @@ def create_app(
             sheet_hash=body.sheetHash,
             course_id=body.courseId,
         )
+
+    @app.post("/v1/cards/from-sheet", tags=["study"],
+              summary="Mine an example sheet for the few genuinely exam-worthy concepts (proposals only; 0..n cards)")
+    async def cards_from_sheet(body: SheetMineIn, dev: Device = Depends(device)):
+        import base64 as _b64
+        import binascii as _binascii
+        pdf = None
+        if body.sheet_pdf_base64:
+            try:
+                pdf = _b64.b64decode(body.sheet_pdf_base64)
+            except (_binascii.Error, ValueError) as exc:
+                raise StudyError(400, "bad_attachment", "sheet_pdf_base64 must be valid base64") from exc
+            if len(pdf) > 15 * 1024 * 1024:
+                raise StudyError(413, "too_large", "sheet PDF exceeds 15 MB")
+            if not pdf.startswith(b"%PDF"):
+                raise StudyError(400, "bad_pdf", "sheet_pdf_base64 is not a PDF")
+        return await deckmod.mine_sheet(
+            study, course_name=body.course_name.strip(), sheet_name=body.sheet_name.strip(),
+            questions=[q.model_dump() for q in body.questions],
+            existing_card_fronts=body.existing_card_fronts, pdf_bytes=pdf)
+
+    @app.post("/v1/cards/deck-chat", tags=["study"],
+              summary="Antigravity deck & schedule assistant: reply plus proposed new cards, edits and schedule changes (never applied server-side)")
+    async def cards_deck_chat(body: DeckChatIn, dev: Device = Depends(device)):
+        return await deckmod.deck_chat(
+            study, course_name=body.course_name, messages=[m.model_dump() for m in body.messages],
+            cards=[c.model_dump() for c in body.cards], events=[e.model_dump() for e in body.upcoming_events],
+            today=body.today)
 
     @app.post("/v1/cards/gather-topic", tags=["study"],
               summary="Gather flashcards matching a topic and identify missing concepts")

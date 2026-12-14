@@ -32,6 +32,7 @@ from pathlib import Path
 from .claude.jobs import RunFailed, run_claude
 from .claude.runner import Lane, LaneConfig, RunRequest, RunnerRouter
 from .config import Settings
+from .proposed import PROPOSED_CARDS_INSTRUCTION, normalize_proposed_cards, with_proposed_cards
 from .solutions import SolutionsStore
 from .util import parse_json_payload
 
@@ -335,7 +336,8 @@ def sheet_hint_prompt(
         "Output format:\n"
         "- Format `hint` in the card HTML subset (`<b>`, `<i>`, `<br>`, `<ul>`, `<li>`) with MathJax "
         "`\\( … \\)` / `\\[ … \\]` delimiters (never `$` or `$$`, never Markdown `**` or `#`).\n"
-        '- Return ONLY valid JSON matching the schema: {"hint": "..."}'
+        '- Return ONLY valid JSON matching the schema: {"hint": "...", "proposed_cards": [...] (optional)}\n'
+        "- " + PROPOSED_CARDS_INSTRUCTION
     )
     return "\n\n".join(sections)
 
@@ -635,7 +637,7 @@ class StudyAssistant:
                 prompt,
                 root,
                 tools="Read" if needs_read else "",
-                schema=HINT_SCHEMA,
+                schema=with_proposed_cards(HINT_SCHEMA),
                 timeout_s=timeout_s,
             )
 
@@ -650,4 +652,5 @@ class StudyAssistant:
             "hint": hint_text,
             "hintLevel": hint_level,
             "referencedCachedSolution": bool(cached_q),
+            "proposed_cards": normalize_proposed_cards(payload.get("proposed_cards")),
         }

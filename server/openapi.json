@@ -1046,6 +1046,120 @@
     }
    }
   },
+  "/v1/cards/from-sheet": {
+   "post": {
+    "tags": [
+     "study"
+    ],
+    "summary": "Mine an example sheet for the few genuinely exam-worthy concepts (proposals only; 0..n cards)",
+    "operationId": "cards_from_sheet_v1_cards_from_sheet_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SheetMineIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/cards/deck-chat": {
+   "post": {
+    "tags": [
+     "study"
+    ],
+    "summary": "Antigravity deck & schedule assistant: reply plus proposed new cards, edits and schedule changes (never applied server-side)",
+    "operationId": "cards_deck_chat_v1_cards_deck_chat_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/DeckChatIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/v1/cards/gather-topic": {
    "post": {
     "tags": [
@@ -2672,6 +2786,182 @@
     ],
     "title": "CardSummaryIn"
    },
+   "DeckCardIn": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Id"
+     },
+     "front": {
+      "type": "string",
+      "maxLength": 8000,
+      "title": "Front",
+      "default": ""
+     },
+     "back": {
+      "type": "string",
+      "maxLength": 8000,
+      "title": "Back",
+      "default": ""
+     },
+     "lecture_number": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Lecture Number"
+     },
+     "tags": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 30,
+      "title": "Tags"
+     },
+     "due_date": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 40
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Due Date"
+     },
+     "suspended": {
+      "type": "boolean",
+      "title": "Suspended",
+      "default": false
+     },
+     "course_order": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Course Order"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id"
+    ],
+    "title": "DeckCardIn"
+   },
+   "DeckChatIn": {
+    "properties": {
+     "course_name": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 200
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Course Name"
+     },
+     "messages": {
+      "items": {
+       "$ref": "#/components/schemas/DeckMessageIn"
+      },
+      "type": "array",
+      "maxItems": 60,
+      "minItems": 1,
+      "title": "Messages"
+     },
+     "cards": {
+      "items": {
+       "$ref": "#/components/schemas/DeckCardIn"
+      },
+      "type": "array",
+      "maxItems": 4000,
+      "title": "Cards"
+     },
+     "upcoming_events": {
+      "items": {
+       "$ref": "#/components/schemas/DeckEventIn"
+      },
+      "type": "array",
+      "maxItems": 200,
+      "title": "Upcoming Events"
+     },
+     "today": {
+      "type": "string",
+      "maxLength": 40,
+      "title": "Today",
+      "description": "ISO date YYYY-MM-DD"
+     }
+    },
+    "type": "object",
+    "required": [
+     "messages",
+     "today"
+    ],
+    "title": "DeckChatIn"
+   },
+   "DeckEventIn": {
+    "properties": {
+     "title": {
+      "type": "string",
+      "maxLength": 300,
+      "title": "Title"
+     },
+     "date": {
+      "type": "string",
+      "maxLength": 40,
+      "title": "Date"
+     },
+     "kind": {
+      "type": "string",
+      "maxLength": 60,
+      "title": "Kind",
+      "default": ""
+     }
+    },
+    "type": "object",
+    "required": [
+     "title",
+     "date"
+    ],
+    "title": "DeckEventIn"
+   },
+   "DeckMessageIn": {
+    "properties": {
+     "role": {
+      "type": "string",
+      "enum": [
+       "user",
+       "assistant"
+      ],
+      "title": "Role"
+     },
+     "content": {
+      "type": "string",
+      "maxLength": 8000,
+      "title": "Content"
+     }
+    },
+    "type": "object",
+    "required": [
+     "role",
+     "content"
+    ],
+    "title": "DeckMessageIn"
+   },
    "DocExtractOutlineIn": {
     "properties": {
      "courseId": {
@@ -3312,6 +3602,56 @@
     ],
     "title": "SheetHintIn"
    },
+   "SheetMineIn": {
+    "properties": {
+     "course_name": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Course Name"
+     },
+     "sheet_name": {
+      "type": "string",
+      "maxLength": 255,
+      "minLength": 1,
+      "title": "Sheet Name"
+     },
+     "questions": {
+      "items": {
+       "$ref": "#/components/schemas/SheetQuestionIn"
+      },
+      "type": "array",
+      "maxItems": 60,
+      "title": "Questions"
+     },
+     "existing_card_fronts": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 3000,
+      "title": "Existing Card Fronts"
+     },
+     "sheet_pdf_base64": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Sheet Pdf Base64",
+      "description": "Fallback when question text was not extracted (<= 15 MB decoded)"
+     }
+    },
+    "type": "object",
+    "required": [
+     "course_name",
+     "sheet_name"
+    ],
+    "title": "SheetMineIn"
+   },
    "SheetPageImageIn": {
     "properties": {
      "pageIndex": {
@@ -3450,6 +3790,40 @@
      "filename"
     ],
     "title": "SheetPrepareSolutionsIn"
+   },
+   "SheetQuestionIn": {
+    "properties": {
+     "number": {
+      "type": "string",
+      "maxLength": 20,
+      "minLength": 1,
+      "title": "Number"
+     },
+     "prompt_text": {
+      "type": "string",
+      "maxLength": 20000,
+      "title": "Prompt Text",
+      "default": ""
+     },
+     "solution_text": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 40000
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Solution Text",
+      "description": "Cached solution; solved on the fly when null/empty"
+     }
+    },
+    "type": "object",
+    "required": [
+     "number"
+    ],
+    "title": "SheetQuestionIn"
    },
    "SheetTheoryIn": {
     "properties": {

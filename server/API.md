@@ -392,6 +392,18 @@ Links existing flashcards to the lecture/page/section they came from (read-only:
 
 `POST /v1/jobs` `generate_cards` accepts optional `params`: `lecture_number`, `lecture_title`, `page_start`, `page_end` (1-indexed, inclusive, pages of the unified PDF; camelCase spellings also work) and `existing_card_fronts` (list of strings; truncated server-side). With `page_start` the server slices the PDFs to that range, the AI generates only for it (skipping existing fronts, chronological order), and each card comes back with `lectureNumber`, `lecture` and `source.page`/`sourcePage` shifted to full-PDF numbers.
 
+### `POST /v1/cards/from-sheet`
+
+Mine an example sheet for the few concepts worth knowing cold (equivalent characterisations, criteria, theorems/lemmas proven on the sheet, definitions, techniques). Proposals only; may return 0 cards. Request: `{course_name, sheet_name, questions: [{number, prompt_text, solution_text|null}], existing_card_fronts: [], sheet_pdf_base64?}` (null/empty `solution_text` is solved on the fly; `sheet_pdf_base64` is a fallback when no question text was extracted). Response: `{cards: [{front, back, tags, source_sheet, source_question, why_important}], summary, provider, model, durationMs}`. Cards are Anki HTML + MathJax; fronts already in `existing_card_fronts` are dropped.
+
+### `POST /v1/cards/deck-chat`
+
+Antigravity deck & schedule assistant (course or whole deck). Request: `{course_name|null, messages: [{role, content}], cards: [{id, front, back, lecture_number, tags, due_date, suspended, course_order}], upcoming_events: [{title, date, kind}], today}`; the last message must be from the user. Response: `{reply, proposed_new_cards: [{front, back, tags, lecture_number}], proposed_edits: [{card_id, old_front, new_front, old_back, new_back, reason}], proposed_schedule: {summary, actions: [{card_id, action: set_due|repeat_before|pause|resume, due_date, target_date, target_reps, reason}]} | null}`. Nothing is applied server-side; unknown `card_id`s and malformed actions are dropped.
+
+### Universal `proposed_cards`
+
+`POST /v1/sheets/hint` and `POST /v1/coaching/evaluate-practice` responses carry `proposed_cards: [{front, back, tags, source_ref}]` (empty unless the student asked to add a flashcard).
+
 ### `POST /v1/cards/gather-topic`
 
 Gathers flashcards relevant to a topic or exam concept from up to 1,000 compact card summaries, ordered from foundational definitions/theorems to applications, and lists important concepts not yet covered. Runs on the fast AI lane (`agy` `gemini-4-hydrogen-low` + `--json-schema`, with automatic runtime fallback to `claude` in `auto` mode).
