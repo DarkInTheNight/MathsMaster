@@ -25,6 +25,11 @@ class FakeTools(PdfTools):
     def all_text(self, pdf, pages):
         return [f"Lecture {p}: Heading\n" + "body text of the page " * 10 if p in self.typed else "" for p in range(1, pages + 1)]
 
+    marker = {}
+
+    def marker_ys(self, pdf, pages):
+        return {p: {n: y} for (p, n), y in self.marker.items() if p in pages}
+
     def render(self, pdf, first, last, out_dir, long_edge, quality):
         self.rendered.append((first, last))
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -63,8 +68,8 @@ def test_text_mode(settings, fake_runner, token, auth):
     body = r.json()
     assert body["method"] == "text" and body["page_count"] == 8
     assert body["lectures"] == [
-        {"number": 1, "title": "Lecture 1", "start_page": 1, "end_page": 4, "confidence": 0.95},
-        {"number": 2, "title": "Lecture 2", "start_page": 5, "end_page": 8, "confidence": 0.9}]
+        {"number": 1, "title": "Lecture 1", "start_page": 1, "end_page": 4, "start_y": 0.0, "end_y": 1.0, "confidence": 0.95},
+        {"number": 2, "title": "Lecture 2", "start_page": 5, "end_page": 8, "start_y": 0.0, "end_y": 1.0, "confidence": 0.9}]
     assert "[page 1] Lecture 1: Heading" in prompts[0] and "Quantum" not in prompts[0] and "QM" in prompts[0]
 
 
@@ -174,7 +179,7 @@ def test_malformed_output_falls_back_to_single_lecture(settings, fake_runner, au
     with make_client(settings, fake_runner, FakeTools(5, typed=range(1, 6))) as c:
         r = post(c, auth)
     assert r.status_code == 200
-    assert r.json()["lectures"] == [{"number": 1, "title": "Lecture 1", "start_page": 1, "end_page": 5, "confidence": 0.3}]
+    assert r.json()["lectures"] == [{"number": 1, "title": "Lecture 1", "start_page": 1, "end_page": 5, "start_y": 0.0, "end_y": 1.0, "confidence": 0.3}]
 
 
 def test_auth_and_bad_pdf(settings, fake_runner, auth):
@@ -215,3 +220,66 @@ def test_upload_limit_enforced_and_tempfile_cleaned(settings, fake_runner, auth,
         assert r.status_code == 413 and r.json()["error"]["code"] == "too_large"
     import os
     assert seen and not any(os.path.exists(p) for p in seen)
+
+
+def test_mid_page_split_shares_page():
+    out = lectures.normalize_starts([{"page": 1, "number": 1}, {"page": 5, "number": 2, "y": 0.44},
+                                     {"page": 9, "number": 3, "y": 0.62}], 12)
+    assert [(l["start_page"], l["start_y"], l["end_page"], l["end_y"]) for l in out] == [
+        (1, 0.0, 5, 0.44), (5, 0.44, 9, 0.62), (9, 0.62, 12, 1.0)]
+
+
+def test_top_of_page_split_ends_previous_page():
+    out = lectures.normalize_starts([{"page": 1, "number": 1}, {"page": 5, "number": 2, "y": 0.05}], 8)
+    assert (out[0]["end_page"], out[0]["end_y"]) == (4, 1.0) and (out[1]["start_page"], out[1]["start_y"]) == (5, 0.0)
+
+
+def test_same_page_consecutive_lectures_ordered():
+    out = lectures.normalize_starts([{"page": 1, "number": 1}, {"page": 3, "number": 2, "y": 0.3},
+                                     {"page": 3, "number": 3, "y": 0.7}, {"page": 3, "number": 4, "y": 0.72}], 6)
+    for l in out:
+        assert l["start_page"] < l["end_page"] or 0.0 <= l["start_y"] < l["end_y"] <= 1.0
+    assert (out[1]["start_page"], out[1]["end_page"], out[1]["start_y"], out[1]["end_y"]) == (3, 3, 0.3, 0.7)
+    assert out[3]["end_y"] == 1.0 and out[3]["end_page"] == 6 and out[2]["end_y"] > out[2]["start_y"]
+
+
+def test_y_clamped_and_missing_defaults():
+    out = lectures.normalize_starts([{"page": 1, "number": 1}, {"page": 2, "number": 2, "y": 7},
+                                     {"page": 4, "number": 3, "y": None}, {"page": 5, "number": 4, "y": "x"}], 6)
+    assert out[1]["start_y"] == 0.95 and out[1]["end_page"] == 4 - 1 and out[2]["start_y"] == 0.0
+    assert out[0]["end_y"] == 0.95 and out[-1]["end_y"] == 1.0
+
+
+def test_ruler_overlay_drawn(tmp_path):
+    f = tmp_path / "p.jpg"
+    Image.new("RGB", (700, 990), "white").save(f)
+    out = lectures.make_contact_sheet([(1, f)], tmp_path / "s.jpg", cols=1)
+    with Image.open(out) as im:
+        px = im.load()
+        y0 = 6 + lectures.HEADER_H
+        ty = y0 + round(0.3 * 1270)  # tile scaled to 900 wide -> 1273 tall
+        assert any(px[6 + dx, ty + dy][1] < 120 for dx in range(1, 15) for dy in range(-3, 4))
+
+
+def test_vision_prompt_asks_for_y_and_returns_it(settings, fake_runner, auth):
+    prompts = []
+
+    def handler(req):
+        prompts.append(req.prompt)
+        return answer([{"page": 1, "number": 1}, {"page": 2, "number": 2, "y": 0.42}])
+    fake_runner.handler = handler
+    with make_client(settings, fake_runner, FakeTools(3)) as c:
+        body = post(c, auth).json()
+    assert '"y"' in prompts[0] and "0.9" in prompts[0] and "JUST ABOVE" in prompts[0]
+    assert body["lectures"][0]["end_page"] == 2 and body["lectures"][0]["end_y"] == 0.42
+    assert body["lectures"][1]["start_y"] == 0.42
+
+
+def test_text_path_uses_text_layer_y(settings, fake_runner, auth):
+    fake_runner.handler = lambda req: answer([{"page": 1, "number": 1, "y": 0.9}, {"page": 2, "number": 2, "y": 0.9}])
+    tools = FakeTools(3, typed=range(1, 4))
+    tools.marker = {(2, 2): 0.5}
+    with make_client(settings, fake_runner, tools) as c:
+        body = post(c, auth).json()
+    assert body["lectures"][1]["start_y"] == 0.485 and body["lectures"][0]["end_y"] == 0.485
+    assert body["lectures"][0]["start_y"] == 0.0

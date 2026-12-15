@@ -97,6 +97,49 @@ class PdfTools:
         parts = (parts + [""] * pages)[:pages]
         return parts
 
+    _MARKER = re.compile(r"^\W*(?:lecture|lect\.?|l)\s*(\d{1,3})\b", re.I)
+
+    def marker_ys(self, pdf: Path, pages: list[int]) -> dict[int, dict[int, float]]:
+        """{page: {lecture number: top of the "Lecture N" line as a top-down page fraction}} for typed pages.
+
+        Uses PyMuPDF line boxes when installed, else poppler `pdftotext -bbox-layout`."""
+        try:
+            import fitz  # type: ignore
+        except ImportError:
+            return self._marker_ys_poppler(pdf, pages)
+        out: dict[int, dict[int, float]] = {}
+        with fitz.open(str(pdf)) as doc:
+            for p in pages:
+                if not 1 <= p <= doc.page_count:
+                    continue
+                page = doc[p - 1]
+                height = page.rect.height or 1.0
+                for block in page.get_text("dict").get("blocks", []):
+                    for line in block.get("lines", []):
+                        text = "".join(sp.get("text", "") for sp in line.get("spans", []))
+                        m = self._MARKER.match(text.strip())
+                        if m:
+                            out.setdefault(p, {}).setdefault(int(m.group(1)), max(0.0, min(1.0, line["bbox"][1] / height)))
+        return out
+
+    def _marker_ys_poppler(self, pdf: Path, pages: list[int]) -> dict[int, dict[int, float]]:
+        out: dict[int, dict[int, float]] = {}
+        for p in pages:
+            proc = self._run([self.pdftotext, "-q", "-bbox-layout", "-f", str(p), "-l", str(p), str(pdf), "-"], 60)
+            if proc.returncode != 0:
+                continue
+            html = proc.stdout.decode("utf-8", "replace")
+            m = re.search(r'<page width="([\d.]+)" height="([\d.]+)"', html)
+            if not m:
+                continue
+            height = float(m.group(2)) or 1.0
+            for line in re.finditer(r'<line xMin="[\d.]+" yMin="([\d.]+)"[^>]*>(.*?)</line>', html, re.S):
+                text = " ".join(re.findall(r">([^<]*)</word>", line.group(2)))
+                lm = self._MARKER.match(text.strip())
+                if lm:
+                    out.setdefault(p, {}).setdefault(int(lm.group(1)), max(0.0, min(1.0, float(line.group(1)) / height)))
+        return out
+
     def render(self, pdf: Path, first: int, last: int, out_dir: Path, long_edge: int, quality: int) -> list[tuple[int, Path]]:
         """Render pages first..last to out_dir/page-NNNN.jpg (NNNN = the PDF page number); returns (page, file)."""
         out_dir.mkdir(parents=True, exist_ok=True)
