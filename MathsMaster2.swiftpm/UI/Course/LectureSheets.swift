@@ -198,7 +198,7 @@ struct SplitLecturesSheet: View {
                     if notes.kind == .lectureNotes {
                         VStack(alignment: .leading, spacing: 4) {
                             Button { showingDetectAI = true } label: {
-                                Label("Detect lectures with Antigravity", systemImage: "sparkles").frame(maxWidth: .infinity)
+                                Label(sections.isEmpty ? "Detect lectures with Antigravity" : "Re-detect lectures with Antigravity (updates sub-page crops)", systemImage: "sparkles").frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.borderedProminent).controlSize(.large)
                             Text("Works on handwritten scans and typed PDFs").font(.caption).foregroundStyle(Theme.ink2)
@@ -511,6 +511,9 @@ struct DetectLecturesSheet: View {
     @State private var sections: [LectureSection] = []
     @State private var method = "text"
     @State private var saving = false
+    @State private var progressText = "Starting…"
+    @State private var pagesDone = 0
+    @State private var pageTotal = 0
 
     var body: some View {
         NavigationStack {
@@ -518,8 +521,9 @@ struct DetectLecturesSheet: View {
                 VStack(alignment: .leading, spacing: 16) {
                     switch phase {
                     case .running:
-                        HStack(spacing: 10) { ProgressView(); Text("Antigravity is scanning pages for lecture headings…") }
-                        Text("Handwritten scans can take up to a minute.").font(.caption).foregroundStyle(Theme.ink2)
+                        HStack(spacing: 10) { ProgressView(); Text("Antigravity: \(progressText)") }
+                        if pageTotal > 0 { ProgressView(value: Double(min(pagesDone, pageTotal)), total: Double(pageTotal)) }
+                        Text("Long handwritten scans can take a few minutes. You can keep this open.").font(.caption).foregroundStyle(Theme.ink2)
                     case .failed(let message):
                         Label(message, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.again)
                         Button("Try again") { Task { await run() } }.buttonStyle(.borderedProminent)
@@ -575,9 +579,15 @@ struct DetectLecturesSheet: View {
 
     private func run() async {
         phase = .running
+        progressText = "Starting…"; pagesDone = 0; pageTotal = 0
         do {
             let client = try VPSConnection.shared.makeClient()
-            let response = try await client.detectLectures(pdfURL: notes.fileURL, courseName: course.name)
+            let response = try await client.detectLectures(pdfURL: notes.fileURL, courseName: course.name) { text, done, total in
+                Task { @MainActor in
+                    if !text.isEmpty { progressText = text }
+                    pagesDone = done; pageTotal = total
+                }
+            }
             let existing = await library.loadLectureIndex(course).sections
             let found = LectureLogic.sections(from: response.lectures, totalPages: notes.pageCount, merging: existing)
             guard !found.isEmpty else {

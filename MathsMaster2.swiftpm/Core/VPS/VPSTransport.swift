@@ -62,7 +62,7 @@ struct URLSessionTransport: VPSTransport {
     init(configuration: URLSessionConfiguration? = nil, protocolClasses: [AnyClass]? = nil) {
         let config = configuration ?? {
             let c = URLSessionConfiguration.ephemeral
-            c.timeoutIntervalForRequest = 60       // idle time; long uploads keep resetting it
+            c.timeoutIntervalForRequest = 300      // idle time (also bounds waits for a slow reply); per-request timeouts may be shorter
             c.timeoutIntervalForResource = 6 * 3600
             c.waitsForConnectivity = false         // fail fast: the UI shows "not connected"
             c.httpCookieStorage = nil

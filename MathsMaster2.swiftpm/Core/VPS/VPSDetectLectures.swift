@@ -93,9 +93,62 @@ extension LectureLogic {
     }
 }
 
+/// `POST /v1/notes/detect-lectures/start` reply.
+struct DetectLecturesJobStartResponse: Codable, Hashable, Sendable {
+    var jobId: String
+    var status: String
+    var progress: String
+    var pagesDone: Int
+    var pageCount: Int
+
+    enum CodingKeys: String, CodingKey { case jobId = "job_id", status, progress, pagesDone = "pages_done", pageCount = "page_count" }
+
+    init(jobId: String, status: String = "queued", progress: String = "Starting…", pagesDone: Int = 0, pageCount: Int = 0) {
+        self.jobId = jobId; self.status = status; self.progress = progress; self.pagesDone = pagesDone; self.pageCount = pageCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        jobId = try c.decode(String.self, forKey: .jobId)
+        status = (try? c.decodeIfPresent(String.self, forKey: .status)) ?? "queued"
+        progress = (try? c.decodeIfPresent(String.self, forKey: .progress)) ?? "Starting…"
+        pagesDone = (try? c.decodeIfPresent(Int.self, forKey: .pagesDone)) ?? 0
+        pageCount = (try? c.decodeIfPresent(Int.self, forKey: .pageCount)) ?? 0
+    }
+}
+
+/// `GET /v1/notes/detect-lectures/{job_id}` reply. `result` is set when `status == "done"`, `error` when `"error"`.
+struct DetectLecturesJobStatusResponse: Codable, Hashable, Sendable {
+    var jobId: String
+    var status: String
+    var progress: String
+    var pagesDone: Int
+    var pageCount: Int
+    var result: DetectedLecturesResponse?
+    var error: String?
+
+    enum CodingKeys: String, CodingKey { case jobId = "job_id", status, progress, pagesDone = "pages_done", pageCount = "page_count", result, error }
+
+    init(jobId: String, status: String, progress: String = "", pagesDone: Int = 0, pageCount: Int = 0,
+         result: DetectedLecturesResponse? = nil, error: String? = nil) {
+        self.jobId = jobId; self.status = status; self.progress = progress; self.pagesDone = pagesDone
+        self.pageCount = pageCount; self.result = result; self.error = error
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        jobId = (try? c.decodeIfPresent(String.self, forKey: .jobId)) ?? ""
+        status = (try? c.decodeIfPresent(String.self, forKey: .status)) ?? "running"
+        progress = (try? c.decodeIfPresent(String.self, forKey: .progress)) ?? ""
+        pagesDone = (try? c.decodeIfPresent(Int.self, forKey: .pagesDone)) ?? 0
+        pageCount = (try? c.decodeIfPresent(Int.self, forKey: .pageCount)) ?? 0
+        result = try? c.decodeIfPresent(DetectedLecturesResponse.self, forKey: .result)
+        error = try? c.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
 extension VPSClient {
-    /// `POST /v1/notes/detect-lectures` as multipart/form-data. Scanning a long handwritten PDF can take a minute.
-    func detectLectures(pdfURL: URL, courseName: String, timeout: TimeInterval = 180) async throws -> DetectedLecturesResponse {
+    private func detectMultipart(pdfURL: URL, courseName: String) throws -> (Data, String) {
         let pdf = try Data(contentsOf: pdfURL)
         let boundary = "mm-" + UUID().uuidString
         var body = Data()
@@ -107,11 +160,53 @@ extension VPSClient {
         add("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"notes.pdf\"\r\nContent-Type: application/pdf\r\n\r\n")
         body.append(pdf)
         add("\r\n--\(boundary)--\r\n")
-        return try await json(
-            DetectedLecturesResponse.self, "POST", "/v1/notes/detect-lectures",
-            body: .data(body),
-            headers: ["Content-Type": "multipart/form-data; boundary=\(boundary)"],
-            timeout: timeout
-        )
+        return (body, boundary)
+    }
+
+    /// Async job flow: upload to `/start`, then poll `GET /{job_id}` every 2 s (up to 10 min), reporting
+    /// `(progress, pagesDone, pageCount)`. Falls back to the synchronous endpoint if `/start` is a 404.
+    func detectLectures(pdfURL: URL, courseName: String, timeout: TimeInterval = 180,
+                        onProgress: (@Sendable (String, Int, Int) -> Void)? = nil) async throws -> DetectedLecturesResponse {
+        let (body, boundary) = try detectMultipart(pdfURL: pdfURL, courseName: courseName)
+        let headers = ["Content-Type": "multipart/form-data; boundary=\(boundary)"]
+        let start: DetectLecturesJobStartResponse
+        do {
+            start = try await json(DetectLecturesJobStartResponse.self, "POST", "/v1/notes/detect-lectures/start",
+                                   body: .data(body), headers: headers, timeout: 120)
+        } catch let VPSError.server(status, _, _) where status == 404 {
+            return try await json(DetectedLecturesResponse.self, "POST", "/v1/notes/detect-lectures",
+                                  body: .data(body), headers: headers, timeout: max(timeout, 300))
+        }
+        onProgress?(start.progress, start.pagesDone, start.pageCount)
+        let deadline = Date().addingTimeInterval(600)
+        var failures = 0
+        let path = "/v1/notes/detect-lectures/" + Self.encodedSegment(start.jobId)
+        while Date() < deadline {
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+            try Task.checkCancellation()
+            let status: DetectLecturesJobStatusResponse
+            do {
+                status = try await json(DetectLecturesJobStatusResponse.self, "GET", path, timeout: 30)
+                failures = 0
+            } catch {
+                let e = VPSError.from(error)
+                if case .cancelled = e { throw e }
+                if case .server(let st, _, _) = e, st == 404 { throw e }
+                if case .unauthorized = e { throw e }
+                failures += 1
+                if failures >= 8 { throw e }
+                continue
+            }
+            switch status.status {
+            case "done":
+                if let r = status.result { return r }
+                throw VPSError.badResponse("DetectLecturesJobStatusResponse")
+            case "error":
+                throw VPSError.server(status: 500, code: "detect_failed", message: status.error ?? "Detection failed on the server.")
+            default:
+                onProgress?(status.progress, status.pagesDone, status.pageCount)
+            }
+        }
+        throw VPSError.timeout
     }
 }

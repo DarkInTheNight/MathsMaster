@@ -98,6 +98,16 @@ struct CourseNotesSection: View {
         HStack(spacing: 12) {
             Text("Notes").font(.title2.bold())
             Spacer()
+            if let main, main.kind == .lectureNotes {
+                Button { showingDetect = true } label: {
+                    Label(sections.isEmpty ? "Detect lectures" : "Re-detect", systemImage: "sparkles")
+                }
+                .buttonStyle(.bordered).controlSize(.small)
+                Button { showingSplit = true } label: {
+                    Label(sections.isEmpty ? "Split" : "Edit lectures", systemImage: "scissors")
+                }
+                .buttonStyle(.bordered).controlSize(.small)
+            }
             Menu {
                 Button { importPDF() } label: { Label("Import lecture notes PDF…", systemImage: "doc.richtext") }
                 Button { showingMultiImport = true } label: { Label("Import Lecture PDFs (combine)…", systemImage: "doc.on.doc") }
@@ -105,7 +115,7 @@ struct CourseNotesSection: View {
                 if main != nil {
                     Divider()
                     if main?.kind == .lectureNotes {
-                        Button { showingDetect = true } label: { Label("Detect lectures (Antigravity)", systemImage: "sparkles") }
+                        Button { showingDetect = true } label: { Label(sections.isEmpty ? "Detect lectures (Antigravity)" : "Re-detect lectures (Antigravity)", systemImage: "sparkles") }
                     }
                     Button { showingSplit = true } label: { Label("Split into lectures…", systemImage: "scissors") }
                 }
