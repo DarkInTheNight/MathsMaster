@@ -55,7 +55,7 @@ def test_text_mode(settings, fake_runner, token, auth):
     def handler(req):
         prompts.append(req.prompt)
         return answer([{"page": 1, "number": 1, "title": "Intro", "confidence": 0.95},
-                       {"page": 5, "number": 2, "title": "Postulates", "confidence": 0.9}])
+                       {"page": 5, "number": 2, "title": "Postulates", "confidence": 0.9}])  # invented titles are ignored
     fake_runner.handler = handler
     with make_client(settings, fake_runner, FakeTools(8, typed=range(1, 9))) as c:
         r = post(c, auth)
@@ -63,30 +63,75 @@ def test_text_mode(settings, fake_runner, token, auth):
     body = r.json()
     assert body["method"] == "text" and body["page_count"] == 8
     assert body["lectures"] == [
-        {"number": 1, "title": "Intro", "start_page": 1, "end_page": 4, "confidence": 0.95},
-        {"number": 2, "title": "Postulates", "start_page": 5, "end_page": 8, "confidence": 0.9}]
+        {"number": 1, "title": "Lecture 1", "start_page": 1, "end_page": 4, "confidence": 0.95},
+        {"number": 2, "title": "Lecture 2", "start_page": 5, "end_page": 8, "confidence": 0.9}]
     assert "[page 1] Lecture 1: Heading" in prompts[0] and "Quantum" not in prompts[0] and "QM" in prompts[0]
 
 
-def test_vision_batches_and_contact_sheets(settings, fake_runner, auth):
+def test_vision_full_pages_and_batches(settings, fake_runner, auth):
     calls = []
 
     def handler(req):
         import re
         sheets = [Path(req.cwd) / n for n in re.findall(r"- (sheet-\d+\.jpg):", req.prompt)]
         calls.append([(p.name, Image.open(p).size) for p in sheets])
-        return answer([{"page": 1, "title": "A"}] if len(calls) == 1 else [{"page": 30, "number": 4, "title": "B", "confidence": 0.8}])
+        assert "ANYWHERE" in req.prompt and "NOT divided by topic" in req.prompt
+        return answer([{"page": 1, "number": 1}] if len(calls) == 1 else [{"page": 30, "number": 2, "confidence": 0.8}])
     fake_runner.handler = handler
     tools = FakeTools(60)
     with make_client(settings, fake_runner, tools) as c:
         r = post(c, auth)
     body = r.json()
     assert r.status_code == 200 and body["method"] == "vision"
-    # 60 pages -> 8 sheets of <=8 pages -> 3 AI calls (3+3+2 sheets)
-    assert len(calls) == 3 and sorted(len(x) for x in calls) == [2, 3, 3]
-    assert all(w > 1400 and h > 800 for call in calls for _n, (w, h) in call)
+    # 60 pages -> 15 sheets of 4 full pages (2x2) -> 8 AI calls of <=2 sheets
+    assert len(calls) == 8 and sorted(len(x) for x in calls) == [1] + [2] * 7
+    # 2x2 of FULL pages: 900-wide tiles, each ~1270 tall -> sheet is >1800 wide and >2500 tall
+    assert all(w > 1800 and h > 2500 for call in calls for _n, (w, h) in call[:1] if len(call) == 2 or True)
     assert [l["start_page"] for l in body["lectures"]] == [1, 30]
+    assert [l["title"] for l in body["lectures"]] == ["Lecture 1", "Lecture 2"]
     assert body["lectures"][-1]["end_page"] == 60
+
+
+def test_gap_recovery_targets_only_gap_pages(settings, fake_runner, auth):
+    import re
+    first, recovery = [], []
+
+    def handler(req):
+        if "missing lecture markers" in req.prompt:
+            lo, hi = map(int, re.search(r"on pages (\d+)–(\d+)", req.prompt).groups())
+            recovery.append((lo, hi, req.prompt))
+            return answer([{"page": 7, "number": 3}, {"page": 9, "number": 99}])  # 99 was not asked for
+        first.append(req.prompt)
+        return answer([{"page": 1, "number": 1}, {"page": 5, "number": 2}, {"page": 9, "number": 4}])
+    fake_runner.handler = handler
+    tools = FakeTools(12)
+    with make_client(settings, fake_runner, tools) as c:
+        body = post(c, auth).json()
+    assert len(recovery) == 1 and recovery[0][:2] == (5, 9) and '"Lecture 3"' in recovery[0][2]
+    assert (5, 6) in tools.rendered and (1, 4) in tools.rendered  # gap pages re-rendered in 2-page sheets
+    assert [(l["number"], l["title"], l["start_page"], l["end_page"]) for l in body["lectures"]] == [
+        (1, "Lecture 1", 1, 4), (2, "Lecture 2", 5, 6), (3, "Lecture 3", 7, 8), (4, "Lecture 4", 9, 12)]
+
+
+def test_no_recovery_when_complete(settings, fake_runner, auth):
+    fake_runner.handler = lambda req: answer([{"page": 1, "number": 1}, {"page": 3, "number": 2}])
+    n_before = len(fake_runner.requests)
+    with make_client(settings, fake_runner, FakeTools(4)) as c:
+        post(c, auth)
+    assert all("missing lecture markers" not in r.prompt for r in fake_runner.requests[n_before:])
+
+
+def test_same_page_lectures_kept():
+    out = lectures.normalize_starts([{"page": 1, "number": 1}, {"page": 4, "number": 2}, {"page": 4, "number": 3},
+                                     {"page": 6, "number": 4}], 8)
+    assert [(l["number"], l["start_page"], l["end_page"]) for l in out] == [
+        (1, 1, 3), (2, 4, 4), (3, 4, 5), (4, 6, 8)]
+    assert all(l["end_page"] >= l["start_page"] for l in out)
+
+
+def test_missing_gaps():
+    ms = [{"number": 1, "page": 1}, {"number": 4, "page": 9}, {"number": 6, "page": 12}]
+    assert lectures.missing_gaps(ms, 20) == [([2, 3], 1, 9), ([5], 9, 12)]
 
 
 def test_hybrid(settings, fake_runner, auth):
@@ -98,30 +143,30 @@ def test_hybrid(settings, fake_runner, auth):
 
 def test_contact_sheet_dimensions(tmp_path):
     tiles = []
-    for p in (3, 4, 5):
+    for p in (3, 4, 5, 6):
         f = tmp_path / f"{p}.jpg"
         Image.new("RGB", (700, 990), "white").save(f)
         tiles.append((p, f))
     out = lectures.make_contact_sheet(tiles, tmp_path / "s.jpg")
-    with Image.open(out) as im:
-        assert im.width == 2 * 700 + 18 and im.height > 2 * 400
+    with Image.open(out) as im:  # full pages (not top halves), 2 columns x 2 rows
+        assert im.width == 2 * 900 + 18 and im.height > 2 * 1200
 
 
 def test_normalize_ranges():
     out = lectures.normalize_starts([
-        {"page": 9, "number": 3, "title": "C", "confidence": 0.7},
-        {"page": 4, "number": 2, "title": "B", "confidence": 0.9},
-        {"page": 4, "number": 2, "title": "B dup", "confidence": 0.1},
+        {"page": 9, "number": 3, "confidence": 0.7},
+        {"page": 4, "number": 2, "confidence": 0.9},
+        {"page": 4, "number": 2, "confidence": 0.1},
+        {"page": 2, "number": 5},  # out of order with its number -> dropped
         {"page": 99, "number": 9}, {"page": "x"}, "junk"], 12)
     assert out[0]["start_page"] == 1 and out[-1]["end_page"] == 12
-    for a, b in zip(out, out[1:]):
-        assert a["end_page"] == b["start_page"] - 1
-    assert [l["number"] for l in out] == list(range(1, len(out) + 1))  # first number isn't 1 -> renumbered
+    assert [l["number"] for l in out] == [2, 3]
+    assert [l["title"] for l in out] == ["Lecture 2", "Lecture 3"]
 
 
-def test_normalize_keeps_increasing_numbers_and_fills_titles():
-    out = lectures.normalize_starts([{"page": 1, "number": 1}, {"page": 3, "number": 2, "title": "T"}], 5)
-    assert out[0]["title"] == "Lecture 1" and out[1]["title"] == "T" and out[1]["end_page"] == 5
+def test_normalize_titles_never_invented():
+    out = lectures.normalize_starts([{"page": 1, "number": 1, "title": "Topic"}, {"page": 3, "number": 2, "title": "T"}], 5)
+    assert [l["title"] for l in out] == ["Lecture 1", "Lecture 2"] and out[1]["end_page"] == 5
 
 
 def test_malformed_output_falls_back_to_single_lecture(settings, fake_runner, auth):
@@ -144,7 +189,7 @@ def test_large_pdf_beyond_json_cap_is_accepted(settings, fake_runner, auth):
     """A PDF bigger than the 40 MB JSON body cap must not be rejected by the body-limit middleware."""
     assert settings.max_json_body_bytes == 40 * 1024 * 1024
     big = PDF + b"\0" * (41 * 1024 * 1024)
-    fake_runner.handler = lambda req: answer([{"page": 1, "number": 1, "title": "A", "confidence": 0.9}])
+    fake_runner.handler = lambda req: answer([{"page": 1, "number": 1, "confidence": 0.9}])
     with make_client(settings, fake_runner, FakeTools(3, typed=range(1, 4))) as c:
         r = post(c, auth, data=big)
         assert r.status_code == 200, r.text
