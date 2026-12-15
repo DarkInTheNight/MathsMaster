@@ -19,6 +19,14 @@
       "screenshotURLs": [],
       "versions": [
         {
+          "version": "0.28",
+          "date": "2026-12-15T12:05:20Z",
+          "localizedDescription": "Fix Detect Lectures 60-second timeout on long PDFs: async background job polling with live progress bar (session timeout raised to 300s). Always-visible \"Re-detect\" and \"Edit lectures\" buttons in the Notes header (and split sheet) to re-run sub-page lecture detection on already-split PDFs in 1 tap.",
+          "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.28/MathsMaster-v0.28.ipa",
+          "size": 8028624,
+          "minOSVersion": "26.0"
+        },
+        {
           "version": "0.27",
           "date": "2026-12-15T02:08:19Z",
           "localizedDescription": "- Sub-page vertical lecture cropping (startY/endY) in Detect Lectures & By Lecture mode: cleanly splits shared boundary pages right above each 'Lecture N' heading\n- 1-tap Full pages / Cropped toggle in By Lecture mode and manual boundary percentage fine-tuning in the lecture splitter\n- Full Document mode stays uncropped; existing whole-page lecture splits remain backward-compatible",
@@ -75,11 +83,11 @@
           "minOSVersion": "26.0"
         }
       ],
-      "version": "0.27",
-      "versionDate": "2026-12-15T02:08:19Z",
-      "versionDescription": "- Sub-page vertical lecture cropping (startY/endY) in Detect Lectures & By Lecture mode: cleanly splits shared boundary pages right above each 'Lecture N' heading\n- 1-tap Full pages / Cropped toggle in By Lecture mode and manual boundary percentage fine-tuning in the lecture splitter\n- Full Document mode stays uncropped; existing whole-page lecture splits remain backward-compatible",
-      "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.27/MathsMaster-v0.27.ipa",
-      "size": 8014083,
+      "version": "0.28",
+      "versionDate": "2026-12-15T12:05:20Z",
+      "versionDescription": "Fix Detect Lectures 60-second timeout on long PDFs: async background job polling with live progress bar (session timeout raised to 300s). Always-visible \"Re-detect\" and \"Edit lectures\" buttons in the Notes header (and split sheet) to re-run sub-page lecture detection on already-split PDFs in 1 tap.",
+      "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.28/MathsMaster-v0.28.ipa",
+      "size": 8028624,
       "minOSVersion": "26.0",
       "appPermissions": {
         "entitlements": [],
