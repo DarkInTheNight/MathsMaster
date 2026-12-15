@@ -225,6 +225,14 @@ The same conversion runs offline: `mathsmaster-server import-apkg deck.apkg -o o
 
 ## Example sheets
 
+### `POST /v1/notes/detect-lectures/start` / `GET /v1/notes/detect-lectures/{job_id}`
+
+Async variant (no HTTP timeout risk). `start` takes the same multipart body (`file`, optional `course_name`; uses
+`MM_MAX_UPLOAD_MB`, not the JSON cap) and returns `202` `{job_id: "dl_…", status: "queued", progress, pages_done, page_count}`.
+Poll `GET`: `status` is `queued|running|done|error`, with live `progress` ("Scanning pages 1–8 of 72…"), `pages_done`,
+`page_count`; `result` (same shape as the synchronous response) when done, `error` `{code, message}` on failure.
+Jobs live in memory for 1 hour; per-job timeout 600 s; unknown id → 404.
+
 ### `POST /v1/notes/detect-lectures`
 
 `multipart/form-data`: `file` (the notes PDF) and optional `course_name`. Typed pages go to the AI as a compact page index; scanned / handwritten pages are rendered into labelled contact sheets (`PAGE n` per tile, 8 pages per sheet, 3 sheets per AI call). Returns `{"lectures": [{"number", "title", "start_page", "end_page", "start_y", "end_y", "confidence"}], "page_count", "method": "text"|"vision"|"hybrid"}` with contiguous 1-indexed inclusive ranges covering `1..page_count`. `start_y` / `end_y` are normalized top-down page fractions (`0.0` top, `1.0` bottom; `start_y` in `[0, 0.95]`, `end_y` in `[0.05, 1]`): when Lecture k+1 starts partway down page Q (`y > 0.08`) Lecture k ends on that same page with `end_y = next.start_y` (vision: read off ruler ticks drawn on each tile, placed just above the heading; typed: PyMuPDF/poppler line boxes minus a 0.015 margin); a top-of-page start ends the previous lecture on page Q-1 at `end_y = 1.0`. Clients should default missing `start_y` to 0 and `end_y` to 1. Malformed AI output yields a single lecture spanning the whole PDF. Errors: `400 bad_pdf`, `413 too_large`, `503 ai_unavailable` / `pdf_tools_missing`. Needs poppler-utils (`pdftoppm`, `pdftotext`) and Pillow.

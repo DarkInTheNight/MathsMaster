@@ -686,6 +686,119 @@
     }
    }
   },
+  "/v1/notes/detect-lectures/start": {
+   "post": {
+    "tags": [
+     "notes"
+    ],
+    "summary": "Start an async lecture-detection job (poll GET /v1/notes/detect-lectures/{job_id})",
+    "operationId": "detect_lectures_start_v1_notes_detect_lectures_start_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "multipart/form-data": {
+       "schema": {
+        "$ref": "#/components/schemas/Body_detect_lectures_start_v1_notes_detect_lectures_start_post"
+       }
+      }
+     }
+    },
+    "responses": {
+     "202": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/notes/detect-lectures/{job_id}": {
+   "get": {
+    "tags": [
+     "notes"
+    ],
+    "summary": "Poll an async lecture-detection job",
+    "operationId": "detect_lectures_status_v1_notes_detect_lectures__job_id__get",
+    "parameters": [
+     {
+      "name": "job_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Job Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/v1/sheets/detect-questions": {
    "post": {
     "tags": [
@@ -2662,6 +2775,25 @@
      "weaknesses"
     ],
     "title": "BlindPracticeIn"
+   },
+   "Body_detect_lectures_start_v1_notes_detect_lectures_start_post": {
+    "properties": {
+     "file": {
+      "type": "string",
+      "contentMediaType": "application/octet-stream",
+      "title": "File"
+     },
+     "course_name": {
+      "type": "string",
+      "title": "Course Name",
+      "default": ""
+     }
+    },
+    "type": "object",
+    "required": [
+     "file"
+    ],
+    "title": "Body_detect_lectures_start_v1_notes_detect_lectures_start_post"
    },
    "Body_detect_lectures_v1_notes_detect_lectures_post": {
     "properties": {
