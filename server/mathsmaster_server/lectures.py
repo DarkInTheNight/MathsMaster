@@ -36,6 +36,7 @@ TILE_WIDTH = 900
 HEADER_H = 56
 JPEG_QUALITY = 80
 MAX_PAGES = 600
+LECTURE_CONCURRENCY = 3  # parallel vision/text AI calls per server (fast lane is otherwise 2)
 # gap recovery: 2 pages side by side, bigger tiles; bounded number of calls
 RECOVERY_SHEET_PAGES = 2
 RECOVERY_TILE_WIDTH = 1200
@@ -307,7 +308,7 @@ def missing_gaps(markers: list[dict], page_count: int) -> list[tuple[list[int], 
 class LectureDetector:
     def __init__(self, settings: Settings, router: RunnerRouter, tools: PdfTools):
         self.settings, self.router, self.tools = settings, router, tools
-        self._sem = asyncio.Semaphore(settings.fast_concurrency)
+        self._sem = asyncio.Semaphore(max(settings.fast_concurrency, LECTURE_CONCURRENCY))
 
     async def _ask(self, prompt: str, cwd: Path) -> list:
         """One fast-lane AI call; returns raw `starts` (empty when the output is malformed)."""
@@ -338,7 +339,12 @@ class LectureDetector:
             return []
         return starts
 
-    async def detect(self, pdf: Path, course_name: str = "") -> dict:
+    async def detect(self, pdf: Path, course_name: str = "", progress=None) -> dict:
+        """`progress(message, pages_done, page_count)` is called as work advances (optional)."""
+        def note(msg: str, done: int, total: int) -> None:
+            if progress is not None:
+                progress(msg, done, total)
+
         if not self.router.available_for("fast"):
             raise LectureDetectError(503, "ai_unavailable", "AI runner is not available on this server")
         try:
@@ -357,16 +363,29 @@ class LectureDetector:
         method = "text" if not scanned else "vision" if not typed else "hybrid"
 
         raw: list = []
+        note("Rendering pages…" if scanned else "Reading text layer…", 0, page_count)
         with tempfile.TemporaryDirectory(prefix="mm-lectures-") as tmp:
             root = Path(tmp)
-            jobs = []
-            for i, group in enumerate(chunk(typed, TEXT_BATCH_PAGES)):
+            jobs: list[tuple[list[int], object]] = []  # (pages covered, coroutine)
+            for group in chunk(typed, TEXT_BATCH_PAGES):
                 snippets = [(p, page_snippet(texts[p - 1])) for p in group]
-                jobs.append(self._ask(text_prompt(course_name, page_count, snippets), root))
+                jobs.append((group, self._ask(text_prompt(course_name, page_count, snippets), root)))
             if scanned:
                 jobs += await self._vision_jobs(pdf, scanned, page_count, course_name, root)
-            for part in await asyncio.gather(*jobs):
+            done_pages = 0
+
+            async def run(pages: list[int], coro):
+                nonlocal done_pages
+                part = await coro
+                done_pages += len(pages)
+                lo, hi = min(pages), max(pages)
+                note(f"Scanned pages {lo}–{hi} ({done_pages} of {page_count})…", min(done_pages, page_count), page_count)
+                return part
+
+            note(f"Scanning {page_count} pages…", 0, page_count)
+            for part in await asyncio.gather(*(run(pg, c) for pg, c in jobs)):
                 raw.extend(part)
+            note("Checking missing lectures…", page_count, page_count)
             await self._apply_text_y(pdf, raw, set(typed))
             try:
                 raw.extend(await self._recover(pdf, raw, page_count, course_name, root))
@@ -426,7 +445,7 @@ class LectureDetector:
         """First pass: full pages, 2x2 per sheet, a couple of sheets per AI call (calls run in parallel)."""
         sheets = await self._render_sheets(pdf, scanned, root, "sheet", SHEET_PAGES, RENDER_LONG_EDGE,
                                            TILE_WIDTH, SHEET_COLS)
-        return [self._ask(vision_prompt(course_name, page_count, batch), root)
+        return [([p for _, pgs in batch for p in pgs], self._ask(vision_prompt(course_name, page_count, batch), root))
                 for batch in chunk(sheets, SHEETS_PER_CALL)]
 
     async def _recover(self, pdf: Path, raw: list, page_count: int, course_name: str, root: Path) -> list:
@@ -451,3 +470,69 @@ class LectureDetector:
         for part in await asyncio.gather(*jobs):
             out.extend(i for i in part if isinstance(i, dict) and i.get("number") in wanted - known)
         return out
+
+
+# ------------------------------------------------------------------ async jobs
+JOB_TTL_S = 3600
+JOB_TIMEOUT_S = 600
+
+
+class LectureJobs:
+    """In-memory async Detect-Lectures jobs: `start()` returns a job id at once; poll `get()` for progress/result."""
+
+    def __init__(self, detector: LectureDetector, timeout_s: int = JOB_TIMEOUT_S, ttl_s: int = JOB_TTL_S):
+        self.detector, self.timeout_s, self.ttl_s = detector, timeout_s, ttl_s
+        self._jobs: dict[str, dict] = {}
+        self._tasks: set[asyncio.Task] = set()
+
+    def _purge(self) -> None:
+        import time
+        now = time.time()
+        for jid in [j for j, v in self._jobs.items() if v["finished"] and now - v["finished"] > self.ttl_s]:
+            del self._jobs[jid]
+
+    @staticmethod
+    def public(job: dict) -> dict:
+        return {k: job[k] for k in ("job_id", "status", "progress", "pages_done", "page_count", "result", "error")}
+
+    def start(self, pdf: Path, tmp_dir: Path | None, course_name: str) -> dict:
+        """Takes ownership of `pdf` (and `tmp_dir`, removed when the task ends)."""
+        self._purge()
+        job = {"job_id": "dl_" + uuid.uuid4().hex[:16], "status": "queued", "progress": "Starting…",
+               "pages_done": 0, "page_count": 0, "result": None, "error": None, "finished": 0.0}
+        self._jobs[job["job_id"]] = job
+        task = asyncio.create_task(self._run(job, pdf, tmp_dir, course_name))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return self.public(job)
+
+    def get(self, job_id: str) -> dict | None:
+        self._purge()
+        job = self._jobs.get(job_id)
+        return self.public(job) if job else None
+
+    async def _run(self, job: dict, pdf: Path, tmp_dir: Path | None, course_name: str) -> None:
+        import time
+
+        def progress(msg: str, done: int, total: int) -> None:
+            job.update(progress=msg, pages_done=done, page_count=total)
+
+        job["status"] = "running"
+        try:
+            job["result"] = await asyncio.wait_for(self.detector.detect(pdf, course_name, progress), self.timeout_s)
+            job.update(status="done", progress="Done", pages_done=job["result"]["page_count"],
+                       page_count=job["result"]["page_count"])
+        except asyncio.TimeoutError:
+            job.update(status="error", progress="Timed out",
+                       error={"code": "timeout", "message": f"detection exceeded {self.timeout_s}s"})
+        except LectureDetectError as exc:
+            job.update(status="error", progress="Failed", error={"code": exc.code, "message": exc.message})
+        except Exception as exc:  # never lose a job silently
+            log.exception("lectures job failed")
+            job.update(status="error", progress="Failed", error={"code": "internal", "message": str(exc)[:300]})
+        finally:
+            job["finished"] = time.time()
+            if tmp_dir is not None:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+            else:
+                pdf.unlink(missing_ok=True)

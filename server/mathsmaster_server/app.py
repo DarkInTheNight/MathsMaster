@@ -7,6 +7,7 @@ import contextlib
 import json
 import logging
 import re
+import shutil
 import tempfile
 from pathlib import Path
 from typing import Any, Literal, Optional, Union
@@ -40,7 +41,7 @@ from .outline import (
     outline_available,
 )
 from .schedule import ScheduleAssistant, ScheduleError, SupervisionsStore, fetch_ical_url
-from .lectures import LectureDetectError, LectureDetector
+from .lectures import LectureDetectError, LectureDetector, LectureJobs
 from .sheets import SheetDetectError, SheetDetector
 from .solutions import SolutionsError, SolutionsStore, normalize_sheet_hash
 from .study import StudyAssistant, StudyError
@@ -101,7 +102,7 @@ class JsonBodyLimitMiddleware:
     def _is_streaming_upload(method: str, path: str) -> bool:
         # detect-lectures streams its multipart PDF to a temp file and enforces MM_MAX_UPLOAD_MB itself.
         return ((method == "PUT" and path.startswith("/v1/files/"))
-                or (method == "POST" and path in ("/v1/imports", "/v1/notes/detect-lectures")))
+                or (method == "POST" and path in ("/v1/imports", "/v1/notes/detect-lectures", "/v1/notes/detect-lectures/start")))
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -494,6 +495,7 @@ def create_app(
     threads = ThreadManager(settings, workspaces, router)
     sheets = SheetDetector(settings, router)
     lectures = LectureDetector(settings, router, jobs.pdf_tools)
+    lecture_jobs = LectureJobs(lectures)
     study = StudyAssistant(settings, router, solutions=solutions)
     coaching = CoachingAssistant(settings, router)
     search_index = SearchIndex(settings.mirror_dir, settings.search_index_path)
@@ -758,6 +760,36 @@ def create_app(
             if not head.startswith(b"%PDF"):
                 raise LectureDetectError(400, "bad_pdf", "file is not a PDF")
             return await lectures.detect(path, course_name.strip()[:200])
+
+    @app.post("/v1/notes/detect-lectures/start", tags=["notes"], status_code=202,
+              summary="Start an async lecture-detection job (poll GET /v1/notes/detect-lectures/{job_id})")
+    async def detect_lectures_start(file: UploadFile = File(...), course_name: str = Form(""),
+                                    dev: Device = Depends(device)):
+        limit = settings.max_upload_bytes
+        tmp = Path(tempfile.mkdtemp(prefix="mm-lecup-"))
+        try:
+            path = tmp / "notes.pdf"
+            size, head = 0, b""
+            with open(path, "wb") as fh:
+                while block := await file.read(1024 * 1024):
+                    head = head or block[:5]
+                    size += len(block)
+                    if size > limit:
+                        raise LectureDetectError(413, "too_large", f"PDF exceeds {settings.max_upload_mb} MB")
+                    fh.write(block)
+            if not head.startswith(b"%PDF"):
+                raise LectureDetectError(400, "bad_pdf", "file is not a PDF")
+        except BaseException:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
+        return JSONResponse(lecture_jobs.start(path, tmp, course_name.strip()[:200]), status_code=202)
+
+    @app.get("/v1/notes/detect-lectures/{job_id}", tags=["notes"], summary="Poll an async lecture-detection job")
+    async def detect_lectures_status(job_id: str, dev: Device = Depends(device)):
+        job = lecture_jobs.get(job_id)
+        if job is None:
+            raise ApiError(404, "not_found", "no such lecture-detection job")
+        return job
 
     # ------------------------------------------------------------------ sheets & study
     @app.post("/v1/sheets/detect-questions", tags=["sheets"],
