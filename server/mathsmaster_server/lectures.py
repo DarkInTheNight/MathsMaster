@@ -42,6 +42,11 @@ RECOVERY_TILE_WIDTH = 1200
 RECOVERY_RENDER_LONG_EDGE = 1900
 RECOVERY_SHEETS_PER_CALL = 3
 MAX_RECOVERY_CALLS = 12
+# sub-page vertical cropping
+MID_PAGE_Y = 0.08        # a marker lower than this fraction starts a lecture mid-page
+Y_MARGIN = 0.015         # buffer kept above the "Lecture N" heading
+MIN_SPAN_Y = 0.05        # smallest start_y..end_y span on a shared page
+RULER_STEPS = tuple(i / 10 for i in range(1, 10))
 
 STARTS_SCHEMA = {
     "type": "object",
@@ -53,6 +58,7 @@ STARTS_SCHEMA = {
                 "properties": {
                     "page": {"type": "integer"},
                     "number": {"type": "integer"},
+                    "y": {"type": "number"},
                     "confidence": {"type": "number"},
                 },
                 "required": ["page", "number"],
@@ -93,6 +99,28 @@ def text_prompt(course_name: str, page_count: int, snippets: list[tuple[int, str
 
 
 # ------------------------------------------------------------------ vision path
+def draw_ruler(tile, step_fracs=RULER_STEPS):
+    """Draw thin tick marks + tiny labels (0.1 .. 0.9, top-down) on both side margins of a page tile (in place)."""
+    from PIL import ImageDraw, ImageFont
+
+    try:
+        font = ImageFont.load_default(size=16)
+    except TypeError:
+        font = ImageFont.load_default()
+    d = ImageDraw.Draw(tile)
+    w, h = tile.size
+    colour = (220, 0, 90)
+    for f in step_fracs:
+        y = round(f * h)
+        ln = 34 if abs(f - 0.5) < 1e-9 else 22
+        d.line([(0, y), (ln, y)], fill=colour, width=2)
+        d.line([(w - ln, y), (w, y)], fill=colour, width=2)
+        label = f"{f:.1f}"
+        d.text((ln + 3, y - 9), label, fill=colour, font=font)
+        d.text((w - ln - 34, y - 9), label, fill=colour, font=font)
+    return tile
+
+
 def make_contact_sheet(tiles: list[tuple[int, Path]], out: Path, cols: int = SHEET_COLS,
                        tile_width: int = TILE_WIDTH) -> Path:
     """Stitch (page, image) tiles of FULL pages into one JPEG, each under a bold `PAGE n` bar."""
@@ -107,7 +135,7 @@ def make_contact_sheet(tiles: list[tuple[int, Path]], out: Path, cols: int = SHE
         with Image.open(path) as im:
             im = im.convert("RGB")
             ratio = tile_width / im.width
-            cells.append((page, im.resize((tile_width, max(1, round(im.height * ratio))))))
+            cells.append((page, draw_ruler(im.resize((tile_width, max(1, round(im.height * ratio)))))))
     cols = max(1, min(cols, len(cells)))
     rows = (len(cells) + cols - 1) // cols
     row_h = [max(c[1].height for c in cells[r * cols:(r + 1) * cols]) + HEADER_H for r in range(rows)]
@@ -140,6 +168,14 @@ RULES = (
     "marker as the PAGE it is on and the lecture `number` written there."
 )
 
+Y_RULES = (
+    "Every page tile has a thin vertical ruler on its left and right edges: pink ticks labelled 0.1, 0.2 ... 0.9 "
+    "(top-down: 0.0 = top edge of the page, 1.0 = bottom edge). For every marker also report `y`: the vertical "
+    "position on that page, read off the ruler, JUST ABOVE the \"Lecture N\" heading (the top of the heading minus "
+    "about 0.015), so the heading itself is included in Lecture N and not in the previous lecture. A marker at "
+    "the very top of a page has y 0.0."
+)
+
 
 def vision_prompt(course_name: str, page_count: int, sheets: list[tuple[str, list[int]]]) -> str:
     listing = "\n".join(f"- {name}: pages {pages[0]}–{pages[-1]}" for name, pages in sheets)
@@ -148,8 +184,8 @@ def vision_prompt(course_name: str, page_count: int, sheets: list[tuple[str, lis
         f"# Task: locate explicit \"Lecture N\" markers in handwritten/scanned lecture notes{course}\n\n"
         f"The notes PDF has {page_count} pages. Open each contact sheet with Read / read_file. Each tile shows "
         f"one FULL page under a black bar stamped `PAGE n` (n = the real PDF page number):\n{listing}\n\n"
-        f"{RULES}\n\n"
-        'Return ONLY JSON: {"starts": [{"page": 1, "number": 1}]}'
+        f"{RULES}\n\n{Y_RULES}\n\n"
+        'Return ONLY JSON: {"starts": [{"page": 1, "number": 1, "y": 0.42}]}'
     )
 
 
@@ -166,8 +202,8 @@ def recovery_prompt(course_name: str, page_count: int, missing: list[int], lo: i
         f"with Read / read_file; tiles show FULL pages under a black `PAGE n` bar:\n{listing}\n\n"
         f"Look carefully over every part of every page for {want} (also written \"Lect\" or \"L\" + number). "
         "Report ONLY markers you can actually see; if one is genuinely not there, omit it. Never invent markers "
-        "or titles.\n\n"
-        'Return ONLY JSON: {"starts": [{"page": 1, "number": 1}]}'
+        f"or titles.\n\n{Y_RULES}\n\n"
+        'Return ONLY JSON: {"starts": [{"page": 1, "number": 1, "y": 0.42}]}'
     )
 
 
@@ -192,7 +228,8 @@ def clean_markers(raw_starts: list, page_count: int) -> dict[int, dict]:
             continue
         if number < 1 or page < 1 or page > page_count:
             continue
-        entry = {"page": page, "number": number, "confidence": _to_float(item.get("confidence"), 0.8)}
+        entry = {"page": page, "number": number, "confidence": _to_float(item.get("confidence"), 0.8),
+                 "y": _to_float(item.get("y"), 0.0) if item.get("y") is not None else 0.0}
         if number not in best or entry["confidence"] > best[number]["confidence"]:
             best[number] = entry
     return best
@@ -225,18 +262,29 @@ def normalize_starts(raw_starts: list, page_count: int) -> list[dict]:
     (end_page >= start_page always)."""
     starts = monotonic(clean_markers(raw_starts, page_count))
     if not starts:
-        starts = [{"page": 1, "number": 1, "confidence": 0.3}]
+        starts = [{"page": 1, "number": 1, "confidence": 0.3, "y": 0.0}]
     else:
         starts = [dict(s) for s in starts]
         starts[0]["page"] = 1  # front matter belongs to the first lecture
+        starts[0]["y"] = 0.0
+    for s in starts:
+        s["y"] = min(0.95, max(0.0, s.get("y", 0.0)))
+        if s["y"] <= MID_PAGE_Y:
+            s["y"] = 0.0
     out = []
     for i, s in enumerate(starts):
+        end_page, end_y = page_count, 1.0
         if i + 1 < len(starts):
-            end = max(s["page"], starts[i + 1]["page"] - 1)
-        else:
-            end = page_count
+            nxt = starts[i + 1]
+            if nxt["y"] > MID_PAGE_Y:  # next lecture starts partway down its page: share that page
+                end_page, end_y = nxt["page"], nxt["y"]
+            else:
+                end_page = max(s["page"], nxt["page"] - 1)
+        if end_page == s["page"]:
+            end_y = min(1.0, max(end_y, s["y"] + MIN_SPAN_Y))
         out.append({"number": s["number"], "title": f"Lecture {s['number']}", "start_page": s["page"],
-                    "end_page": end, "confidence": round(s["confidence"], 2)})
+                    "end_page": end_page, "start_y": round(s["y"], 3), "end_y": round(end_y, 3),
+                    "confidence": round(s["confidence"], 2)})
     return out
 
 
@@ -319,6 +367,7 @@ class LectureDetector:
                 jobs += await self._vision_jobs(pdf, scanned, page_count, course_name, root)
             for part in await asyncio.gather(*jobs):
                 raw.extend(part)
+            await self._apply_text_y(pdf, raw, set(typed))
             try:
                 raw.extend(await self._recover(pdf, raw, page_count, course_name, root))
             except LectureDetectError:
@@ -326,6 +375,22 @@ class LectureDetector:
             except Exception:  # recovery is best effort; keep the first-pass result
                 log.exception("lectures.detect: gap recovery failed")
         return {"lectures": normalize_starts(raw, page_count), "page_count": page_count, "method": method}
+
+    async def _apply_text_y(self, pdf: Path, raw: list, typed: set[int]) -> None:
+        """Typed pages: exact start `y` from the text layer's line boxes (overrides any model guess)."""
+        pages = sorted({int(i["page"]) for i in raw if isinstance(i, dict) and isinstance(i.get("page"), int)
+                        and i["page"] in typed})
+        if not pages:
+            return
+        try:
+            ys = await asyncio.to_thread(self.tools.marker_ys, pdf, pages)
+        except Exception:  # best effort: markers then start at the top of their page
+            log.exception("lectures.detect: text y lookup failed")
+            ys = {}
+        for item in raw:
+            if isinstance(item, dict) and item.get("page") in typed:
+                y = ys.get(item["page"], {}).get(item.get("number"))
+                item["y"] = max(0.0, y - Y_MARGIN) if y is not None else 0.0
 
     async def _render_sheets(self, pdf: Path, pages: list[int], root: Path, prefix: str, per_sheet: int,
                              long_edge: int, tile_width: int, cols: int) -> list[tuple[str, list[int]]]:
