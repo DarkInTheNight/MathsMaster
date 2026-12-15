@@ -9,11 +9,18 @@ struct DetectedLecture: Codable, Hashable, Sendable {
     var startPage: Int
     var endPage: Int
     var confidence: Double?
+    /// Normalised top-down fractions (0 = top of page); nil = whole page.
+    var startY: Double?
+    var endY: Double?
 
-    enum CodingKeys: String, CodingKey { case number, title, confidence, startPage = "start_page", endPage = "end_page" }
+    enum CodingKeys: String, CodingKey {
+        case number, title, confidence, startPage = "start_page", endPage = "end_page", startY = "start_y", endY = "end_y"
+    }
+    private enum CamelKeys: String, CodingKey { case startY, endY }
 
-    init(number: Int, title: String, startPage: Int, endPage: Int, confidence: Double? = nil) {
+    init(number: Int, title: String, startPage: Int, endPage: Int, confidence: Double? = nil, startY: Double? = nil, endY: Double? = nil) {
         self.number = number; self.title = title; self.startPage = startPage; self.endPage = endPage; self.confidence = confidence
+        self.startY = startY; self.endY = endY
     }
 
     init(from decoder: Decoder) throws {
@@ -23,6 +30,11 @@ struct DetectedLecture: Codable, Hashable, Sendable {
         endPage = try c.decode(Int.self, forKey: .endPage)
         title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? "Lecture \(number)"
         confidence = try? c.decodeIfPresent(Double.self, forKey: .confidence)
+        let camel = try? decoder.container(keyedBy: CamelKeys.self)
+        let sy = (try? c.decodeIfPresent(Double.self, forKey: .startY)) ?? (try? camel?.decodeIfPresent(Double.self, forKey: .startY))
+        let ey = (try? c.decodeIfPresent(Double.self, forKey: .endY)) ?? (try? camel?.decodeIfPresent(Double.self, forKey: .endY))
+        startY = sy.flatMap { $0 }.map { min(max($0, 0), 0.95) }
+        endY = ey.flatMap { $0 }.map { min(max($0, 0.05), 1) }
     }
 }
 
@@ -68,7 +80,8 @@ extension LectureLogic {
         let made: [LectureSection] = cleaned.map { d in
             let start = min(max(1, d.startPage), total)
             let title = d.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            var s = LectureSection(number: d.number, title: title.isEmpty ? nil : title, startPage: start, endPage: max(start, min(d.endPage, total)))
+            var s = LectureSection(number: d.number, title: title.isEmpty ? nil : title, startPage: start, endPage: max(start, min(d.endPage, total)),
+                                startY: d.startY, endY: d.endY)
             if let old = existing.first(where: { $0.number == d.number }) {
                 s.id = old.id
                 s.cardsGeneratedAt = old.cardsGeneratedAt

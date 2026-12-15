@@ -12,9 +12,13 @@ struct LectureSection: Codable, Hashable, Identifiable, Sendable {
     var endPage: Int
     var cardsGeneratedAt: Date?
     var sourceFileName: String?
+    /// v0.27: where the lecture starts on `startPage` / ends on `endPage`, as a top-down fraction of the page height
+    /// (0 = top, 1 = bottom). nil = whole page (`0.0` / `1.0`), so older `lectures.json` files behave exactly as before.
+    var startY: Double?
+    var endY: Double?
 
     init(id: UUID = UUID(), number: Int, title: String? = nil, startPage: Int, endPage: Int,
-         cardsGeneratedAt: Date? = nil, sourceFileName: String? = nil) {
+         cardsGeneratedAt: Date? = nil, sourceFileName: String? = nil, startY: Double? = nil, endY: Double? = nil) {
         self.id = id
         self.number = number
         self.title = title ?? "Lecture \(number)"
@@ -22,9 +26,27 @@ struct LectureSection: Codable, Hashable, Identifiable, Sendable {
         self.endPage = max(self.startPage, endPage)
         self.cardsGeneratedAt = cardsGeneratedAt
         self.sourceFileName = sourceFileName
+        self.startY = startY.map { min(max($0, 0), 0.95) }
+        self.endY = endY.map { min(max($0, 0.05), 1) }
     }
 
-    enum CodingKeys: String, CodingKey { case id, number, title, startPage, endPage, cardsGeneratedAt, sourceFileName }
+    enum CodingKeys: String, CodingKey { case id, number, title, startPage, endPage, cardsGeneratedAt, sourceFileName, startY, endY }
+
+    /// Start fraction on the first page (0 when not cropped).
+    var effectiveStartY: Double { min(max(startY ?? 0, 0), 0.95) }
+    /// End fraction on the last page (1 when not cropped).
+    var effectiveEndY: Double { min(max(endY ?? 1, 0.05), 1) }
+    /// True when the first or last page is only partly this lecture's.
+    var hasSubPageCrop: Bool { effectiveStartY > 0.01 || effectiveEndY < 0.99 }
+
+    /// The vertical band `(top, bottom)` of `page` that belongs to this lecture (whole page for pages outside / in the middle).
+    func verticalSlice(forPage page: Int) -> (top: Double, bottom: Double) {
+        var top = 0.0, bottom = 1.0
+        if page == startPage, effectiveStartY > 0.01 { top = effectiveStartY }
+        if page == endPage, effectiveEndY < 0.99 { bottom = effectiveEndY }
+        if bottom - top < 0.02 { return (0, 1) }
+        return (top, bottom)
+    }
 
     /// Tolerant: only `number`, `startPage` and `endPage` are needed.
     init(from decoder: Decoder) throws {
@@ -39,11 +61,19 @@ struct LectureSection: Codable, Hashable, Identifiable, Sendable {
         self.endPage = end
         self.cardsGeneratedAt = try? c.decodeIfPresent(Date.self, forKey: .cardsGeneratedAt)
         self.sourceFileName = try? c.decodeIfPresent(String.self, forKey: .sourceFileName)
+        self.startY = (try? c.decodeIfPresent(Double.self, forKey: .startY)).map { min(max($0, 0), 0.95) }
+        self.endY = (try? c.decodeIfPresent(Double.self, forKey: .endY)).map { min(max($0, 0.05), 1) }
     }
 
     var pageCount: Int { endPage - startPage + 1 }
     func contains(page: Int) -> Bool { page >= startPage && page <= endPage }
-    var pageRangeLabel: String { startPage == endPage ? "p. \(startPage)" : "pp. \(startPage)–\(endPage)" }
+    var pageRangeLabel: String {
+        guard hasSubPageCrop else { return startPage == endPage ? "p. \(startPage)" : "pp. \(startPage)–\(endPage)" }
+        func pct(_ v: Double) -> String { "\(Int((v * 100).rounded()))%" }
+        let a = effectiveStartY > 0.01 ? "p. \(startPage) (\(pct(effectiveStartY)))" : "p. \(startPage)"
+        let b = effectiveEndY < 0.99 ? "p. \(endPage) (\(pct(effectiveEndY)))" : "p. \(endPage)"
+        return startPage == endPage && a != "p. \(startPage)" && b != "p. \(endPage)" ? "p. \(startPage) (\(pct(effectiveStartY))–\(pct(effectiveEndY)))" : "\(a) – \(b)"
+    }
 }
 
 /// Which document is a course's Main Notes (the lecturer's PDF or the student's own notebook).
@@ -267,8 +297,20 @@ enum LectureLogic {
         var ordered = sorted(sections).filter { $0.startPage <= total }
         for i in ordered.indices {
             ordered[i].startPage = max(1, ordered[i].startPage)
+            if i + 1 < ordered.count, ordered[i + 1].effectiveStartY > 0.08,
+               ordered[i + 1].startPage > ordered[i].startPage || ordered[i + 1].effectiveStartY > ordered[i].effectiveStartY + 0.02 {
+                // The next lecture starts partway down its page: this one ends on that same page, just above the heading.
+                let next = ordered[i + 1]
+                ordered[i].endPage = min(next.startPage, total)
+                let limit = next.effectiveStartY
+                if let e = ordered[i].endY, ordered[i].endPage == next.startPage, e <= limit, e > ordered[i].effectiveStartY { ordered[i].endY = e }
+                else { ordered[i].endY = limit }
+                continue
+            }
             let end = i + 1 < ordered.count ? ordered[i + 1].startPage - 1 : total
             ordered[i].endPage = max(ordered[i].startPage, min(end, total))
+            if i + 1 < ordered.count { ordered[i].endY = nil }
+            else if ordered[i].endPage != total { ordered[i].endY = nil }
         }
         return ordered
     }
