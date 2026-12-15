@@ -258,6 +258,10 @@ struct SplitLecturesSheet: View {
                 Stepper("Starts on page \(binding.wrappedValue.startPage)", value: Binding(get: { binding.wrappedValue.startPage },
                                                                                           set: { binding.wrappedValue.startPage = $0 }),
                         in: 1...max(1, notes.pageCount))
+                Stepper("Starts \(Int((binding.wrappedValue.effectiveStartY * 100).rounded()))% down the page",
+                        value: Binding(get: { Int((binding.wrappedValue.effectiveStartY * 100).rounded()) },
+                                       set: { binding.wrappedValue.startY = $0 <= 0 ? nil : Double($0) / 100 }),
+                        in: 0...95, step: 1)
                 TextEntryField("Title", text: Binding(get: { binding.wrappedValue.title }, set: { binding.wrappedValue.title = $0 }))
             }
         }

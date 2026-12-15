@@ -28,6 +28,7 @@ struct CourseNotesSection: View {
     @State private var lastDocCount: Int?
     @State private var showingGenerate = false
     @State private var showingAllCards = false
+    @State private var previewingLecture = false
     @State private var generatePreselected: [LectureSection] = []
     @State private var workingMessage: String?
 
@@ -293,10 +294,16 @@ struct CourseNotesSection: View {
                         .buttonStyle(.bordered)
                 }
                 if main.kind == .lectureNotes {
+                    Button { previewingLecture.toggle() } label: {
+                        Label(previewingLecture ? "Hide preview" : "Preview", systemImage: "eye")
+                    }.buttonStyle(.bordered)
                     Button { generatePreselected = [lecture]; showingGenerate = true } label: {
                         Label(count > 0 ? "Generate more" : "Generate cards", systemImage: "sparkles")
                     }.buttonStyle(.bordered)
                 }
+            }
+            if previewingLecture, main.kind == .lectureNotes {
+                LectureCropPreview(lecture: lecture, pdfURL: main.fileURL).id(lecture.id)
             }
             if !linked.isEmpty {
                 ForEach(linked.prefix(showingAllCards ? linked.count : 6)) { card in
