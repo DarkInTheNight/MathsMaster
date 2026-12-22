@@ -221,9 +221,9 @@ struct RichMathTests {
     // MARK: - Regression: IMG_4209 (math vanished when the reply also contained inline <b>/<i>/<br> tags)
 
     @Test func inlineHTMLTagsNeverSwallowMathPlaceholders() {
-        let input = #"Here is the trap: the kernel is <i>not</i> integrable uniformly in \([-\pi,\pi]\) &mdash; in fact, \(\int|D_N|	o\infty\). The <b>only</b> reason is cancellation between lobes of \(D_N\).<br>If <b>\(f\)</b> has infinitely many extrema near \(	heta_0\), then \(f(	heta_0+u)\) can flip."#
+        let input = #"Here is the trap: the kernel is <i>not</i> integrable uniformly in \([-\pi,\pi]\) &mdash; in fact, \(\int|D_N|\to\infty\). The <b>only</b> reason is cancellation between lobes of \(D_N\).<br>If <b>\(f\)</b> has infinitely many extrema near \(\theta_0\), then \(f(\theta_0+u)\) can flip."#
         let html = RichMathHTML.render(input, mode: .markdown)
-        for body in [#"[-\pi,\pi]"#, #"\int|D_N|	o\infty"#, #"D_N"#, #"f"#, #"	heta_0"#, #"f(	heta_0+u)"#] {
+        for body in [#"[-\pi,\pi]"#, #"\int|D_N|\to\infty"#, #"D_N"#, #"f"#, #"\theta_0"#, #"f(\theta_0+u)"#] {
             #expect(html.contains("\\(\(body)\\)"), "missing math: \(body)")
         }
         #expect(!html.contains("\u{E000}"))
