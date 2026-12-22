@@ -217,4 +217,16 @@ struct RichMathTests {
         let sections = CardText.sections(in: #"<b>1. Statement:</b> x <b>2. Venn Diagram (\(n = 2\)):</b> y"#)
         #expect(sections == ["Statement", "Venn Diagram (n = 2)"])
     }
+
+    // MARK: - Regression: IMG_4209 (math vanished when the reply also contained inline <b>/<i>/<br> tags)
+
+    @Test func inlineHTMLTagsNeverSwallowMathPlaceholders() {
+        let input = #"Here is the trap: the kernel is <i>not</i> integrable uniformly in \([-\pi,\pi]\) &mdash; in fact, \(\int|D_N|\to\infty\). The <b>only</b> reason is cancellation between lobes of \(D_N\).<br>If <b>\(f\)</b> has infinitely many extrema near \(\theta_0\), then \(f(\theta_0+u)\) can flip."#
+        let html = RichMathHTML.render(input, mode: .markdown)
+        for body in [#"[-\pi,\pi]"#, #"\int|D_N|\to\infty"#, #"D_N"#, #"f"#, #"\theta_0"#, #"f(\theta_0+u)"#] {
+            #expect(html.contains("\\(\(body)\\)"), "missing math: \(body)")
+        }
+        #expect(!html.contains("\u{E000}"))
+        #expect(html.contains("<i>not</i>"))
+    }
 }

@@ -130,11 +130,16 @@ public enum RichMathHTML {
     private struct PlaceholderStore {
         private var items: [String] = []
         private var displayBlockTokens: Set<String> = []
+        /// Distinct tag per store: the inline-tag store must never restore (and so swallow) the
+        /// outer store's math/code tokens, which would otherwise share the same `MM<idx>` numbering.
+        private let tag: String
+
+        init(tag: String = "MM") { self.tag = tag }
 
         mutating func add(_ html: String, isBlock: Bool = false) -> String {
             let idx = items.count
             items.append(html)
-            let token = "\u{E000}MM\(idx)\u{E001}"
+            let token = "\u{E000}\(tag)\(idx)\u{E001}"
             if isBlock { displayBlockTokens.insert(token) }
             return token
         }
@@ -147,15 +152,15 @@ public enum RichMathHTML {
             var out = input
             // Up to 2 passes handles any placeholder nested inside another (e.g. inline code inside blockquote).
             for _ in 0..<2 {
-                guard out.contains("\u{E000}MM") else { break }
+                guard out.contains("\u{E000}\(tag)") else { break }
                 var next = ""
                 next.reserveCapacity(out.count)
                 var i = out.startIndex
                 while i < out.endIndex {
                     if out[i] == "\u{E000}",
-                       out[i...].hasPrefix("\u{E000}MM"),
+                       out[i...].hasPrefix("\u{E000}\(tag)"),
                        let end = out[i...].firstIndex(of: "\u{E001}") {
-                        let numStart = out.index(i, offsetBy: 3)
+                        let numStart = out.index(i, offsetBy: 1 + tag.count)
                         if let idx = Int(out[numStart..<end]), idx >= 0, idx < items.count {
                             next.append(items[idx])
                             i = out.index(after: end)
@@ -869,7 +874,7 @@ public enum RichMathHTML {
 
     private static func parseInlineMarkdown(_ text: String) -> String {
         // 1. Protect safe inline HTML tags so we can escape stray `<` / `>` safely.
-        var tagStore = PlaceholderStore()
+        var tagStore = PlaceholderStore(tag: "TG")
         var s = protectSafeInlineTags(text, store: &tagStore)
 
         // 2. Escape stray `<` and `>` (not part of safe HTML tags, and math is already protected).
