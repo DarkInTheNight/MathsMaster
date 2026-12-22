@@ -334,8 +334,9 @@ def sheet_hint_prompt(
         )
     sections.append(
         "Output format:\n"
-        "- Format `hint` in the card HTML subset (`<b>`, `<i>`, `<br>`, `<ul>`, `<li>`) with MathJax "
-        "`\\( … \\)` / `\\[ … \\]` delimiters (never `$` or `$$`, never Markdown `**` or `#`).\n"
+        "- Write `hint` as clean Markdown (`**bold**`, `- ` bullet lists, blank-line paragraphs) with MathJax "
+        "`\\( … \\)` / `\\[ … \\]` delimiters (never `$` or `$$`). NEVER emit raw HTML tags (`<ul>`, `<li>`, `<p>`, `<br>`) in `hint`; "
+        "HTML is only for flashcard `front`/`back` fields.\n"
         '- Return ONLY valid JSON matching the schema: {"hint": "...", "proposed_cards": [...] (optional)}\n'
         "- " + PROPOSED_CARDS_INSTRUCTION
     )
