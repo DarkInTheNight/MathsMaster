@@ -19,6 +19,14 @@
       "screenshotURLs": [],
       "versions": [
         {
+          "version": "0.29",
+          "date": "2026-12-22T14:01:32Z",
+          "localizedDescription": "Fix stray raw HTML tags (<li>, </ul>, <p>, headings, etc.) appearing in Antigravity responses by cleanly converting them to Markdown while preserving LaTeX math inequalities",
+          "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.29/MathsMaster-v0.29.ipa",
+          "size": 8030694,
+          "minOSVersion": "26.0"
+        },
+        {
           "version": "0.28",
           "date": "2026-12-15T12:05:20Z",
           "localizedDescription": "Fix Detect Lectures 60-second timeout on long PDFs: async background job polling with live progress bar (session timeout raised to 300s). Always-visible \"Re-detect\" and \"Edit lectures\" buttons in the Notes header (and split sheet) to re-run sub-page lecture detection on already-split PDFs in 1 tap.",
@@ -83,11 +91,11 @@
           "minOSVersion": "26.0"
         }
       ],
-      "version": "0.28",
-      "versionDate": "2026-12-15T12:05:20Z",
-      "versionDescription": "Fix Detect Lectures 60-second timeout on long PDFs: async background job polling with live progress bar (session timeout raised to 300s). Always-visible \"Re-detect\" and \"Edit lectures\" buttons in the Notes header (and split sheet) to re-run sub-page lecture detection on already-split PDFs in 1 tap.",
-      "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.28/MathsMaster-v0.28.ipa",
-      "size": 8028624,
+      "version": "0.29",
+      "versionDate": "2026-12-22T14:01:32Z",
+      "versionDescription": "Fix stray raw HTML tags (<li>, </ul>, <p>, headings, etc.) appearing in Antigravity responses by cleanly converting them to Markdown while preserving LaTeX math inequalities",
+      "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.29/MathsMaster-v0.29.ipa",
+      "size": 8030694,
       "minOSVersion": "26.0",
       "appPermissions": {
         "entitlements": [],
