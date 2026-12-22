@@ -110,6 +110,10 @@ public enum RichMathHTML {
         //    BEFORE any Markdown parsing so _, *, \, <, >, &, #, > inside math are 100% safe.
         text = extractMath(text, store: &store, wrapDisplayBlock: true)
 
+        // 4b. Convert stray block-level HTML the model sometimes emits (`<ul><li>`, `<p>`, `<h2>` ...)
+        //     into Markdown so tags split across lines never leak as literal text. Math is protected.
+        text = normalizeBlockHTMLToMarkdown(text)
+
         // 5. Parse Markdown blocks (headings, lists, blockquotes, tables, hr, paragraphs, HTML pass-through).
         let html = parseMarkdownBlocks(text, store: &store)
 
@@ -657,6 +661,35 @@ public enum RichMathHTML {
         }
 
         return blocks.joined(separator: "\n")
+    }
+
+    /// Rewrites block-level HTML tags (outside protected code/math/SVG) as Markdown line structure.
+    static func normalizeBlockHTMLToMarkdown(_ text: String) -> String {
+        guard text.contains("<") else { return text }
+        var s = text
+        func sub(_ pattern: String, _ template: String) {
+            guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return }
+            s = re.stringByReplacingMatches(in: s, range: NSRange(location: 0, length: (s as NSString).length), withTemplate: template)
+        }
+        sub(#"<h([1-6])\b[^>]*>"#, "\n\n$1\u{1}")           // temp marker, fixed below
+        sub(#"</h[1-6]\s*>"#, "\n\n")
+        // Convert heading markers to '#' runs.
+        if let re = try? NSRegularExpression(pattern: "\n\n([1-6])\u{1}") {
+            let ns = s as NSString
+            var out = ""; var cur = 0
+            for m in re.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
+                out += ns.substring(with: NSRange(location: cur, length: m.range.location - cur))
+                out += "\n\n" + String(repeating: "#", count: Int(ns.substring(with: m.range(at: 1))) ?? 1) + " "
+                cur = m.range.location + m.range.length
+            }
+            out += ns.substring(from: cur)
+            s = out
+        }
+        sub(#"<hr\b[^>]*>"#, "\n\n---\n\n")
+        sub(#"<li\b[^>]*>"#, "\n- ")
+        sub(#"</li\s*>"#, "\n")
+        sub(#"</?(ul|ol|p|div)\b[^>]*>"#, "\n\n")
+        return s
     }
 
     private static func isHorizontalRule(_ trimmed: String) -> Bool {

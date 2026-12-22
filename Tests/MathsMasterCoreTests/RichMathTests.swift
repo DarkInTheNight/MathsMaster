@@ -22,6 +22,21 @@ struct RichMathTests {
         #expect(MathJaxCodec.decompress(base64RawDeflate: "not-valid-deflate-data!!!") == nil)
     }
 
+    // MARK: - v0.29 stray block HTML in AI replies
+
+    @Test func markdownModeNeverLeaksBlockHTMLTags() {
+        let input = "Intro\n<ul><li>Method A: \\(0 < \\varepsilon < 1\\) gives 0.</li>\n<li>Method B \\[ x > 0 \\]</li>\n</ul>\n<h2>Done</h2><p>End</p>"
+        let out = RichMathHTML.render(input, mode: .markdown)
+        #expect(!out.contains("&lt;/li"))
+        #expect(!out.contains("&lt;li"))
+        #expect(!out.contains("&lt;/ul"))
+        #expect(!out.contains("&lt;h2"))
+        #expect(out.contains("<li>"))
+        #expect(out.contains("<h2>"))
+        #expect(out.contains("0 &lt; \\varepsilon &lt; 1"))
+        #expect(out.contains("x &gt; 0"))
+    }
+
     // MARK: - Card HTML mode
 
     @Test func cardHTMLPreservesMathAndEscapesRawLessThanInsideMath() {

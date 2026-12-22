@@ -151,7 +151,7 @@ def deck_prompt(course_name: str | None, messages: list[dict], cards: list[dict]
     return "\n\n".join([
         f"# Task: Antigravity deck & schedule assistant for {scope}. Today is {today}.",
         "You help a Cambridge Part IB student manage flashcards. Reply conversationally and concisely in `reply` "
-        "(HTML subset + MathJax `\\( \\)`, never `$`). You NEVER change cards yourself: you only PROPOSE, and the "
+        "(clean Markdown + MathJax `\\( \\)`, never `$`, NEVER raw HTML tags in `reply`; HTML is only for card front/back). You NEVER change cards yourself: you only PROPOSE, and the "
         "student approves each proposal with one tap. Include a proposal field ONLY when requested or clearly useful.\n\n"
         "- `proposed_new_cards`: when asked to add cards. Never touches existing cards. Optional `lecture_number`, "
         "1-4 short lowercase `tags`. " + CARD_FORMAT_RULES + "\n"
