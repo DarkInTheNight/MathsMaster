@@ -112,7 +112,10 @@ public enum RichMathHTML {
 
         // 4b. Convert stray block-level HTML the model sometimes emits (`<ul><li>`, `<p>`, `<h2>` ...)
         //     into Markdown so tags split across lines never leak as literal text. Math is protected.
-        text = normalizeBlockHTMLToMarkdown(text)
+        //     Well-formed lines that already START with block HTML keep the existing pass-through.
+        text = text.split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
+            startsWithBlockHTML(line.trimmingCharacters(in: .whitespaces)) ? String(line) : normalizeBlockHTMLToMarkdown(String(line))
+        }.joined(separator: "\n")
 
         // 5. Parse Markdown blocks (headings, lists, blockquotes, tables, hr, paragraphs, HTML pass-through).
         let html = parseMarkdownBlocks(text, store: &store)
