@@ -6,6 +6,18 @@ Run **Actions > Release IPA (SideStore) > Run workflow** with a version (e.g. `0
 
 **One-time install on the iPad:** in SideStore > Sources > + add `https://raw.githubusercontent.com/DarkInTheNight/MathsMaster/main/sidestore/apps.json`, then tap Get on MathsMaster. Later releases appear as Update in SideStore. The first launch asks for the `iCloud Drive/MathsMaster` folder as before (Files picker, no iCloud entitlement needed).
 
+## Backup builder: Codemagic (`codemagic.yaml`)
+
+When GitHub's macOS runners are out of capacity, Codemagic's free Apple Silicon M2 Mac (500 min/month) builds the same unsigned `.ipa` (same xcodegen + `xcodebuild` steps as `release-ipa.yml`).
+
+One-time setup (about 1 minute):
+
+1. Go to `codemagic.io` > **Sign in with GitHub**.
+2. **Add application** > `DarkInTheNight/MathsMaster` (it finds `codemagic.yaml` itself).
+3. Optional, to auto-publish: **Teams > Global variables and secrets** (or the app's Environment variables) > new group `github_release` with a secret variable `GH_RELEASE_TOKEN` = a GitHub fine-grained token for this repo with **Contents: read & write**. Without it the build still succeeds and the `.ipa` is a downloadable build artifact.
+
+Use it: **Start new build** > workflow `release-ipa`, add variable `VERSION` (e.g. `0.30`, optional `RELEASE_NOTES`); or push tag `ios-v0.30`. With the token it creates/updates Release `ios-v<VERSION>` and prepends the version to `sidestore/apps.json` on `main`, exactly like the GitHub workflow (so don't run both for one version). Workflow `ci-check` runs `swift test` plus the unsigned build, manually only.
+
 ## Legacy: per-merge release (removed)
 
 Previously every merge to `main` ran `.github/workflows/release.yml`, which:
