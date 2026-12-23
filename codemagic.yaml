@@ -1,0 +1,151 @@
+# Codemagic = backup macOS builder (Apple Silicon M2, 500 free min/month) for when GitHub Actions
+# macOS runners are out of capacity. Mirrors .github/workflows/release-ipa.yml and ci.yml; see
+# docs/RELEASING.md ("Backup builder: Codemagic"). No certificates: the .ipa is unsigned and
+# SideStore/AltStore re-signs it on the iPad with the owner's free Apple ID.
+#
+# The app needs the iOS 26 SDK (ios-app/project.yml: deployment target 26.0, Swift 5 mode), so any
+# Xcode 26.x works. `latest` is used for capacity/availability; the build step warns if it is not 26.x.
+
+workflows:
+  release-ipa:
+    name: Release IPA (unsigned, SideStore)
+    instance_type: mac_mini_m2
+    max_build_duration: 40
+    environment:
+      xcode: latest
+      groups:
+        - github_release        # optional: GH_RELEASE_TOKEN (secret) -> publish Release + sidestore/apps.json
+      vars:
+        VERSION: ""             # e.g. 0.30. Set per build in "Start new build" > environment variables. Tag ios-vX.Y builds need none.
+        RELEASE_NOTES: ""       # optional; empty = merged PR titles since the previous ios-v release
+    triggering:
+      events:
+        - tag
+      tag_patterns:
+        - pattern: "ios-v*"
+          include: true
+    scripts:
+      - name: Resolve version and notes
+        script: |
+          set -eu
+          V="${VERSION:-}"
+          if [ -z "$V" ] && [ -n "${CM_TAG:-}" ]; then V="${CM_TAG#ios-v}"; fi
+          V="${V#v}"; V="${V#ios-}"; V="${V#v}"
+          echo "$V" | grep -Eq '^[0-9]+(\.[0-9]+)*$' || { echo "Set the VERSION variable (e.g. 0.30) or build an ios-v<VERSION> tag; got '$V'"; exit 1; }
+          echo "VERSION=$V" >> "$CM_ENV"
+          echo "TAG=ios-v$V" >> "$CM_ENV"
+          git fetch --tags --quiet || true
+          PREV=$(git tag --list 'ios-v*' --sort=-version:refname | grep -vx "ios-v$V" | head -1 || true)
+          if [ -n "${RELEASE_NOTES:-}" ]; then NOTES="$RELEASE_NOTES"
+          else
+            RANGE="HEAD"; [ -n "$PREV" ] && RANGE="$PREV..HEAD"
+            NOTES=$(git log "$RANGE" --first-parent --pretty='- %s' | head -30 || true)
+          fi
+          [ -n "$NOTES" ] || NOTES="- Rebuild"
+          { echo "NOTES<<EOF_NOTES"; echo "$NOTES"; echo "EOF_NOTES"; } >> "$CM_ENV"
+
+      - name: Xcode version
+        script: |
+          xcodebuild -version
+          xcodebuild -version | grep -q '^Xcode 26' || echo "WARNING: not Xcode 26.x; the iPad's Swift Playgrounds ships the iOS 26 SDK, so check the result still matches."
+
+      - name: Install xcodegen
+        script: command -v xcodegen >/dev/null || brew install xcodegen
+
+      - name: Generate Xcode project
+        script: cd ios-app && xcodegen generate --spec project.yml
+
+      - name: Build (Release, iphoneos, unsigned)
+        script: |
+          set -eo pipefail
+          cd ios-app
+          xcodebuild build \
+            -project MathsMaster.xcodeproj -scheme MathsMaster \
+            -sdk iphoneos -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$CM_BUILD_DIR/dd" -quiet \
+            MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="${BUILD_NUMBER:-1}" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO AD_HOC_CODE_SIGNING_ALLOWED=NO
+
+      - name: Package and verify .ipa
+        script: |
+          set -eu
+          APP="$CM_BUILD_DIR/dd/Build/Products/Release-iphoneos/MathsMaster.app"
+          test -d "$APP" || { echo "missing $APP"; exit 1; }
+          OUT="$CM_BUILD_DIR/ipa"; rm -rf "$OUT"; mkdir -p "$OUT/Payload"
+          cp -R "$APP" "$OUT/Payload/"
+          IPA="$OUT/MathsMaster-v$VERSION.ipa"
+          (cd "$OUT" && zip -qr "$IPA" Payload)
+          LIST=$(unzip -Z1 "$IPA")
+          echo "$LIST" | grep -qx "Payload/MathsMaster.app/MathsMaster" || { echo "ipa lacks executable"; exit 1; }
+          echo "$LIST" | grep -qx "Payload/MathsMaster.app/Info.plist" || { echo "ipa lacks Info.plist"; exit 1; }
+          ! echo "$LIST" | grep -q '\.swift$' || { echo "swift sources leaked into the bundle as resources"; exit 1; }
+          P="$APP/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$P")" = "com.darkinthenight.mathsmaster"
+          /usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$P"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$P"
+          echo "IPA=$IPA" >> "$CM_ENV"
+          echo "SIZE=$(stat -f%z "$IPA")" >> "$CM_ENV"
+          unzip -l "$IPA" | tail -3
+
+      - name: Publish GitHub Release and SideStore feed (only if GH_RELEASE_TOKEN is set)
+        script: |
+          set -eu
+          if [ -z "${GH_RELEASE_TOKEN:-}" ]; then
+            echo "GH_RELEASE_TOKEN not set: skipping publish. Download the .ipa from this build's artifacts."
+            exit 0
+          fi
+          command -v gh >/dev/null || brew install gh
+          export GH_TOKEN="$GH_RELEASE_TOKEN"
+          REPO=DarkInTheNight/MathsMaster
+          printf '## MathsMaster %s\n\n%s\n\nInstall/update: add the SideStore source `https://raw.githubusercontent.com/%s/main/sidestore/apps.json`, then tap Get/Update.\n' \
+            "$VERSION" "$NOTES" "$REPO" > "$CM_BUILD_DIR/notes.md"
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$IPA" --repo "$REPO" --clobber
+            gh release edit "$TAG" --repo "$REPO" --title "MathsMaster $VERSION" --notes-file "$CM_BUILD_DIR/notes.md"
+          else
+            gh release create "$TAG" "$IPA" --repo "$REPO" --target "$(git rev-parse HEAD)" \
+              --title "MathsMaster $VERSION" --notes-file "$CM_BUILD_DIR/notes.md"
+          fi
+          REMOTE=$(gh release view "$TAG" --repo "$REPO" --json assets --jq ".assets[] | select(.name==\"MathsMaster-v$VERSION.ipa\") | .size")
+          test "$REMOTE" = "$SIZE" || { echo "size mismatch: $REMOTE vs $SIZE"; exit 1; }
+
+          cp tools/update-sidestore-feed.py "$CM_BUILD_DIR/update-feed.py"
+          rm -rf "$CM_BUILD_DIR/main"
+          git clone -q --branch main "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" "$CM_BUILD_DIR/main"
+          cd "$CM_BUILD_DIR/main"
+          git config user.name "DarkInTheNight"
+          git config user.email "65918974+DarkInTheNight@users.noreply.github.com"
+          for attempt in 1 2 3 4 5; do
+            python3 -I "$CM_BUILD_DIR/update-feed.py" sidestore/apps.json "$VERSION" "$SIZE" "$NOTES" "$TAG"
+            python3 -c "import json; json.load(open('sidestore/apps.json'))"
+            git add sidestore
+            git commit -qm "SideStore source: MathsMaster $VERSION" || { echo "feed unchanged"; break; }
+            git push origin main && break
+            git pull -q --rebase origin main || git rebase --abort
+            git reset -q --hard origin/main
+          done
+    artifacts:
+      - $CM_BUILD_DIR/ipa/*.ipa
+
+  ci-check:
+    name: CI check (build + Core tests)
+    instance_type: mac_mini_m2
+    max_build_duration: 40
+    environment:
+      xcode: latest
+    # Manual only: start from the Codemagic UI/API when GitHub macOS CI is backed up.
+    scripts:
+      - name: Core unit tests (swift test)
+        script: swift --version && swift test
+      - name: Build app (Release, generic iOS device, unsigned)
+        script: |
+          set -eo pipefail
+          command -v xcodegen >/dev/null || brew install xcodegen
+          cd ios-app && xcodegen generate --spec project.yml
+          xcodebuild build \
+            -project MathsMaster.xcodeproj -scheme MathsMaster \
+            -sdk iphoneos -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$CM_BUILD_DIR/dd" -quiet \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO AD_HOC_CODE_SIGNING_ALLOWED=NO
