@@ -19,6 +19,14 @@
       "screenshotURLs": [],
       "versions": [
         {
+          "version": "0.30",
+          "date": "2026-12-23T18:40:52Z",
+          "localizedDescription": "Fix missing/swallowed inline formulas in Antigravity responses (resolved placeholder collision between math tokens and inline HTML/Markdown tags in RichMathHTML)",
+          "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.30/MathsMaster-v0.30.ipa",
+          "size": 7991160,
+          "minOSVersion": "26.0"
+        },
+        {
           "version": "0.29",
           "date": "2026-12-22T14:01:32Z",
           "localizedDescription": "Fix stray raw HTML tags (<li>, </ul>, <p>, headings, etc.) appearing in Antigravity responses by cleanly converting them to Markdown while preserving LaTeX math inequalities",
@@ -91,11 +99,11 @@
           "minOSVersion": "26.0"
         }
       ],
-      "version": "0.29",
-      "versionDate": "2026-12-22T14:01:32Z",
-      "versionDescription": "Fix stray raw HTML tags (<li>, </ul>, <p>, headings, etc.) appearing in Antigravity responses by cleanly converting them to Markdown while preserving LaTeX math inequalities",
-      "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.29/MathsMaster-v0.29.ipa",
-      "size": 8030694,
+      "version": "0.30",
+      "versionDate": "2026-12-23T18:40:52Z",
+      "versionDescription": "Fix missing/swallowed inline formulas in Antigravity responses (resolved placeholder collision between math tokens and inline HTML/Markdown tags in RichMathHTML)",
+      "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.30/MathsMaster-v0.30.ipa",
+      "size": 7991160,
       "minOSVersion": "26.0",
       "appPermissions": {
         "entitlements": [],
