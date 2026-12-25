@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import shutil
 import logging
 import re
 import tempfile
@@ -32,7 +33,7 @@ from .util import parse_json_payload
 
 log = logging.getLogger("mathsmaster.audio")
 
-MAX_AUDIO_BYTES = 15 * 1024 * 1024
+MAX_AUDIO_BYTES = 75 * 1024 * 1024
 MAX_CONTEXT_HINT_CHARS = 1000
 
 # Maps normalized MIME type -> (file extension, Gemini REST API inlineData mimeType)
@@ -100,7 +101,7 @@ def decode_audio_payload(media_type: str, data: str) -> DecodedAudio:
     compact = re.sub(r"\s+", "", data)
     # Fast upper-bound check before allocating full decoded bytes (base64 expands by ~4/3).
     if len(compact) > (MAX_AUDIO_BYTES * 4 // 3) + 16:
-        raise AudioError(413, "too_large", "decoded audio exceeds 15 MB limit")
+        raise AudioError(413, "too_large", "decoded audio exceeds 75 MB limit")
     try:
         raw = base64.b64decode(compact, validate=True)
     except (binascii.Error, ValueError) as exc:
@@ -108,7 +109,7 @@ def decode_audio_payload(media_type: str, data: str) -> DecodedAudio:
     if not raw:
         raise AudioError(400, "bad_audio", "audio data is empty")
     if len(raw) > MAX_AUDIO_BYTES:
-        raise AudioError(413, "too_large", "decoded audio exceeds 15 MB limit")
+        raise AudioError(413, "too_large", "decoded audio exceeds 75 MB limit")
     ext, gemini_mime = spec
     return DecodedAudio(
         media_type=mt_raw,
@@ -331,6 +332,83 @@ class AudioTranscriber:
         text = _extract_transcript_text(result)
         return lane.provider, lane.model, text
 
+    async def _transcribe_one(self, decoded: DecodedAudio, context_hint: str | None) -> tuple[str, str, str]:
+        """Transcribe a single audio payload. Returns (provider, model, text)."""
+        if self.settings.gemini_api_key.strip():
+            try:
+                model, text = await self._transcribe_gemini(decoded, context_hint)
+                return "gemini", model, text
+            except AudioError as exc:
+                # Fall back to the fast local runner on transient/quota Gemini errors when available.
+                if exc.code in ("gemini_limit", "gemini_error", "timeout") and self.router.available_for("fast"):
+                    log.warning("audio transcribe: Gemini failed (%s); falling back to fast runner", exc.code)
+                else:
+                    raise
+        return await self._transcribe_runner(decoded, context_hint)
+
+    async def _probe_duration(self, path: Path) -> float | None:
+        ffprobe = shutil.which("ffprobe")
+        if not ffprobe or not shutil.which("ffmpeg"):
+            return None
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                ffprobe, "-v", "error", "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1", str(path),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            )
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=60)
+            return float(out.decode().strip()) if proc.returncode == 0 else None
+        except Exception:
+            return None
+
+    async def _split_chunks(self, src: Path, out_dir: Path, seconds: int) -> list[Path]:
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            return []
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                ffmpeg, "-v", "error", "-y", "-i", str(src), "-vn", "-ac", "1", "-ar", "16000",
+                "-f", "segment", "-segment_time", str(seconds), "-reset_timestamps", "1",
+                str(out_dir / "chunk-%04d.wav"),
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            )
+            await asyncio.wait_for(proc.wait(), timeout=max(120, self.settings.audio_timeout_s))
+            if proc.returncode != 0:
+                return []
+        except Exception:
+            return []
+        return sorted(out_dir.glob("chunk-*.wav"))
+
+    async def _transcribe_chunked(self, decoded: DecodedAudio, context_hint: str | None) -> tuple[str, str, str] | None:
+        """Split long audio with ffmpeg and transcribe chunks in order. Returns None to use the direct path."""
+        seconds = max(10, int(self.settings.audio_chunk_seconds))
+        if not shutil.which("ffprobe") or not shutil.which("ffmpeg"):
+            return None
+        with tempfile.TemporaryDirectory(prefix="mm-audio-chunk-") as tmp:
+            root = Path(tmp)
+            src = root / f"source{decoded.ext}"
+            await asyncio.to_thread(src.write_bytes, decoded.raw)
+            duration = await self._probe_duration(src)
+            if duration is None or duration <= seconds + 1:
+                return None
+            out_dir = root / "chunks"
+            out_dir.mkdir()
+            chunks = await self._split_chunks(src, out_dir, seconds)
+            if len(chunks) < 2:
+                return None
+            await asyncio.to_thread(src.unlink)
+            gate = asyncio.Semaphore(max(1, self.settings.fast_concurrency))
+
+            async def one(path: Path) -> tuple[str, str, str]:
+                raw = await asyncio.to_thread(path.read_bytes)
+                d = DecodedAudio("audio/wav", ".wav", "audio/wav", raw, base64.b64encode(raw).decode())
+                async with gate:
+                    return await self._transcribe_one(d, context_hint)
+
+            results = await asyncio.gather(*(one(c) for c in chunks))
+        texts = [r[2].strip() for r in results if r[2].strip()]
+        return results[0][0], results[0][1], " ".join(texts)
+
     async def transcribe(
         self,
         *,
@@ -341,23 +419,13 @@ class AudioTranscriber:
         decoded = await asyncio.to_thread(decode_audio_payload, media_type, data)
         started = time.monotonic()
 
-        if self.settings.gemini_api_key.strip():
-            try:
-                model, text = await self._transcribe_gemini(decoded, context_hint)
-                return {
-                    "provider": "gemini",
-                    "model": model,
-                    "durationMs": int((time.monotonic() - started) * 1000),
-                    "text": text,
-                }
-            except AudioError as exc:
-                # Fall back to the fast local runner on transient/quota Gemini errors when available.
-                if exc.code in ("gemini_limit", "gemini_error", "timeout") and self.router.available_for("fast"):
-                    log.warning("audio transcribe: Gemini failed (%s); falling back to fast runner", exc.code)
-                else:
-                    raise
-
-        provider, model, text = await self._transcribe_runner(decoded, context_hint)
+        triple = None
+        # Fast path: tiny payloads (well under 120 s of compressed speech) never need probing.
+        if len(decoded.raw) > 256 * 1024:
+            triple = await self._transcribe_chunked(decoded, context_hint)
+        if triple is None:
+            triple = await self._transcribe_one(decoded, context_hint)
+        provider, model, text = triple
         return {
             "provider": provider,
             "model": model,
