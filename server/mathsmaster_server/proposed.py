@@ -16,7 +16,7 @@ CARD_FORMAT_RULES = (
 PROPOSED_CARDS_INSTRUCTION = (
     "Only if the student asks to create/add a flashcard (e.g. 'add a flashcard about this', 'make a card for that "
     "lemma'), include a `proposed_cards` array of Anki-HTML+MathJax cards "
-    '`[{"front": "...", "back": "...", "tags": ["..."], "source_ref": "..."}]` (`source_ref` = where it came from, or null). '
+    '`[{"front": "...", "back": "...", "tags": ["..."], "source_ref": "...", "course_order": 12}]` (`source_ref` = where it came from, or null; `course_order` = optional 1-indexed position in the course deck, only when the student asks for a specific place). '
     "Otherwise omit `proposed_cards` or return `[]`. " + CARD_FORMAT_RULES
 )
 
@@ -27,6 +27,7 @@ _CARD_ITEM = {
         "back": {"type": "string"},
         "tags": {"type": "array", "items": {"type": "string"}},
         "source_ref": {"type": ["string", "null"]},
+        "course_order": {"type": ["integer", "null"], "minimum": 1},
     },
     "required": ["front", "back"],
 }
@@ -38,6 +39,15 @@ def with_proposed_cards(schema: dict) -> dict:
     out = dict(schema)
     out["properties"] = {**schema["properties"], "proposed_cards": PROPOSED_CARDS_PROP}
     return out
+
+
+def pos_int(v: Any) -> int | None:
+    """Positive int (integral floats accepted, clamped to >= 1) or None."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    return max(1, v) if isinstance(v, int) else None
 
 
 def _s(v: Any, limit: int = 4000) -> str:
@@ -71,7 +81,11 @@ def normalize_proposed_cards(raw: Any, existing_fronts: list[str] | None = None,
             continue
         seen.add(key)
         ref = _s(item.get("source_ref"), 300) or None
-        out.append({"front": front, "back": back, "tags": _tags(item.get("tags")), "source_ref": ref})
+        card = {"front": front, "back": back, "tags": _tags(item.get("tags")), "source_ref": ref}
+        order = pos_int(item.get("course_order"))
+        if order is not None:
+            card["course_order"] = order
+        out.append(card)
         if len(out) >= limit:
             break
     return out

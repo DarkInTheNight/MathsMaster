@@ -161,3 +161,75 @@ def test_evaluate_practice_proposed_cards(client, auth, fake_runner):
         "courseName": "LA", "questionMarkdown": "Q", "targetWeaknessIds": [], "attemptText": "my answer; add a card for the lemma"})
     assert r.status_code == 200, r.text
     assert r.json()["proposed_cards"] == [{"front": "F", "back": "B", "tags": [], "source_ref": None}]
+
+
+def test_deck_chat_reorder_and_placement(client, auth, fake_runner):
+    seen = {}
+
+    def handler(req):
+        seen["prompt"] = req.prompt
+        return out({"reply": "Done", "proposed_new_cards": [
+            {"front": "Cauchy-Schwarz?", "back": "x", "course_order": 0, "insert_after_card_id": "c2"},
+            {"front": "Other", "back": "y", "course_order": 5, "insert_after_card_id": "ghost"},
+        ], "proposed_reorder": {"summary": "Move", "moves": [
+            {"card_id": "c1", "course_order": 3, "reason": "after defn"},
+            {"card_id": "ghost", "course_order": 2, "reason": "bad"},
+            {"card_id": "c2", "course_order": -4, "reason": "clamped"},
+            {"card_id": "c2", "course_order": 9, "reason": "dup"},
+            {"card_id": "c1", "course_order": "x"}]}})
+    fake_runner.handler = handler
+    cards = [{"id": "c1", "front": "a", "back": "b", "course_order": 1}, {"id": "c2", "front": "c", "back": "d", "course_order": 2}]
+    r = client.post("/v1/cards/deck-chat", headers=auth, json={
+        "messages": [{"role": "user", "content": "move c1"}], "cards": cards, "today": "2026-12-25"})
+    assert r.status_code == 200, r.text
+    b = r.json()
+    n = b["proposed_new_cards"]
+    assert n[0]["course_order"] == 1 and n[0]["insert_after_card_id"] == "c2"
+    assert n[1]["course_order"] == 5 and n[1]["insert_after_card_id"] is None
+    assert [m["card_id"] for m in b["proposed_reorder"]["moves"]] == ["c1", "c2"]
+    assert b["proposed_reorder"]["moves"][1]["course_order"] == 1
+    assert "proposed_reorder" in seen["prompt"] and "#1" in seen["prompt"]
+
+
+def test_deck_chat_reorder_omitted_when_empty(client, auth, fake_runner):
+    fake_runner.handler = lambda req: out({"reply": "ok", "proposed_reorder": {"summary": "s", "moves": [
+        {"card_id": "nope", "course_order": 1}]}})
+    r = client.post("/v1/cards/deck-chat", headers=auth, json={
+        "messages": [{"role": "user", "content": "hi"}], "cards": [], "today": "2026-12-25"})
+    assert r.status_code == 200 and r.json()["proposed_reorder"] is None
+
+
+def test_deck_chat_reorder_and_placement(client, auth, fake_runner):
+    seen = {}
+
+    def handler(req):
+        seen["prompt"] = req.prompt
+        return out({"reply": "Done", "proposed_new_cards": [
+            {"front": "Cauchy-Schwarz?", "back": "x", "course_order": 0, "insert_after_card_id": "c2"},
+            {"front": "Other", "back": "y", "course_order": 5, "insert_after_card_id": "ghost"},
+        ], "proposed_reorder": {"summary": "Move", "moves": [
+            {"card_id": "c1", "course_order": 3, "reason": "after defn"},
+            {"card_id": "ghost", "course_order": 2, "reason": "bad"},
+            {"card_id": "c2", "course_order": -4, "reason": "clamped"},
+            {"card_id": "c2", "course_order": 9, "reason": "dup"},
+            {"card_id": "c1", "course_order": "x"}]}})
+    fake_runner.handler = handler
+    cards = [{"id": "c1", "front": "a", "back": "b", "course_order": 1}, {"id": "c2", "front": "c", "back": "d", "course_order": 2}]
+    r = client.post("/v1/cards/deck-chat", headers=auth, json={
+        "messages": [{"role": "user", "content": "move c1"}], "cards": cards, "today": "2026-12-25"})
+    assert r.status_code == 200, r.text
+    b = r.json()
+    n = b["proposed_new_cards"]
+    assert n[0]["course_order"] == 1 and n[0]["insert_after_card_id"] == "c2"
+    assert n[1]["course_order"] == 5 and n[1]["insert_after_card_id"] is None
+    assert [m["card_id"] for m in b["proposed_reorder"]["moves"]] == ["c1", "c2"]
+    assert b["proposed_reorder"]["moves"][1]["course_order"] == 1
+    assert "proposed_reorder" in seen["prompt"] and "#1" in seen["prompt"]
+
+
+def test_deck_chat_reorder_omitted_when_empty(client, auth, fake_runner):
+    fake_runner.handler = lambda req: out({"reply": "ok", "proposed_reorder": {"summary": "s", "moves": [
+        {"card_id": "nope", "course_order": 1}]}})
+    r = client.post("/v1/cards/deck-chat", headers=auth, json={
+        "messages": [{"role": "user", "content": "hi"}], "cards": [], "today": "2026-12-25"})
+    assert r.status_code == 200 and r.json()["proposed_reorder"] is None

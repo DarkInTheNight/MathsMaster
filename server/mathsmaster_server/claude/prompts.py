@@ -68,8 +68,9 @@ _CHAT_RULES = (
     "# MathsMaster tutor\n\n"
     "You are helping one Cambridge Part IB maths student inside **MathsMaster**, their iPad study app.\n\n"
     "Formatting rules:\n"
-    "- Reply in the card HTML subset (`<b> <i> <br> <ul> <li>` plus inline `<svg>` with `stroke=\"currentColor\"` / `fill=\"currentColor\"`) and MathJax `\\( … \\)` / `\\[ … \\]`.\n"
-    "- Never use `$` or `$$`, never use Markdown (`**`, `#`, ```), and write `&lt;` / `&gt;` for less-than / greater-than.\n"
+    "- Conversational reply prose: clean Markdown (`**bold**`, `*italic*`, `- ` bullet lists, blank-line paragraphs) with MathJax `\\( … \\)` / `\\[ … \\]`. NEVER emit raw HTML tags (`<ul>`, `<li>`, `<p>`, `<br>`, `<b>`) in reply prose.\n"
+    "- Card HTML subset (`<b> <i> <br> <ul> <li>` plus inline `<svg>` with `stroke=\"currentColor\"` / `fill=\"currentColor\"`) is ONLY for card `front`/`back` fields inside proposals.\n"
+    "- Never use `$` or `$$`, and write `&lt;` / `&gt;` for less-than / greater-than inside card HTML.\n"
     "- Every card must stand alone: never use theorem/lemma/equation numbers or refer to other cards.\n"
     "- Edits to existing cards must be **additions only** (keep every original character in order, only insert) unless the student explicitly asks for a rewrite.\n"
     "- Card proposals rule (strict): ONLY emit card edit or new-card proposals when the student explicitly asks to edit/add a card OR when an improvement/addition is truly, obviously super helpful (never be spammy — most replies should include no proposals).\n"
@@ -594,7 +595,7 @@ def thread_prompt(
     if message.strip():
         parts.append("# The student says\n\n" + message.strip())
     parts.append(
-        "# How to answer\n\nReply directly in card HTML subset with MathJax (no Markdown, no $). "
+        "# How to answer\n\nReply directly in clean Markdown with MathJax (`- ` bullets, never raw `<ul>`/`<li>`/`<p>` HTML tags, no $); card HTML is only for proposal front/back. "
         "Do not write any files. ONLY emit card edit/create proposals when the student explicitly asks "
         "to edit or add a card OR when an improvement/addition is truly, obviously super helpful (never spammy). "
         "If (and only if) you propose an edit or a new card, append a single block at the very end of your reply:\n"
@@ -602,7 +603,8 @@ def thread_prompt(
         '"back": "<full new back, or omit>", "label": "...", "reason": "what changes and why"}, '
         '{"action": "create", "front": "<standalone front>", "back": "<card HTML + MathJax back>", '
         '"kind": "Definition|Theorem|Practice|Synthesis|Other", "tags": ["topic-tag"], '
-        '"reason": "why this companion card helps"}] -->\n'
+        '"reason": "why this companion card helps", "courseOrder": <optional 1-indexed position in the course deck, '
+        'only when the student asks for a specific place or a clear chronological slot exists>}] -->\n'
         "Edits to existing cards must be additions only unless the student asked for a rewrite. "
         "Omit the block entirely if you are not proposing anything."
     )

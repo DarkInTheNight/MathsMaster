@@ -13,7 +13,7 @@ from pathlib import Path
 import tempfile
 from typing import Any
 
-from .proposed import CARD_FORMAT_RULES, _fold, _s, normalize_proposed_cards
+from .proposed import CARD_FORMAT_RULES, _fold, _s, normalize_proposed_cards, pos_int
 from .study import StudyAssistant, StudyError, _compact_front
 
 MAX_SHEET_QUESTIONS = 60
@@ -91,8 +91,18 @@ DECK_SCHEMA = {
             "type": "object",
             "properties": {"front": {"type": "string"}, "back": {"type": "string"},
                            "tags": {"type": "array", "items": {"type": "string"}},
-                           "lecture_number": {"type": ["integer", "null"]}},
+                           "lecture_number": {"type": ["integer", "null"]},
+                           "course_order": {"type": ["integer", "null"], "minimum": 1},
+                           "insert_after_card_id": {"type": ["string", "null"]}},
             "required": ["front", "back"]}},
+        "proposed_reorder": {"type": "object", "properties": {
+            "summary": {"type": "string"},
+            "moves": {"type": "array", "items": {
+                "type": "object",
+                "properties": {"card_id": {"type": "string"}, "course_order": {"type": "integer", "minimum": 1},
+                               "reason": {"type": "string"}},
+                "required": ["card_id", "course_order"]}}},
+            "required": ["summary", "moves"]},
         "proposed_edits": {"type": "array", "items": {
             "type": "object",
             "properties": {"card_id": {"type": "string"}, "new_front": {"type": "string"},
@@ -119,6 +129,8 @@ def format_catalog(cards: list[dict]) -> str:
     """Compact card catalogue; large decks are summarised per lecture so the prompt stays fast."""
     def line(c: dict, front_len: int) -> str:
         bits = [f"id={c['id']}"]
+        if c.get("course_order") is not None:
+            bits.append(f"#{c['course_order']}")
         if c.get("lecture_number") is not None:
             bits.append(f"L{c['lecture_number']}")
         if c.get("due_date"):
@@ -154,7 +166,14 @@ def deck_prompt(course_name: str | None, messages: list[dict], cards: list[dict]
         "(clean Markdown + MathJax `\\( \\)`, never `$`, NEVER raw HTML tags in `reply`; HTML is only for card front/back). You NEVER change cards yourself: you only PROPOSE, and the "
         "student approves each proposal with one tap. Include a proposal field ONLY when requested or clearly useful.\n\n"
         "- `proposed_new_cards`: when asked to add cards. Never touches existing cards. Optional `lecture_number`, "
-        "1-4 short lowercase `tags`. " + CARD_FORMAT_RULES + "\n"
+        "1-4 short lowercase `tags`. You CAN place a new card at an exact position: set `course_order` (1-indexed, the "
+        "`#N` shown in the catalogue; later cards shift down) or `insert_after_card_id` (exact id from the catalogue) "
+        "whenever the student asks (\"put it after card 14\") or a clear chronological slot exists in the course "
+        "(e.g. right after the card for the prerequisite definition). Never claim you cannot set a card's position. " + CARD_FORMAT_RULES + "\n"
+        "- `proposed_reorder`: when asked to reorder, move, sort or renumber existing cards (or to place an existing "
+        "card at a position). `{\"summary\": \"...\", \"moves\": [{\"card_id\": \"<exact id>\", \"course_order\": <1-indexed "
+        "target position>, \"reason\": \"...\"}]}`. Moves never change card text or review history; the app renumbers the "
+        "deck to a contiguous 1..N. Only move cards that need moving.\n"
         "- `proposed_edits`: ONLY when asked to edit/improve existing cards. Use the exact `card_id` from the catalogue "
         "and give the full replacement `new_front` / `new_back` plus a short `reason`.\n"
         "- `proposed_schedule`: when asked to reschedule, prepare for an exam/supervision date, repeat lectures N times "
@@ -168,6 +187,7 @@ def deck_prompt(course_name: str | None, messages: list[dict], cards: list[dict]
         f"Card catalogue ({len(cards)} cards):\n{format_catalog(cards)}",
         f"Conversation:\n{convo}",
         'Return ONLY JSON: {"reply": "...", "proposed_new_cards": [...], "proposed_edits": [...], '
+        '"proposed_reorder": {"summary": "...", "moves": [...]}, '
         '"proposed_schedule": {"summary": "...", "actions": [...]}} (omit empty proposals).',
     ])
 
@@ -189,8 +209,26 @@ def normalize_deck_response(payload: dict, cards: list[dict]) -> dict:
     for c in normalize_proposed_cards(payload.get("proposed_new_cards")):
         raw = next((r for r in payload["proposed_new_cards"] if isinstance(r, dict) and _s(r.get("front")) == c["front"]), {})
         ln = raw.get("lecture_number")
+        after = raw.get("insert_after_card_id")
         new_cards.append({"front": c["front"], "back": c["back"], "tags": c["tags"],
-                          "lecture_number": ln if isinstance(ln, int) and not isinstance(ln, bool) and ln > 0 else None})
+                          "lecture_number": ln if isinstance(ln, int) and not isinstance(ln, bool) and ln > 0 else None,
+                          "course_order": c.get("course_order"),
+                          "insert_after_card_id": after if isinstance(after, str) and after in by_id else None})
+
+    reorder = None
+    rp = payload.get("proposed_reorder")
+    if isinstance(rp, dict):
+        moves, seen_m = [], set()
+        for m in rp.get("moves") if isinstance(rp.get("moves"), list) else []:
+            if not isinstance(m, dict):
+                continue
+            cid, pos = m.get("card_id"), pos_int(m.get("course_order"))
+            if not isinstance(cid, str) or cid not in by_id or cid in seen_m or pos is None:
+                continue
+            seen_m.add(cid)
+            moves.append({"card_id": cid, "course_order": pos, "reason": _s(m.get("reason"), 300)})
+        if moves:
+            reorder = {"summary": _s(rp.get("summary"), 400) or f"Move {len(moves)} cards", "moves": moves}
 
     edits, seen = [], set()
     for e in payload.get("proposed_edits") if isinstance(payload.get("proposed_edits"), list) else []:
@@ -232,7 +270,8 @@ def normalize_deck_response(payload: dict, cards: list[dict]) -> dict:
         if actions:
             schedule = {"summary": _s(sp.get("summary"), 400) or f"{len(actions)} schedule changes", "actions": actions}
 
-    return {"reply": reply, "proposed_new_cards": new_cards, "proposed_edits": edits, "proposed_schedule": schedule}
+    return {"reply": reply, "proposed_new_cards": new_cards, "proposed_edits": edits, "proposed_schedule": schedule,
+            "proposed_reorder": reorder}
 
 
 # ------------------------------------------------------------------ assistant
