@@ -75,7 +75,7 @@ struct V031Tests {
         let other = deck(2)
         let n = fresh("NEW", d[0].courseID)
         let changed = CourseOrder.insert([.init(card: n, order: 2, insertAfter: nil)], into: d + other, courseID: n.courseID)
-        #expect(fronts(d, applying: changed) == ["card 1", "NEW", "card 2", "card 3"])
+        #expect(fronts(d, applying: changed) == ["card 1", "NEW", "card 3", "card 2"])  // card 2 carried #7, so it sorts after card 3
         #expect(!changed.contains { $0.courseID == other[0].courseID })
     }
 
