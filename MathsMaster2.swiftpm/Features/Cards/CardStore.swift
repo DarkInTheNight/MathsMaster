@@ -548,6 +548,20 @@ final class CardStore {
         return changed.count
     }
 
+    /// Adds approved new cards at their requested slots and renumbers the deck 1…N. Existing cards only get a new number.
+    func addPlacedCards(_ placed: [CourseOrder.Placement], courseID: UUID) async {
+        guard !placed.isEmpty else { return }
+        await saveMany(CourseOrder.insert(placed, into: cards, courseID: courseID))
+    }
+
+    /// Applies an approved `proposed_reorder`. Returns how many cards changed number. Review history is never touched.
+    @discardableResult
+    func applyDeckReorder(_ reorder: VPSProposedReorder) async -> Int {
+        let changed = DeckAssistant.applyReorder(reorder, cards: cards)
+        if !changed.isEmpty { await saveMany(changed) }
+        return changed.count
+    }
+
     /// Resumes every paused card in `courseID` (nil = all courses).
     @discardableResult
     func resumePausedCards(in courseID: UUID?) async -> Int {

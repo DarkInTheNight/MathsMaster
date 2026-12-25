@@ -773,7 +773,8 @@ public enum RichMathHTML {
                         break
                     }
                     if next.hasPrefix("  ") || next.hasPrefix("\t") {
-                        itemParts.append(parseInlineMarkdown(nextTrim))
+                        let part = parseInlineMarkdown(nextTrim)
+                        if !part.isEmpty { itemParts.append(part) }
                         i += 1
                     } else {
                         break
@@ -873,6 +874,9 @@ public enum RichMathHTML {
     ]
 
     private static func parseInlineMarkdown(_ text: String) -> String {
+        // 0. Block-level tags that reach here (e.g. an indented `<ul>` continuation line under a list item)
+        //    must never be shown literally: turn them into plain structure. Math is already protected.
+        let text = stripStrayBlockTags(text)
         // 1. Protect safe inline HTML tags so we can escape stray `<` / `>` safely.
         var tagStore = PlaceholderStore(tag: "TG")
         var s = protectSafeInlineTags(text, store: &tagStore)
@@ -902,6 +906,24 @@ public enum RichMathHTML {
         s = replaceRegex(s, pattern: #"~~([^~\n]+?)~~"#) { "<del>\($0[1])</del>" }
 
         return tagStore.restore(s)
+    }
+
+    /// Removes list/paragraph/heading/table wrapper tags (any case, whitespace, attributes) that survived into inline text.
+    /// `<li>` becomes a bullet, closing/opening wrappers a line break or nothing. Only real tag shapes match,
+    /// so prose like `a < b` is untouched.
+    static func stripStrayBlockTags(_ text: String) -> String {
+        guard text.contains("<") else { return text }
+        var s = text
+        func sub(_ pattern: String, _ template: String) {
+            guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return }
+            s = re.stringByReplacingMatches(in: s, range: NSRange(location: 0, length: (s as NSString).length), withTemplate: template)
+        }
+        sub(#"<\s*li\b[^>]*>"#, "• ")
+        sub(#"<\s*/\s*li\s*>"#, "<br>")
+        sub(#"<\s*/?\s*(ul|ol|p|div|table|thead|tbody|tr|td|th|blockquote|h[1-6])\b[^>]*>"#, " ")
+        s = s.trimmingCharacters(in: .whitespaces)
+        while s.hasSuffix("<br>") { s = String(s.dropLast(4)).trimmingCharacters(in: .whitespaces) }
+        return s
     }
 
     private static func protectSafeInlineTags(_ text: String, store: inout PlaceholderStore) -> String {

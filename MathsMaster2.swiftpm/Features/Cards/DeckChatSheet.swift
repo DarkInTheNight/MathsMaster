@@ -120,13 +120,16 @@ struct DeckChatSheet: View {
                 if let r = turn.response {
                     if !r.proposedNewCards.isEmpty {
                         ProposedCardsPanel(
-                            proposals: r.proposedNewCards.map { VPSProposedCard(front: $0.front, back: $0.back, tags: $0.tags) },
+                            proposals: r.proposedNewCards.map { VPSProposedCard(front: $0.front, back: $0.back, tags: $0.tags, courseOrder: $0.courseOrder, insertAfterCardID: $0.insertAfterCardID) },
                             defaultCourseID: course?.id, sourceTag: nil,
                             lectures: r.proposedNewCards.map { $0.lectureNumber }, countedButton: true
                         )
                     }
                     if !r.proposedEdits.isEmpty {
                         EditsProposalView(edits: r.proposedEdits)
+                    }
+                    if let reorder = r.proposedReorder {
+                        ReorderProposalView(reorder: reorder)
                     }
                     if let schedule = r.proposedSchedule {
                         ScheduleProposalView(schedule: schedule)
@@ -237,6 +240,84 @@ private struct EditsProposalView: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}
+
+// MARK: Reorder preview (v0.31)
+
+private struct ReorderProposalView: View {
+    let reorder: VPSProposedReorder
+    @Environment(CardStore.self) private var store
+    @State private var skipped: Set<Int> = []
+    @State private var outcome: String?
+
+    private func card(_ id: String) -> Card? {
+        store.cards(in: nil).first { $0.id.uuidString.lowercased() == id.lowercased() }
+    }
+    /// Only moves that point at a real card are shown and applied.
+    private var rows: [(index: Int, move: VPSProposedCardMove, card: Card)] {
+        reorder.moves.enumerated().compactMap { i, m in card(m.cardID).map { (i, m, $0) } }
+    }
+    private var chosen: [VPSProposedCardMove] { rows.filter { !skipped.contains($0.index) }.map(\.move) }
+
+    private static func preview(_ front: String) -> String {
+        let flat = front.replacingOccurrences(of: "\n", with: " ")
+        return flat.count > 70 ? String(flat.prefix(70)) + "…" : flat
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.up.arrow.down.circle").foregroundStyle(Theme.accent)
+                Text(reorder.summary.isEmpty ? "Reorder cards" : reorder.summary).font(.subheadline.weight(.semibold))
+                Spacer()
+                Button(skipped.isEmpty ? "Deselect all" : "Select all") {
+                    skipped = skipped.isEmpty ? Set(rows.map(\.index)) : []
+                }
+                .font(.caption.weight(.semibold))
+            }
+            ForEach(rows, id: \.index) { row in
+                HStack(alignment: .top, spacing: 10) {
+                    Button {
+                        if skipped.contains(row.index) { skipped.remove(row.index) } else { skipped.insert(row.index) }
+                    } label: {
+                        Image(systemName: skipped.contains(row.index) ? "circle" : "checkmark.circle.fill")
+                            .foregroundStyle(skipped.contains(row.index) ? Theme.ink2 : Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(row.card.courseOrder.map { "#\($0)" } ?? "—") → #\(row.move.courseOrder) · \(Self.preview(row.card.front))")
+                            .font(.caption.weight(.semibold)).lineLimit(2)
+                        if !row.move.reason.isEmpty {
+                            Text(row.move.reason).font(.caption2).foregroundStyle(Theme.ink2)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(8)
+                .background(Theme.background, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .opacity(skipped.contains(row.index) ? 0.5 : 1)
+            }
+            Text("Only card numbers change; wording and review history stay exactly as they are. The rest of the deck renumbers 1…N.")
+                .font(.caption).foregroundStyle(Theme.ink2)
+            if let outcome {
+                Label(outcome, systemImage: "checkmark.seal.fill").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.good)
+            } else {
+                Button {
+                    let moves = chosen
+                    Task {
+                        let n = await store.applyDeckReorder(VPSProposedReorder(summary: reorder.summary, moves: moves))
+                        outcome = n == 0 ? "Nothing to change." : "Reordered: \(n) card number\(n == 1 ? "" : "s") updated."
+                    }
+                } label: {
+                    Label("Apply Order", systemImage: "checkmark.circle.fill").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(chosen.isEmpty)
+            }
+        }
+        .padding(14)
+        .background(Theme.accentSoft.opacity(0.6), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
 

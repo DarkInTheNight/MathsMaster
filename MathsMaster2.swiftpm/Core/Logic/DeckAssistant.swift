@@ -36,8 +36,17 @@ enum DeckAssistant {
     /// (sequential after the course's last card); existing cards are never touched. Cards whose front already exists are dropped.
     static func makeCards(courseID: UUID, proposals: [(front: String, back: String, tags: [String], lecture: Int?)],
                           existing: [Card], extraTags: [String] = [], now: Date = Date()) -> [Card] {
+        makePlacedCards(courseID: courseID,
+                        proposals: proposals.map { (front: $0.front, back: $0.back, tags: $0.tags, lecture: $0.lecture, courseOrder: nil, insertAfter: nil) },
+                        existing: existing, extraTags: extraTags, now: now).map(\.card)
+    }
+
+    /// Like `makeCards`, but keeps each card's requested slot (`course_order` / `insert_after_card_id`) for `CourseOrder.insert`.
+    static func makePlacedCards(courseID: UUID,
+                                proposals: [(front: String, back: String, tags: [String], lecture: Int?, courseOrder: Int?, insertAfter: String?)],
+                                existing: [Card], extraTags: [String] = [], now: Date = Date()) -> [CourseOrder.Placement] {
         var seen = Set(existing.filter { !$0.isDeleted }.map { InboxLogic.fingerprint(front: $0.front) })
-        var out: [Card] = []
+        var out: [CourseOrder.Placement] = []
         for p in proposals {
             let front = p.front.trimmingCharacters(in: .whitespacesAndNewlines)
             let back = p.back.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -50,9 +59,17 @@ enum DeckAssistant {
                 if !clean.isEmpty, !tags.contains(clean) { tags.append(clean) }
             }
             card.tags = tags
-            out.append(card)
+            out.append(CourseOrder.Placement(card: card, order: p.courseOrder.flatMap { $0 >= 1 ? $0 : nil }, insertAfter: p.insertAfter))
         }
         return out
+    }
+
+    // MARK: Reordering (v0.31)
+
+    /// The cards whose `courseOrder` changes when `reorder` is applied (already renumbered 1…N per course).
+    /// Text, tags and review history are untouched.
+    static func applyReorder(_ reorder: VPSProposedReorder, cards: [Card]) -> [Card] {
+        CourseOrder.move(reorder.moves.map { (cardID: $0.cardID, order: $0.courseOrder) }, in: cards)
     }
 
     // MARK: Edits

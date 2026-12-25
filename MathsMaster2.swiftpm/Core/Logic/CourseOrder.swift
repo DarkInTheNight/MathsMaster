@@ -54,4 +54,90 @@ enum CourseOrder {
             return a.offset < b.offset
         }.map(\.element)
     }
+
+    // MARK: v0.31 placement & reordering (never touches text or review history)
+
+    /// A new card plus where it should land. `insertAfter` (a card id) wins over `order` (1-indexed).
+    struct Placement {
+        var card: Card
+        var order: Int?
+        var insertAfter: String?
+    }
+
+    /// Live cards of `courseID` as an ordered list (un-numbered last, ties by creation then array position).
+    private static func sequence(_ cards: [Card], courseID: UUID) -> [Card] {
+        cards.enumerated().filter { $0.element.courseID == courseID && !$0.element.isDeleted }
+            .sorted { a, b in
+                let oa = a.element.courseOrder ?? Int.max, ob = b.element.courseOrder ?? Int.max
+                if oa != ob { return oa < ob }
+                if a.element.createdAt != b.element.createdAt { return a.element.createdAt < b.element.createdAt }
+                return a.offset < b.offset
+            }.map(\.element)
+    }
+
+    /// Renumbers `seq` 1…N and returns only cards whose number changed (or that are in `alwaysInclude`).
+    private static func renumbered(_ seq: [Card], alwaysInclude: Set<UUID> = []) -> [Card] {
+        var out: [Card] = []
+        for (i, c) in seq.enumerated() {
+            var c = c
+            if c.courseOrder != i + 1 || alwaysInclude.contains(c.id) {
+                c.courseOrder = i + 1
+                out.append(c)
+            }
+        }
+        return out
+    }
+
+    /// Places new cards at their requested slots (or after an anchor card, or at the end) and renumbers the deck 1…N.
+    /// Returns the new cards plus every existing card whose number shifted. Existing cards are otherwise unchanged.
+    static func insert(_ placements: [Placement], into existing: [Card], courseID: UUID) -> [Card] {
+        var seq = sequence(existing, courseID: courseID)
+        let newIDs = Set(placements.map(\.card.id))
+        // Slot-numbered cards go in ascending order so each lands exactly at its requested number; anchored/appended keep batch order.
+        let slotted = placements.enumerated().filter { $0.element.insertAfter == nil && $0.element.order != nil }
+            .sorted { ($0.element.order!, $0.offset) < ($1.element.order!, $1.offset) }.map(\.element)
+        let others = placements.filter { $0.insertAfter != nil || $0.order == nil }
+        for p in slotted + others {
+            var card = p.card
+            card.courseID = courseID
+            let idx: Int
+            if let anchor = p.insertAfter?.lowercased(),
+               let at = seq.firstIndex(where: { $0.id.uuidString.lowercased() == anchor }) {
+                idx = at + 1
+            } else if let order = p.order {
+                idx = min(max(order - 1, 0), seq.count)
+            } else {
+                idx = seq.count
+            }
+            seq.insert(card, at: idx)
+        }
+        return renumbered(seq, alwaysInclude: newIDs)
+    }
+
+    /// Moves each card to its requested 1-indexed slot (clamped to 1…N), keeping unmoved cards in their relative order,
+    /// and renumbers each affected course 1…N. Unknown/deleted ids and repeats of the same card are ignored.
+    /// Returns only the cards whose `courseOrder` changed.
+    static func move(_ moves: [(cardID: String, order: Int)], in cards: [Card]) -> [Card] {
+        let byID = Dictionary(cards.filter { !$0.isDeleted }.map { ($0.id.uuidString.lowercased(), $0) }, uniquingKeysWith: { a, _ in a })
+        var seenIDs = Set<String>()
+        var perCourse: [UUID: [(id: UUID, order: Int, offset: Int)]] = [:]
+        for (offset, m) in moves.enumerated() {
+            let key = m.cardID.lowercased()
+            guard let card = byID[key], seenIDs.insert(key).inserted else { continue }
+            perCourse[card.courseID, default: []].append((card.id, m.order, offset))
+        }
+        var changed: [Card] = []
+        for (courseID, courseMoves) in perCourse {
+            var seq = sequence(cards, courseID: courseID)
+            let movedIDs = Set(courseMoves.map(\.id))
+            let movedCards = Dictionary(uniqueKeysWithValues: seq.filter { movedIDs.contains($0.id) }.map { ($0.id, $0) })
+            seq.removeAll { movedIDs.contains($0.id) }
+            for m in courseMoves.sorted(by: { ($0.order, $0.offset) < ($1.order, $1.offset) }) {
+                guard let card = movedCards[m.id] else { continue }
+                seq.insert(card, at: min(max(m.order - 1, 0), seq.count))
+            }
+            changed += renumbered(seq)
+        }
+        return changed
+    }
 }
