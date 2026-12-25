@@ -70,7 +70,8 @@ class Settings:
     # When empty (default, $0-extra), voice transcription uses the fast `agy` runner.
     gemini_api_key: str = ""
     gemini_transcribe_model: str = "gemini-2.5-flash"
-    audio_timeout_s: int = 45
+    audio_timeout_s: int = 180
+    audio_chunk_seconds: int = 120
 
     # Instant Google Calendar push sync (see gcal.py): apps_script and/or service_account
     gcal_webhook_url: str = ""
@@ -174,7 +175,8 @@ class Settings:
             fast_runner=_runner_choice("MM_FAST_RUNNER", "auto"),
             gemini_api_key=_str("MM_GEMINI_API_KEY", ""),
             gemini_transcribe_model=_str("MM_GEMINI_TRANSCRIBE_MODEL", "gemini-2.5-flash"),
-            audio_timeout_s=_int("MM_AUDIO_TIMEOUT_S", 45),
+            audio_timeout_s=_int("MM_AUDIO_TIMEOUT_S", 180),
+            audio_chunk_seconds=max(10, _int("MM_AUDIO_CHUNK_SECONDS", 120)),
             gcal_webhook_url=_str("MM_GCAL_WEBHOOK_URL", ""),
             gcal_webhook_secret=_str("MM_GCAL_WEBHOOK_SECRET", ""),
             gcal_calendar_name=_str("MM_GCAL_CALENDAR_NAME", "MathsMaster Supervisions"),

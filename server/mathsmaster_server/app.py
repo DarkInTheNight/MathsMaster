@@ -115,6 +115,9 @@ class JsonBodyLimitMiddleware:
             return
 
         limit = int(self.get_limit())
+        if method == "POST" and path == "/v1/audio/transcribe":
+            from .audio import MAX_AUDIO_BYTES
+            limit = max(limit, MAX_AUDIO_BYTES * 4 // 3 + 1024 * 1024)
         for key, value in scope.get("headers") or ():
             if key.lower() == b"content-length":
                 try:
@@ -402,7 +405,7 @@ class DocExtractOutlineIn(BaseModel):
 
 class AudioTranscribeIn(BaseModel):
     mediaType: str = Field(..., description="audio/m4a, audio/mp4, audio/wav, or audio/webm")
-    data: str = Field(..., description="Base64-encoded audio payload (≤ 15 MB decoded)")
+    data: str = Field(..., description="Base64-encoded audio payload (≤ 75 MB decoded)")
     contextHint: Optional[str] = Field(None, max_length=1000, description="Optional domain hint (e.g. course name, schedule, search)")
 
 
