@@ -19,6 +19,14 @@
       "screenshotURLs": [],
       "versions": [
         {
+          "version": "0.31",
+          "date": "2026-12-25T19:12:26Z",
+          "localizedDescription": "AI card reordering & exact courseOrder placement in Antigravity Deck Chat (propose card moves & insert new cards at specific chronological slots with 1-tap approval, preserving FSRS history). Fix stray <ul> HTML tags in Antigravity responses.",
+          "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.31/MathsMaster-v0.31.ipa",
+          "size": 8041566,
+          "minOSVersion": "26.0"
+        },
+        {
           "version": "0.30",
           "date": "2026-12-23T18:40:52Z",
           "localizedDescription": "Fix missing/swallowed inline formulas in Antigravity responses (resolved placeholder collision between math tokens and inline HTML/Markdown tags in RichMathHTML)",
@@ -99,11 +107,11 @@
           "minOSVersion": "26.0"
         }
       ],
-      "version": "0.30",
-      "versionDate": "2026-12-23T18:40:52Z",
-      "versionDescription": "Fix missing/swallowed inline formulas in Antigravity responses (resolved placeholder collision between math tokens and inline HTML/Markdown tags in RichMathHTML)",
-      "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.30/MathsMaster-v0.30.ipa",
-      "size": 7991160,
+      "version": "0.31",
+      "versionDate": "2026-12-25T19:12:26Z",
+      "versionDescription": "AI card reordering & exact courseOrder placement in Antigravity Deck Chat (propose card moves & insert new cards at specific chronological slots with 1-tap approval, preserving FSRS history). Fix stray <ul> HTML tags in Antigravity responses.",
+      "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.31/MathsMaster-v0.31.ipa",
+      "size": 8041566,
       "minOSVersion": "26.0",
       "appPermissions": {
         "entitlements": [],
