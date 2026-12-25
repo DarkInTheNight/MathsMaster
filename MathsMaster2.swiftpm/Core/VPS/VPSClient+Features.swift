@@ -336,7 +336,7 @@ extension VPSClient {
         data: Data,
         mediaType: String = "audio/m4a",
         contextHint: String? = nil,
-        timeout: TimeInterval = 45
+        timeout: TimeInterval = VoiceRecordingPolicy.transcribeTimeout
     ) async throws -> VPSAudioTranscribeResponse {
         let payload = VPSAudioTranscribeRequest(
             mediaType: mediaType,

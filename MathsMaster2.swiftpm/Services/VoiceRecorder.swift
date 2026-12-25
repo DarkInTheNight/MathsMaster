@@ -13,13 +13,20 @@ final class VoiceRecorder {
         case transcribing
     }
 
-    static let maxRecordingSeconds = 120
+    /// Safety ceiling only (30 min); reaching it auto-stops and transcribes, never discards.
+    static let maxRecordingSeconds = VoiceRecordingPolicy.maxRecordingSeconds
 
     private(set) var state: State = .idle
     private(set) var elapsedSeconds: Int = 0
     /// Normalized 0...1 input loudness for the live recording pulse ring.
     private(set) var audioLevel: Double = 0
     var lastError: String?
+    /// A recording whose transcription failed; the audio file is kept so "Retry transcribe" can resend it.
+    private(set) var hasPendingRetry = false
+    /// Called with the text when a recording auto-stops at the safety ceiling.
+    @ObservationIgnored var onAutoTranscript: ((String) -> Void)?
+    @ObservationIgnored private var pendingRetry: (url: URL, mediaType: String)?
+    @ObservationIgnored private var lastContextHint: String?
 
     @ObservationIgnored private var recorder: AVAudioRecorder?
     @ObservationIgnored private var recordingURL: URL?
@@ -36,9 +43,7 @@ final class VoiceRecorder {
     var isTranscribing: Bool { state == .transcribing }
 
     var formattedElapsed: String {
-        let mins = elapsedSeconds / 60
-        let secs = elapsedSeconds % 60
-        return String(format: "%d:%02d", mins, secs)
+        VoiceRecordingPolicy.formatElapsed(elapsedSeconds)
     }
 
     /// Requests microphone permission if needed and begins recording 44.1 kHz mono AAC `.m4a`.
@@ -77,6 +82,7 @@ final class VoiceRecorder {
             recorder = rec
             recordingURL = fileURL
             recordingMediaType = mediaType
+            if let old = pendingRetry { try? FileManager.default.removeItem(at: old.url); pendingRetry = nil; hasPendingRetry = false }
             startedAt = Date()
             elapsedSeconds = 0
             audioLevel = 0.2
@@ -154,37 +160,56 @@ final class VoiceRecorder {
         return nil
     }
 
-    /// Stops recording, uploads the `.m4a` audio to the VPS transcription endpoint, and returns the text.
+    /// Stops recording, uploads the audio to the VPS transcription endpoint, and returns the text.
+    /// On failure the audio file is kept (see `retryTranscribe`).
     func stopAndTranscribe(contextHint: String? = nil) async -> String? {
         guard state == .recording else { return nil }
-        let audioData = finishRecordingAndReadBytes()
-        guard let audioData, !audioData.isEmpty else {
+        lastContextHint = contextHint
+        guard let (url, mediaType) = finishRecordingKeepingFile() else {
             state = .idle
             lastError = "Recording was empty — try speaking a little closer to the mic."
             return nil
         }
+        return await transcribe(url: url, mediaType: mediaType, contextHint: contextHint)
+    }
 
-        let mediaType = recordingMediaType
+    /// Re-sends the kept audio after a failed transcription.
+    func retryTranscribe(contextHint: String? = nil) async -> String? {
+        guard state == .idle, let pending = pendingRetry else { return nil }
+        return await transcribe(url: pending.url, mediaType: pending.mediaType, contextHint: contextHint ?? lastContextHint)
+    }
+
+    /// Gives up on the kept audio and deletes it.
+    func dismissPending() {
+        if let pending = pendingRetry { try? FileManager.default.removeItem(at: pending.url) }
+        pendingRetry = nil
+        hasPendingRetry = false
+        lastError = nil
+    }
+
+    private func transcribe(url: URL, mediaType: String, contextHint: String?) async -> String? {
         state = .transcribing
         lastError = nil
         defer { state = .idle }
-
         do {
+            let audioData = try Data(contentsOf: url)
             let client = try VPSConnection.shared.makeClient()
-            let response = try await client.transcribeAudio(
-                data: audioData,
-                mediaType: mediaType,
-                contextHint: contextHint
-            )
+            let response = try await client.transcribeAudio(data: audioData, mediaType: mediaType, contextHint: contextHint)
             let cleaned = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            try? FileManager.default.removeItem(at: url)
+            pendingRetry = nil
+            hasPendingRetry = false
             if cleaned.isEmpty {
                 lastError = "No speech was detected in that recording."
                 return nil
             }
             return cleaned
         } catch {
+            // Never lose the recording: keep the file so the student can retry.
+            pendingRetry = (url, mediaType)
+            hasPendingRetry = true
             let vpsError = VPSError.from(error)
-            lastError = vpsError.userMessage
+            lastError = "Couldn't transcribe: \(vpsError.userMessage)"
             AppLog.shared.error("Voice transcription failed: \(vpsError.userMessage)")
             return nil
         }
@@ -212,7 +237,7 @@ final class VoiceRecorder {
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
-    private func finishRecordingAndReadBytes() -> Data? {
+    private func finishRecordingKeepingFile() -> (URL, String)? {
         meterTask?.cancel()
         meterTask = nil
         recorder?.stop()
@@ -223,8 +248,12 @@ final class VoiceRecorder {
 
         guard let url = recordingURL else { return nil }
         recordingURL = nil
-        defer { try? FileManager.default.removeItem(at: url) }
-        return try? Data(contentsOf: url)
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+        guard size > 0 else {
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
+        return (url, recordingMediaType)
     }
 
     private func startMeteringLoop() {
@@ -241,9 +270,10 @@ final class VoiceRecorder {
                 if let startedAt = self.startedAt {
                     let secs = max(0, Int(Date().timeIntervalSince(startedAt)))
                     self.elapsedSeconds = secs
-                    if secs >= Self.maxRecordingSeconds {
-                        self.cancel()
-                        self.lastError = "Recording reached the 2-minute limit."
+                    if VoiceRecordingPolicy.shouldAutoStop(elapsedSeconds: secs) {
+                        // Safety ceiling: stop and transcribe everything recorded; never discard.
+                        let text = await self.stopAndTranscribe(contextHint: self.lastContextHint)
+                        if let text, !text.isEmpty { self.onAutoTranscript?(text) }
                         return
                     }
                 }

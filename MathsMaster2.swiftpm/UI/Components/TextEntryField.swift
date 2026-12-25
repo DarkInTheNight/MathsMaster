@@ -146,6 +146,7 @@ struct TextEntryField: View {
             HStack(alignment: multiline ? .top : .center, spacing: 6) {
                 if usingInApp { inAppDisplay } else { systemField }
                 if micVisible {
+                    if voiceRecorder.isRecording { recordingTimerPill }
                     voiceMicButton
                 }
                 Button {
@@ -180,14 +181,28 @@ struct TextEntryField: View {
                         .font(.caption)
                         .foregroundStyle(Theme.again)
                     Spacer(minLength: 4)
-                    Button {
-                        voiceRecorder.lastError = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption2)
-                            .foregroundStyle(Theme.ink2)
+                    if voiceRecorder.hasPendingRetry {
+                        Button("Retry transcribe") {
+                            Task { await handleRetry() }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.mini)
+                        .accessibilityIdentifier("textEntry.retryTranscribe")
+                        Button("Dismiss") { voiceRecorder.dismissPending() }
+                            .font(.caption.weight(.medium))
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                    } else {
+                        Button {
+                            voiceRecorder.lastError = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption2)
+                                .foregroundStyle(Theme.ink2)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
             if usingInApp {
@@ -251,6 +266,39 @@ struct TextEntryField: View {
         .accessibilityIdentifier("textEntry.micButton")
     }
 
+    private var recordingTimerPill: some View {
+        HStack(spacing: 4) {
+            Circle().fill(Theme.again).frame(width: 7, height: 7)
+            Text(voiceRecorder.formattedElapsed)
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(Theme.again)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Theme.again.opacity(0.12), in: Capsule())
+        .accessibilityLabel("Recording \(voiceRecorder.formattedElapsed)")
+        .accessibilityIdentifier("textEntry.recordingTimer")
+    }
+
+    private func insertSpoken(_ spoken: String) {
+        onBeginEditing()
+        if text.isEmpty {
+            text = spoken
+        } else if text.hasSuffix(" ") || text.hasSuffix("\n") {
+            text += spoken
+        } else {
+            text += " " + spoken
+        }
+    }
+
+    private func handleRetry() async {
+        let hint = voiceContextHint ?? (placeholder.isEmpty ? nil : placeholder)
+        if let spoken = await voiceRecorder.retryTranscribe(contextHint: hint), !spoken.isEmpty {
+            insertSpoken(spoken)
+        }
+    }
+
     private var recordingStrip: some View {
         HStack(spacing: 10) {
             Circle()
@@ -286,18 +334,12 @@ struct TextEntryField: View {
         if voiceRecorder.isRecording {
             let hint = voiceContextHint ?? (placeholder.isEmpty ? nil : placeholder)
             if let spoken = await voiceRecorder.stopAndTranscribe(contextHint: hint), !spoken.isEmpty {
-                onBeginEditing()
-                if text.isEmpty {
-                    text = spoken
-                } else if text.hasSuffix(" ") || text.hasSuffix("\n") {
-                    text += spoken
-                } else {
-                    text += " " + spoken
-                }
+                insertSpoken(spoken)
             }
         } else if !voiceRecorder.isTranscribing {
             systemFocused = false
             closeInApp()
+            voiceRecorder.onAutoTranscript = { insertSpoken($0) }
             _ = await voiceRecorder.startRecording()
         }
     }
