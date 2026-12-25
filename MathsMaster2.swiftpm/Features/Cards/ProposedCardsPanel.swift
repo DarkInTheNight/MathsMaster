@@ -11,6 +11,11 @@ struct ProposalDraft: Identifiable, Hashable {
     var badge: String?
     /// Why the card is worth knowing (mined cards).
     var note: String?
+    /// v0.31: requested deck slot (1-indexed) / anchor card id.
+    var courseOrder: Int?
+    var insertAfterCardID: String?
+    /// "Insert at #15" / "After #14", shown on the preview.
+    var slotLabel: String?
     var selected = true
 }
 
@@ -35,8 +40,15 @@ struct ProposalCardList: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(draft.selected ? "Keep card" : "Skip card")
                     VStack(alignment: .leading, spacing: 6) {
-                        if draft.badge != nil || draft.note != nil {
+                        if draft.badge != nil || draft.note != nil || draft.slotLabel != nil {
                             HStack(spacing: 8) {
+                                if let slot = draft.slotLabel {
+                                    Label(slot, systemImage: "number")
+                                        .font(.caption.weight(.bold))
+                                        .padding(.horizontal, 8).padding(.vertical, 3)
+                                        .background(Theme.accent, in: Capsule())
+                                        .foregroundStyle(.white)
+                                }
                                 if let badge = draft.badge, !badge.isEmpty {
                                     Text(badge)
                                         .font(.caption.weight(.bold))
@@ -133,19 +145,32 @@ struct ProposedCardsPanel: View {
         guard drafts.isEmpty else { return }
         drafts = proposals.enumerated().filter { $0.element.isUsable }.map { i, p in
             ProposalDraft(front: p.front, back: p.back, tags: p.tags, lecture: i < lectures.count ? lectures[i] : nil,
-                          badge: p.sourceRef, note: nil)
+                          badge: p.sourceRef, note: nil,
+                          courseOrder: p.courseOrder.flatMap { $0 >= 1 ? $0 : nil }, insertAfterCardID: p.insertAfterCardID,
+                          slotLabel: slotLabel(for: p))
         }
         courseID = defaultCourseID ?? courses.max { store.cards(in: $0.id).count < store.cards(in: $1.id).count }?.id
+    }
+
+    private func slotLabel(for p: VPSProposedCard) -> String? {
+        if let anchor = p.insertAfterCardID?.lowercased(),
+           let n = store.cards(in: nil).first(where: { $0.id.uuidString.lowercased() == anchor })?.courseOrder {
+            return "Insert after #\(n) (at #\(n + 1))"
+        }
+        if let n = p.courseOrder, n >= 1 { return "Insert at #\(n)" }
+        return nil
     }
 
     private func add() async {
         guard let courseID else { return }
         isAdding = true
-        let chosen = drafts.filter(\.selected).map { (front: $0.front, back: $0.back, tags: $0.tags, lecture: $0.lecture) }
-        let cards = DeckAssistant.makeCards(courseID: courseID, proposals: chosen, existing: store.cards(in: courseID),
-                                            extraTags: sourceTag.map { [$0] } ?? [])
-        if !cards.isEmpty { await store.saveMany(cards) }
-        addedCount = cards.count
+        let chosen = drafts.filter(\.selected).map {
+            (front: $0.front, back: $0.back, tags: $0.tags, lecture: $0.lecture, courseOrder: $0.courseOrder, insertAfter: $0.insertAfterCardID)
+        }
+        let placed = DeckAssistant.makePlacedCards(courseID: courseID, proposals: chosen, existing: store.cards(in: courseID),
+                                                   extraTags: sourceTag.map { [$0] } ?? [])
+        await store.addPlacedCards(placed, courseID: courseID)
+        addedCount = placed.count
         isAdding = false
     }
 }

@@ -10,11 +10,20 @@ struct VPSProposedCard: Codable, Hashable, Sendable {
     var back: String
     var tags: [String]
     var sourceRef: String?
+    /// v0.31: optional 1-indexed slot in the course deck (later cards shift down).
+    var courseOrder: Int?
+    /// v0.31: optional anchor, "put it right after card X" (wins over `courseOrder`).
+    var insertAfterCardID: String?
 
-    enum CodingKeys: String, CodingKey { case front, back, tags, sourceRef = "source_ref" }
+    enum CodingKeys: String, CodingKey {
+        case front, back, tags, sourceRef = "source_ref"
+        case courseOrder = "course_order", insertAfterCardID = "insert_after_card_id"
+    }
 
-    init(front: String, back: String, tags: [String] = [], sourceRef: String? = nil) {
+    init(front: String, back: String, tags: [String] = [], sourceRef: String? = nil,
+         courseOrder: Int? = nil, insertAfterCardID: String? = nil) {
         self.front = front; self.back = back; self.tags = tags; self.sourceRef = sourceRef
+        self.courseOrder = courseOrder; self.insertAfterCardID = insertAfterCardID
     }
 
     init(from decoder: Decoder) throws {
@@ -23,6 +32,8 @@ struct VPSProposedCard: Codable, Hashable, Sendable {
         back = (try? c.decode(String.self, forKey: .back)) ?? ""
         tags = (try? c.decode([String].self, forKey: .tags)) ?? []
         sourceRef = try? c.decodeIfPresent(String.self, forKey: .sourceRef)
+        courseOrder = try? c.decodeIfPresent(Int.self, forKey: .courseOrder)
+        insertAfterCardID = try? c.decodeIfPresent(String.self, forKey: .insertAfterCardID)
     }
 
     var isUsable: Bool {
@@ -178,11 +189,18 @@ struct VPSProposedNewCard: Codable, Hashable, Sendable {
     var back: String
     var tags: [String]
     var lectureNumber: Int?
+    var courseOrder: Int?
+    var insertAfterCardID: String?
 
-    enum CodingKeys: String, CodingKey { case front, back, tags, lectureNumber = "lecture_number" }
+    enum CodingKeys: String, CodingKey {
+        case front, back, tags, lectureNumber = "lecture_number"
+        case courseOrder = "course_order", insertAfterCardID = "insert_after_card_id"
+    }
 
-    init(front: String, back: String, tags: [String] = [], lectureNumber: Int? = nil) {
+    init(front: String, back: String, tags: [String] = [], lectureNumber: Int? = nil,
+         courseOrder: Int? = nil, insertAfterCardID: String? = nil) {
         self.front = front; self.back = back; self.tags = tags; self.lectureNumber = lectureNumber
+        self.courseOrder = courseOrder; self.insertAfterCardID = insertAfterCardID
     }
 
     init(from decoder: Decoder) throws {
@@ -191,6 +209,51 @@ struct VPSProposedNewCard: Codable, Hashable, Sendable {
         back = (try? c.decode(String.self, forKey: .back)) ?? ""
         tags = (try? c.decode([String].self, forKey: .tags)) ?? []
         lectureNumber = try? c.decodeIfPresent(Int.self, forKey: .lectureNumber)
+        courseOrder = try? c.decodeIfPresent(Int.self, forKey: .courseOrder)
+        insertAfterCardID = try? c.decodeIfPresent(String.self, forKey: .insertAfterCardID)
+    }
+}
+
+/// v0.31: one "move this card to slot N" instruction.
+struct VPSProposedCardMove: Codable, Hashable, Sendable {
+    var cardID: String
+    var courseOrder: Int
+    var reason: String
+
+    enum CodingKeys: String, CodingKey { case reason, cardID = "card_id", courseOrder = "course_order" }
+
+    init(cardID: String, courseOrder: Int, reason: String = "") {
+        self.cardID = cardID; self.courseOrder = courseOrder; self.reason = reason
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        cardID = try c.decode(String.self, forKey: .cardID)
+        courseOrder = try c.decode(Int.self, forKey: .courseOrder)
+        reason = (try? c.decode(String.self, forKey: .reason)) ?? ""
+    }
+}
+
+/// v0.31: `proposed_reorder`. Only ever changes `courseOrder`; never card text or review history.
+struct VPSProposedReorder: Codable, Hashable, Sendable {
+    var summary: String
+    var moves: [VPSProposedCardMove]
+
+    enum CodingKeys: String, CodingKey { case summary, moves }
+
+    init(summary: String = "", moves: [VPSProposedCardMove] = []) { self.summary = summary; self.moves = moves }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        summary = (try? c.decode(String.self, forKey: .summary)) ?? ""
+        // Tolerant: skip malformed moves and slots below 1.
+        let raw = (try? c.decode([FailableMove].self, forKey: .moves)) ?? []
+        moves = raw.compactMap(\.move).filter { $0.courseOrder >= 1 }
+    }
+
+    private struct FailableMove: Decodable {
+        let move: VPSProposedCardMove?
+        init(from decoder: Decoder) throws { move = try? VPSProposedCardMove(from: decoder) }
     }
 }
 
@@ -285,18 +348,22 @@ struct VPSDeckChatResponse: Codable, Hashable, Sendable {
     var proposedNewCards: [VPSProposedNewCard]
     var proposedEdits: [VPSProposedEdit]
     var proposedSchedule: VPSProposedSchedule?
+    var proposedReorder: VPSProposedReorder?
     var provider: String?
     var model: String?
 
     enum CodingKeys: String, CodingKey {
         case reply, provider, model
         case proposedNewCards = "proposed_new_cards", proposedEdits = "proposed_edits", proposedSchedule = "proposed_schedule"
+        case proposedReorder = "proposed_reorder"
     }
 
     init(reply: String = "", proposedNewCards: [VPSProposedNewCard] = [], proposedEdits: [VPSProposedEdit] = [],
-         proposedSchedule: VPSProposedSchedule? = nil, provider: String? = nil, model: String? = nil) {
+         proposedSchedule: VPSProposedSchedule? = nil, proposedReorder: VPSProposedReorder? = nil,
+         provider: String? = nil, model: String? = nil) {
         self.reply = reply; self.proposedNewCards = proposedNewCards; self.proposedEdits = proposedEdits
-        self.proposedSchedule = proposedSchedule; self.provider = provider; self.model = model
+        self.proposedSchedule = proposedSchedule; self.proposedReorder = proposedReorder
+        self.provider = provider; self.model = model
     }
 
     init(from decoder: Decoder) throws {
@@ -307,6 +374,8 @@ struct VPSDeckChatResponse: Codable, Hashable, Sendable {
         proposedEdits = (try? c.decode([VPSProposedEdit].self, forKey: .proposedEdits)) ?? []
         let schedule = try? c.decodeIfPresent(VPSProposedSchedule.self, forKey: .proposedSchedule)
         proposedSchedule = (schedule?.actions.isEmpty ?? true) ? nil : schedule
+        let reorder = try? c.decodeIfPresent(VPSProposedReorder.self, forKey: .proposedReorder)
+        proposedReorder = (reorder?.moves.isEmpty ?? true) ? nil : reorder
         provider = try? c.decodeIfPresent(String.self, forKey: .provider)
         model = try? c.decodeIfPresent(String.self, forKey: .model)
     }
