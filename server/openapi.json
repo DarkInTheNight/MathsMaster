@@ -2707,7 +2707,7 @@
      "data": {
       "type": "string",
       "title": "Data",
-      "description": "Base64-encoded audio payload (≤ 15 MB decoded)"
+      "description": "Base64-encoded audio payload (≤ 75 MB decoded)"
      },
      "contextHint": {
       "anyOf": [
