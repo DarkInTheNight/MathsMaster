@@ -116,7 +116,16 @@ struct RichMathWebView: UIViewRepresentable {
         c.onHeight = onHeight
         c.onSelect = onSelect
 
-        let rendered = RichMathHTML.render(content, mode: mode)
+        let contentChanged = c.lastRawContent != content || c.lastMode != mode
+        let rendered: String
+        if contentChanged {
+            c.lastRawContent = content
+            c.lastMode = mode
+            rendered = RichMathHTML.render(content, mode: mode)
+        } else {
+            rendered = c.pending
+        }
+
         let changed = c.pending != rendered || c.fontSize != fontSize || c.selectable != selectable || c.wasStreaming != isStreaming
         if changed {
             let becameFinal = c.wasStreaming && !isStreaming
@@ -137,10 +146,16 @@ struct RichMathWebView: UIViewRepresentable {
         }
     }
 
+    static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
+        coordinator.teardown(web)
+    }
+
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         let scheme = CardSchemeHandler()
         weak var web: WKWebView?
         var shellHTML = ""
+        var lastRawContent: String?
+        var lastMode: RichMathHTML.Mode?
         var pending = ""
         var fontSize: CGFloat = 17
         var selectable = false
@@ -154,6 +169,15 @@ struct RichMathWebView: UIViewRepresentable {
         private var ready = false
         private var pendingWork: DispatchWorkItem?
         private var lastFlushTime: CFAbsoluteTime = 0
+
+        func teardown(_ webView: WKWebView) {
+            pendingWork?.cancel()
+            pendingWork = nil
+            ready = false
+            webView.navigationDelegate = nil
+            webView.configuration.userContentController.removeScriptMessageHandler(forName: "height")
+            webView.configuration.userContentController.removeScriptMessageHandler(forName: "line")
+        }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             ready = true

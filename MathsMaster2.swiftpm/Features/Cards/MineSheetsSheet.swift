@@ -28,6 +28,7 @@ struct MineSheetsSheet: View {
     @State private var mined: [MinedDraft] = []
     @State private var hasMined = false
     @State private var addedCount: Int?
+    @State private var isApplying = false
 
     private var sheets: [DocumentSummary] { library.documents(in: course, kind: .exampleSheet) }
     private var selectedCount: Int { mined.filter(\.draft.selected).count }
@@ -127,7 +128,7 @@ struct MineSheetsSheet: View {
                             Label("Add Selected Cards (\(selectedCount))", systemImage: "plus.circle.fill").frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(selectedCount == 0)
+                        .disabled(selectedCount == 0 || isApplying)
                     }
                 }
             }
@@ -174,20 +175,28 @@ struct MineSheetsSheet: View {
     }
 
     private func makeRequest(for sheet: DocumentSummary, existingFronts: [String]) async -> VPSSheetMiningRequest? {
-        guard let fileStore = library.fileStore, let data = try? await fileStore.readData(at: sheet.fileURL),
-              let pdf = PDFDocument(data: data) else { return nil }
-        let pages = SheetPDFReader.pageTexts(of: pdf)
-        let layout = sheet.sheet?.layout ?? SheetQuestionDetector.detect(pages: pages)
-        let texts = DeckAssistant.questionTexts(layout: layout, pages: pages)
-        // Solutions are cached on the server (`solutions.json`): sending nil lets it reuse them or solve on the fly.
-        let questions = texts.map { VPSSheetMiningQuestion(number: $0.number, promptText: $0.text, solutionText: nil) }
-        let fallbackPDF: String? = questions.isEmpty && data.count <= 12_000_000 ? data.base64EncodedString() : nil
-        if questions.isEmpty && fallbackPDF == nil { return nil }
-        return VPSSheetMiningRequest(courseName: course.name, sheetName: sheet.title, questions: questions,
-                                     existingCardFronts: existingFronts, sheetPDFBase64: fallbackPDF)
+        guard let fileStore = library.fileStore, let data = try? await fileStore.readData(at: sheet.fileURL) else { return nil }
+        let courseName = course.name
+        let sheetTitle = sheet.title
+        let savedLayout = sheet.sheet?.layout
+        return await Task.detached(priority: .userInitiated) {
+            guard let pdf = PDFDocument(data: data) else { return nil }
+            let pages = SheetPDFReader.pageTexts(of: pdf)
+            let layout = savedLayout ?? SheetQuestionDetector.detect(pages: pages)
+            let texts = DeckAssistant.questionTexts(layout: layout, pages: pages)
+            // Solutions are cached on the server (`solutions.json`): sending nil lets it reuse them or solve on the fly.
+            let questions = texts.map { VPSSheetMiningQuestion(number: $0.number, promptText: $0.text, solutionText: nil) }
+            let fallbackPDF: String? = questions.isEmpty && data.count <= 12_000_000 ? data.base64EncodedString() : nil
+            if questions.isEmpty && fallbackPDF == nil { return nil }
+            return VPSSheetMiningRequest(courseName: courseName, sheetName: sheetTitle, questions: questions,
+                                         existingCardFronts: existingFronts, sheetPDFBase64: fallbackPDF)
+        }.value
     }
 
     private func addSelected() async {
+        guard !isApplying else { return }
+        isApplying = true
+        defer { isApplying = false }
         let chosenDrafts = mined.filter(\.draft.selected)
         var cards: [Card] = []
         // One batch per sheet+question keeps the source tag exact; numbering stays sequential via saveMany.

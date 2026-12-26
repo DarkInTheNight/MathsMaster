@@ -176,16 +176,51 @@ public enum RichMathHTML {
         }
     }
 
+    // MARK: - Hoisted Static Regexes
+
+    private static let reSVGBlock = try! NSRegularExpression(pattern: "(?is)<svg\\b[^>]*>[\\s\\S]*?</svg\\s*>")
+    private static let rePreBlock = try! NSRegularExpression(pattern: "(?is)<pre\\b[^>]*>[\\s\\S]*?</pre\\s*>")
+    private static let reCodeBlock = try! NSRegularExpression(pattern: "(?is)<code\\b[^>]*>[\\s\\S]*?</code\\s*>")
+
+    private static let reOpenHeading = try! NSRegularExpression(pattern: #"<h([1-6])\b[^>]*>"#, options: [.caseInsensitive])
+    private static let reCloseHeading = try! NSRegularExpression(pattern: #"</h[1-6]\s*>"#, options: [.caseInsensitive])
+    private static let reHeadingMarker = try! NSRegularExpression(pattern: "\n\n([1-6])\u{1}")
+    private static let reHR = try! NSRegularExpression(pattern: #"<hr\b[^>]*>"#, options: [.caseInsensitive])
+    private static let reOpenLI = try! NSRegularExpression(pattern: #"<li\b[^>]*>"#, options: [.caseInsensitive])
+    private static let reCloseLI = try! NSRegularExpression(pattern: #"</li\s*>"#, options: [.caseInsensitive])
+    private static let reBlockWrapper = try! NSRegularExpression(pattern: #"</?(ul|ol|p|div)\b[^>]*>"#, options: [.caseInsensitive])
+
+    private static let reLink = try! NSRegularExpression(pattern: #"\[([^\]]+)\]\((https?://[^)\s]+)\)"#)
+    private static let reBoldItalic = try! NSRegularExpression(pattern: #"\*\*\*([^\*\n]+?)\*\*\*"#)
+    private static let reBoldStar = try! NSRegularExpression(pattern: #"\*\*([^\*\n]+?)\*\*"#)
+    private static let reBoldUnder = try! NSRegularExpression(pattern: #"(?<![A-Za-z0-9_])__([^_\n]+?)__(?![A-Za-z0-9_])"#)
+    private static let reItalicStar = try! NSRegularExpression(pattern: #"(?<!\*)\*([^\*\n]+?)\*(?!\*)"#)
+    private static let reItalicUnder = try! NSRegularExpression(pattern: #"(?<![A-Za-z0-9_])_([^_\n]+?)_(?![A-Za-z0-9_])"#)
+    private static let reStrike = try! NSRegularExpression(pattern: #"~~([^~\n]+?)~~"#)
+
+    private static let reStrayOpenLI = try! NSRegularExpression(pattern: #"<\s*li\b[^>]*>"#, options: [.caseInsensitive])
+    private static let reStrayCloseLI = try! NSRegularExpression(pattern: #"<\s*/\s*li\s*>"#, options: [.caseInsensitive])
+    private static let reStrayBlock = try! NSRegularExpression(pattern: #"<\s*/?\s*(ul|ol|p|div|table|thead|tbody|tr|td|th|blockquote|h[1-6])\b[^>]*>"#, options: [.caseInsensitive])
+    private static let reInlineTag = try! NSRegularExpression(pattern: #"</?([a-zA-Z][a-zA-Z0-9]*)\b[^>]*?/?>"#)
+
     // MARK: - Protection Helpers
 
     private static func protectSVGBlocks(_ text: String, store: inout PlaceholderStore) -> String {
         protectTagBlocks(text, tag: "svg", store: &store)
     }
 
+    private static func tagBlockRegex(for tag: String) -> NSRegularExpression? {
+        switch tag {
+        case "svg": return reSVGBlock
+        case "pre": return rePreBlock
+        case "code": return reCodeBlock
+        default: return try? NSRegularExpression(pattern: "(?is)<\(tag)\\b[^>]*>[\\s\\S]*?</\(tag)\\s*>")
+        }
+    }
+
     private static func protectTagBlocks(_ text: String, tag: String, store: inout PlaceholderStore) -> String {
         guard text.range(of: "<\(tag)", options: .caseInsensitive) != nil else { return text }
-        let pattern = "(?is)<\(tag)\\b[^>]*>[\\s\\S]*?</\(tag)\\s*>"
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
+        guard let regex = tagBlockRegex(for: tag) else { return text }
         let ns = text as NSString
         let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
         guard !matches.isEmpty else { return text }
@@ -675,28 +710,30 @@ public enum RichMathHTML {
     static func normalizeBlockHTMLToMarkdown(_ text: String) -> String {
         guard text.contains("<") else { return text }
         var s = text
-        func sub(_ pattern: String, _ template: String) {
-            guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return }
+        func sub(_ re: NSRegularExpression, _ template: String) {
             s = re.stringByReplacingMatches(in: s, range: NSRange(location: 0, length: (s as NSString).length), withTemplate: template)
         }
-        sub(#"<h([1-6])\b[^>]*>"#, "\n\n$1\u{1}")           // temp marker, fixed below
-        sub(#"</h[1-6]\s*>"#, "\n\n")
+        sub(reOpenHeading, "\n\n$1\u{1}")           // temp marker, fixed below
+        sub(reCloseHeading, "\n\n")
         // Convert heading markers to '#' runs.
-        if let re = try? NSRegularExpression(pattern: "\n\n([1-6])\u{1}") {
+        do {
             let ns = s as NSString
-            var out = ""; var cur = 0
-            for m in re.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
-                out += ns.substring(with: NSRange(location: cur, length: m.range.location - cur))
-                out += "\n\n" + String(repeating: "#", count: Int(ns.substring(with: m.range(at: 1))) ?? 1) + " "
-                cur = m.range.location + m.range.length
+            let matches = reHeadingMarker.matches(in: s, range: NSRange(location: 0, length: ns.length))
+            if !matches.isEmpty {
+                var out = ""; var cur = 0
+                for m in matches {
+                    out += ns.substring(with: NSRange(location: cur, length: m.range.location - cur))
+                    out += "\n\n" + String(repeating: "#", count: Int(ns.substring(with: m.range(at: 1))) ?? 1) + " "
+                    cur = m.range.location + m.range.length
+                }
+                out += ns.substring(from: cur)
+                s = out
             }
-            out += ns.substring(from: cur)
-            s = out
         }
-        sub(#"<hr\b[^>]*>"#, "\n\n---\n\n")
-        sub(#"<li\b[^>]*>"#, "\n- ")
-        sub(#"</li\s*>"#, "\n")
-        sub(#"</?(ul|ol|p|div)\b[^>]*>"#, "\n\n")
+        sub(reHR, "\n\n---\n\n")
+        sub(reOpenLI, "\n- ")
+        sub(reCloseLI, "\n")
+        sub(reBlockWrapper, "\n\n")
         return s
     }
 
@@ -885,25 +922,25 @@ public enum RichMathHTML {
         s = s.replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
 
         // 3. Links [label](https://...)
-        s = replaceRegex(s, pattern: #"\[([^\]]+)\]\((https?://[^)\s]+)\)"#) { groups in
+        s = replaceRegex(s, regex: reLink) { groups in
             let label = groups[1]
             let url = groups[2].replacingOccurrences(of: "\"", with: "&quot;")
             return "<a href=\"\(url)\">\(label)</a>"
         }
 
         // 4. Bold + italic: ***text***
-        s = replaceRegex(s, pattern: #"\*\*\*([^\*\n]+?)\*\*\*"#) { "<strong><em>\($0[1])</em></strong>" }
+        s = replaceRegex(s, regex: reBoldItalic) { "<strong><em>\($0[1])</em></strong>" }
 
         // 5. Bold: **text** and word-boundary __text__
-        s = replaceRegex(s, pattern: #"\*\*([^\*\n]+?)\*\*"#) { "<strong>\($0[1])</strong>" }
-        s = replaceRegex(s, pattern: #"(?<![A-Za-z0-9_])__([^_\n]+?)__(?![A-Za-z0-9_])"#) { "<strong>\($0[1])</strong>" }
+        s = replaceRegex(s, regex: reBoldStar) { "<strong>\($0[1])</strong>" }
+        s = replaceRegex(s, regex: reBoldUnder) { "<strong>\($0[1])</strong>" }
 
         // 6. Italic: *text* and word-boundary _text_
-        s = replaceRegex(s, pattern: #"(?<!\*)\*([^\*\n]+?)\*(?!\*)"#) { "<em>\($0[1])</em>" }
-        s = replaceRegex(s, pattern: #"(?<![A-Za-z0-9_])_([^_\n]+?)_(?![A-Za-z0-9_])"#) { "<em>\($0[1])</em>" }
+        s = replaceRegex(s, regex: reItalicStar) { "<em>\($0[1])</em>" }
+        s = replaceRegex(s, regex: reItalicUnder) { "<em>\($0[1])</em>" }
 
         // 7. Strikethrough: ~~text~~
-        s = replaceRegex(s, pattern: #"~~([^~\n]+?)~~"#) { "<del>\($0[1])</del>" }
+        s = replaceRegex(s, regex: reStrike) { "<del>\($0[1])</del>" }
 
         return tagStore.restore(s)
     }
@@ -914,13 +951,12 @@ public enum RichMathHTML {
     static func stripStrayBlockTags(_ text: String) -> String {
         guard text.contains("<") else { return text }
         var s = text
-        func sub(_ pattern: String, _ template: String) {
-            guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return }
+        func sub(_ re: NSRegularExpression, _ template: String) {
             s = re.stringByReplacingMatches(in: s, range: NSRange(location: 0, length: (s as NSString).length), withTemplate: template)
         }
-        sub(#"<\s*li\b[^>]*>"#, "• ")
-        sub(#"<\s*/\s*li\s*>"#, "<br>")
-        sub(#"<\s*/?\s*(ul|ol|p|div|table|thead|tbody|tr|td|th|blockquote|h[1-6])\b[^>]*>"#, " ")
+        sub(reStrayOpenLI, "• ")
+        sub(reStrayCloseLI, "<br>")
+        sub(reStrayBlock, " ")
         s = s.trimmingCharacters(in: .whitespaces)
         while s.hasSuffix("<br>") { s = String(s.dropLast(4)).trimmingCharacters(in: .whitespaces) }
         return s
@@ -928,10 +964,8 @@ public enum RichMathHTML {
 
     private static func protectSafeInlineTags(_ text: String, store: inout PlaceholderStore) -> String {
         guard text.contains("<") else { return text }
-        let pattern = #"</?([a-zA-Z][a-zA-Z0-9]*)\b[^>]*?/?>"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
         let ns = text as NSString
-        let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        let matches = reInlineTag.matches(in: text, range: NSRange(location: 0, length: ns.length))
         guard !matches.isEmpty else { return text }
         var out = ""
         var cursor = 0
@@ -958,8 +992,7 @@ public enum RichMathHTML {
             .replacingOccurrences(of: ">", with: "&gt;")
     }
 
-    private static func replaceRegex(_ text: String, pattern: String, transform: ([String]) -> String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
+    private static func replaceRegex(_ text: String, regex: NSRegularExpression, transform: ([String]) -> String) -> String {
         let ns = text as NSString
         let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
         guard !matches.isEmpty else { return text }

@@ -33,6 +33,61 @@ enum ThreadTranscriptHTML {
         var scrollRequest: Int
     }
 
+    /// Thread-safe bounded cache of rendered messages keyed by message ID + input fingerprint,
+    /// so streaming tokens never re-render historical messages through `RichMathHTML.render`.
+    private final class MessageRenderCache: @unchecked Sendable {
+        struct Entry {
+            let inputKey: Int
+            let rendered: RenderedMessage
+        }
+
+        private let lock = NSLock()
+        private var entries: [String: Entry] = [:]
+        private let maxEntries = 256
+
+        func get(id: String, inputKey: Int) -> RenderedMessage? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let entry = entries[id], entry.inputKey == inputKey else { return nil }
+            return entry.rendered
+        }
+
+        func set(id: String, inputKey: Int, rendered: RenderedMessage) {
+            lock.lock()
+            defer { lock.unlock() }
+            if entries.count >= maxEntries && entries[id] == nil {
+                entries.removeAll(keepingCapacity: true)
+            }
+            entries[id] = Entry(inputKey: inputKey, rendered: rendered)
+        }
+    }
+
+    private static let renderCache = MessageRenderCache()
+
+    private static func cacheKey(
+        for msg: ThreadMessage,
+        decisions: [String: ProposalDecision],
+        currentCard: Card?
+    ) -> Int {
+        var hasher = Hasher()
+        hasher.combine(msg)
+        if msg.role == .assistant && !msg.proposals.isEmpty {
+            var needsCurrentCard = false
+            for p in msg.proposals {
+                hasher.combine(p.id)
+                hasher.combine(decisions[p.id])
+                if !p.isNewCard { needsCurrentCard = true }
+            }
+            if needsCurrentCard {
+                hasher.combine(currentCard?.id)
+                hasher.combine(currentCard?.front)
+                hasher.combine(currentCard?.back)
+                hasher.combine(currentCard?.updatedAt)
+            }
+        }
+        return hasher.finalize()
+    }
+
     /// Builds the JSON payload sent to `updateTranscript(...)` inside the single transcript `WKWebView`.
     static func buildPayload(
         messages: [ThreadMessage],
@@ -42,9 +97,15 @@ enum ThreadTranscriptHTML {
         scrollRequest: Int = 0
     ) -> Payload {
         let renderedMessages = messages.map { msg -> RenderedMessage in
+            let key = cacheKey(for: msg, decisions: decisions, currentCard: currentCard)
+            if let hit = renderCache.get(id: msg.id, inputKey: key) {
+                return hit
+            }
             let html = renderMessage(msg, decisions: decisions, currentCard: currentCard)
             let sig = signature(for: html)
-            return RenderedMessage(id: msg.id, sig: sig, html: html)
+            let rendered = RenderedMessage(id: msg.id, sig: sig, html: html)
+            renderCache.set(id: msg.id, inputKey: key, rendered: rendered)
+            return rendered
         }
         let liveHTML: String
         let liveStatus: String
