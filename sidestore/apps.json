@@ -19,6 +19,14 @@
       "screenshotURLs": [],
       "versions": [
         {
+          "version": "0.33",
+          "date": "2026-12-26T16:36:20Z",
+          "localizedDescription": "- Fix iPad performance, WKWebView explosion & PDF crop jank (audit v0.32) (#100)\n- Fix droplet OOM, audio leaks, range race, GCal wipe & CI push bug (audit v0.32) (#101)\n- Fix critical iCloud, ink-loss & lecture data-safety bugs (audit v0.32) (#99)\n- SideStore source: MathsMaster 0.32",
+          "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.33/MathsMaster-v0.33.ipa",
+          "size": 8138761,
+          "minOSVersion": "26.0"
+        },
+        {
           "version": "0.32",
           "date": "2026-12-25T22:43:19Z",
           "localizedDescription": "- Remove 2-minute voice recording cap (now 30-min ceiling that auto-transcribes instead of deleting)\n- Add live recording timer (M:SS) next to every microphone button\n- Keep audio with 1-tap Retry transcribe on transcription network error; 300s timeout and automatic >2-min chunking on the server",
@@ -115,11 +123,11 @@
           "minOSVersion": "26.0"
         }
       ],
-      "version": "0.32",
-      "versionDate": "2026-12-25T22:43:19Z",
-      "versionDescription": "- Remove 2-minute voice recording cap (now 30-min ceiling that auto-transcribes instead of deleting)\n- Add live recording timer (M:SS) next to every microphone button\n- Keep audio with 1-tap Retry transcribe on transcription network error; 300s timeout and automatic >2-min chunking on the server",
-      "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.32/MathsMaster-v0.32.ipa",
-      "size": 8099163,
+      "version": "0.33",
+      "versionDate": "2026-12-26T16:36:20Z",
+      "versionDescription": "- Fix iPad performance, WKWebView explosion & PDF crop jank (audit v0.32) (#100)\n- Fix droplet OOM, audio leaks, range race, GCal wipe & CI push bug (audit v0.32) (#101)\n- Fix critical iCloud, ink-loss & lecture data-safety bugs (audit v0.32) (#99)\n- SideStore source: MathsMaster 0.32",
+      "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.33/MathsMaster-v0.33.ipa",
+      "size": 8138761,
       "minOSVersion": "26.0",
       "appPermissions": {
         "entitlements": [],
