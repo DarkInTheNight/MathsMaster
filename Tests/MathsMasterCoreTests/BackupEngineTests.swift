@@ -193,4 +193,46 @@ import Testing
         let sha = try BackupHashing.sha256Hex(of: root.appendingPathComponent("x.bin"))
         #expect(sha == MockVPSServer.sha(Data(repeating: 3, count: 2_500_000)))
     }
+
+    @Test func refusesToOverwriteNonEmptyRemoteWithZeroByteFileOrZeroCourseLibrary() async throws {
+        let originalNotes = Data("non-empty pdf bytes".utf8)
+        var populatedLibrary = LibraryManifest.makeNew(name: "MathsMaster")
+        let yearID = populatedLibrary.years[0].id
+        populatedLibrary.courses = [
+            Course(id: UUID(), name: "Groups", yearID: yearID, term: .michaelmas, colour: .indigo, folder: "Courses/Groups", order: 0)
+        ]
+        let populatedLibraryData = try JSONCoding.encode(populatedLibrary)
+        let emptyLibraryData = try JSONCoding.encode(LibraryManifest.makeNew(name: "MathsMaster"))
+
+        let server = MockVPSServer()
+        server.seed(path: "Courses/Groups/notes.pdf", data: originalNotes)
+        server.seed(path: "library.json", data: populatedLibraryData)
+
+        let root = try makeLibrary([
+            "Courses/Groups/notes.pdf": Data(),
+            "library.json": emptyLibraryData,
+            "AI/card-guidelines.md": Data("# ok".utf8),
+        ])
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let report = try await engine(root, server).run()
+        #expect(report.uploaded == 1)
+        #expect(report.failures.count == 2)
+        #expect(Set(report.failures.map(\.path)) == Set(["Courses/Groups/notes.pdf", "library.json"]))
+        #expect(server.fileData("Courses/Groups/notes.pdf") == originalNotes)
+        #expect(server.fileData("library.json") == populatedLibraryData)
+        #expect(server.fileData("AI/card-guidelines.md") == Data("# ok".utf8))
+    }
+
+    @Test func allowsInitialUploadOfZeroCourseLibraryWhenRemoteIsMissing() async throws {
+        let emptyLibraryData = try JSONCoding.encode(LibraryManifest.makeNew(name: "MathsMaster"))
+        let server = MockVPSServer()
+        let root = try makeLibrary(["library.json": emptyLibraryData])
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let report = try await engine(root, server).run()
+        #expect(report.uploaded == 1)
+        #expect(report.isClean)
+        #expect(server.fileData("library.json") == emptyLibraryData)
+    }
 }

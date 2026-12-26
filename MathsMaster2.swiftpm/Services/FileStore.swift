@@ -507,15 +507,23 @@ actor FileStore {
 
     private nonisolated static func syncAppend(_ data: Data, to url: URL) throws {
         try syncEnsureDirectory(url.deletingLastPathComponent())
+        let wasEvicted = syncIsEvictedPlaceholder(url)
         var coordinationError: NSError?
         var writeError: Error?
-        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: .forMerging, error: &coordinationError) { writeURL in
+        NSFileCoordinator(filePresenter: nil).coordinate(
+            readingItemAt: url, options: [],
+            writingItemAt: url, options: .forReplacing,
+            error: &coordinationError
+        ) { readURL, writeURL in
             do {
-                if FileManager.default.fileExists(atPath: writeURL.path) {
-                    let handle = try FileHandle(forWritingTo: writeURL)
-                    defer { try? handle.close() }
-                    try handle.seekToEnd()
-                    try handle.write(contentsOf: data)
+                if FileManager.default.fileExists(atPath: readURL.path) {
+                    var combined = try Data(contentsOf: readURL)
+                    combined.append(data)
+                    try combined.write(to: writeURL, options: .atomic)
+                } else if wasEvicted || syncIsEvictedPlaceholder(writeURL) {
+                    throw CocoaError(.fileReadNoSuchFile, userInfo: [
+                        NSLocalizedDescriptionKey: "Refused to overwrite evicted iCloud file \(writeURL.lastPathComponent) while appending."
+                    ])
                 } else {
                     try data.write(to: writeURL, options: .atomic)
                 }

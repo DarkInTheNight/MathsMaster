@@ -35,6 +35,12 @@ struct LectureNotesTests {
         #expect(f.sections.count == 1 && f.sections[0].title == "Lecture 3" && f.mainNotes == nil)
         #expect(LectureIndexFile.decode(Data("not json".utf8)).sections.isEmpty)
         #expect(LectureIndexFile.decode(Data("{}".utf8)).sections.isEmpty)
+        #expect(throws: Error.self) {
+            _ = try LectureIndexFile.decodeStrict(Data("not json".utf8))
+        }
+        #expect(throws: Error.self) {
+            _ = try LectureIndexFile.decodeStrict(Data(#"{"sections":"bad"}"#.utf8))
+        }
     }
 
     // MARK: Natural sorting and multi-PDF page ranges
@@ -102,6 +108,42 @@ struct LectureNotesTests {
         #expect(first.map(\.startPage) == [1, 8] && first.map(\.endPage) == [7, 30])
         let norm = LectureLogic.normalised([LectureSection(number: 2, startPage: 9, endPage: 9), LectureSection(number: 1, startPage: 1, endPage: 1)], totalPages: 12)
         #expect(norm.map(\.endPage) == [8, 12])
+    }
+
+    @Test func normalisedPreservesMultiPageEndYAndClampsSamePageSplits() {
+        // Multi-page lecture 1 starts low on p.1 (0.60) and ends at 0.45 on p.3, before lecture 2 at 0.50 on p.3.
+        // Because startPage (1) != endPage (3), endY (0.45) must NOT be compared against startY (0.60) and clobbered.
+        let l1 = LectureSection(number: 1, startPage: 1, endPage: 3, startY: 0.60, endY: 0.45)
+        let l2 = LectureSection(number: 2, startPage: 3, endPage: 6, startY: 0.50)
+        let multi = LectureLogic.normalised([l1, l2], totalPages: 6)
+        #expect(multi[0].endPage == 3)
+        #expect(multi[0].endY == 0.45)
+
+        // Same-page split with a small vertical gap (0.01 <= 0.02): endY must be clamped, not cleared to nil.
+        let s1 = LectureSection(number: 1, startPage: 5, endPage: 5, startY: 0.50, endY: nil)
+        let s2 = LectureSection(number: 2, startPage: 5, endPage: 8, startY: 0.51)
+        let samePageSmallGap = LectureLogic.normalised([s1, s2], totalPages: 8)
+        #expect(samePageSmallGap[0].endPage == 5)
+        #expect(samePageSmallGap[0].endY == 0.51)
+
+        // Same-page split where next lecture starts near the top (0.06 <= 0.08): endY must be clamped, not nil.
+        let t1 = LectureSection(number: 1, startPage: 2, endPage: 2, startY: 0.02, endY: nil)
+        let t2 = LectureSection(number: 2, startPage: 2, endPage: 4, startY: 0.06)
+        let samePageTop = LectureLogic.normalised([t1, t2], totalPages: 4)
+        #expect(samePageTop[0].endPage == 2)
+        #expect(samePageTop[0].endY == 0.06)
+    }
+
+    @Test func importItemsWithIDsPreserveDuplicateFilenames() {
+        let idA = UUID()
+        let idB = UUID()
+        let items = LectureLogic.makeImportItems([
+            (id: idA, name: "notes.pdf", pageCount: 3),
+            (id: idB, name: "notes.pdf", pageCount: 5),
+        ], firstNumber: 1)
+        #expect(items.count == 2)
+        #expect(Set(items.map(\.id)) == Set([idA, idB]))
+        #expect(items.map(\.pageCount).sorted() == [3, 5])
     }
 
     @Test func detectsLectureHeadings() {

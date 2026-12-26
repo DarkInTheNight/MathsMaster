@@ -31,14 +31,35 @@ extension LibraryStore {
         courseFolderURL(course)?.appendingPathComponent(LectureIndexFile.fileName)
     }
 
+    /// Reads `lectures.json` for `course`. Returns an empty index only when the file does not exist
+    /// (neither locally nor as an evicted iCloud placeholder). Throws if an existing or evicted file
+    /// fails to read or decode so writers never overwrite an unreadable index with an empty one.
+    func readLectureIndex(_ course: Course) async throws -> LectureIndexFile {
+        guard let store = fileStore, let url = lectureIndexURL(course) else {
+            throw LectureNotesError.noLibrary
+        }
+        guard await store.existsOrEvicted(url) else {
+            return LectureIndexFile()
+        }
+        let data = try await store.readData(at: url)
+        return try LectureIndexFile.decodeStrict(data)
+    }
+
     func loadLectureIndex(_ course: Course) async -> LectureIndexFile {
-        guard let store = fileStore, let url = lectureIndexURL(course), await store.existsOrEvicted(url),
-              let data = try? await store.readData(at: url) else { return LectureIndexFile() }
-        return LectureIndexFile.decode(data)
+        do {
+            return try await readLectureIndex(course)
+        } catch {
+            AppLog.shared.error("Couldn't read lectures.json for \(course.name): \(error.localizedDescription)")
+            return LectureIndexFile()
+        }
     }
 
     func saveLectureIndex(_ index: LectureIndexFile, for course: Course) async {
         guard let store = fileStore, let url = lectureIndexURL(course) else { return }
+        if await store.isEvictedPlaceholder(url) {
+            AppLog.shared.error("Refusing to overwrite evicted lectures.json for \(course.name).")
+            return
+        }
         do { try await store.writeJSON(index, to: url) } catch {
             AppLog.shared.error("Saving lectures.json for \(course.name) failed: \(error.localizedDescription)")
         }
@@ -47,7 +68,13 @@ extension LibraryStore {
     /// Stamps the lectures as "cards generated" (when a generation job for them finishes).
     func markLecturesGenerated(courseID: UUID, numbers: [Int], at date: Date = Date()) async {
         guard let course = manifest.course(courseID) else { return }
-        var index = await loadLectureIndex(course)
+        var index: LectureIndexFile
+        do {
+            index = try await readLectureIndex(course)
+        } catch {
+            AppLog.shared.error("Refusing to update lectures.json for \(course.name) (unreadable): \(error.localizedDescription)")
+            return
+        }
         var changed = false
         for i in index.sections.indices where numbers.contains(index.sections[i].number) {
             index.sections[i].cardsGeneratedAt = date
@@ -75,7 +102,13 @@ extension LibraryStore {
     }
 
     func setMainNotes(_ document: DocumentSummary, in course: Course) async {
-        var index = await loadLectureIndex(course)
+        var index: LectureIndexFile
+        do {
+            index = try await readLectureIndex(course)
+        } catch {
+            AppLog.shared.error("Refusing to update mainNotes in lectures.json for \(course.name) (unreadable): \(error.localizedDescription)")
+            return
+        }
         let entry = notesEntry(document)
         index.mainNotes = MainNotesRef(kind: entry.kind, fileName: entry.fileName)
         await saveLectureIndex(index, for: course)
@@ -145,7 +178,12 @@ extension LibraryStore {
         for i in real.indices where i < merged.counts.count { real[i].pageCount = merged.counts[i] }
         let added = LectureLogic.sections(for: real, existingPages: merged.existingPages)
 
-        var index = await loadLectureIndex(course)
+        var index: LectureIndexFile
+        do {
+            index = try await readLectureIndex(course)
+        } catch {
+            throw LectureNotesError.writeFailed("Couldn't read existing lectures.json: \(error.localizedDescription)")
+        }
         let target: URL
         if let existingURL {
             target = existingURL
@@ -186,8 +224,8 @@ extension LibraryStore {
 
     /// Adds a handwritten lecture: one blank page at the end of the Main Notes (PDF or notebook); the editor adds more as you write.
     func addHandwrittenLecture(to document: DocumentSummary, in course: Course) async throws {
+        var index = try await readLectureIndex(course)
         var m = try await loadManifest(for: document)
-        var index = await loadLectureIndex(course)
         let total = m.pages.count
         let first = total + 1
         _ = m.insertTemplatePage(at: m.pages.count)

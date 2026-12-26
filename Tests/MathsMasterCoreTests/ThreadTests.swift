@@ -293,6 +293,8 @@ import Testing
         #expect(AIAvailability.ready.canSend)
         #expect(AIAvailability.notConfigured.needsSettings)
         #expect(!AIAvailability.claudeSignedOut.message.isEmpty)
+        #expect(!AIAvailability.claudeSignedOut.message.localizedCaseInsensitiveContains("claude"))
+        #expect(AIAvailability.claudeSignedOut.message == VPSError.server(status: 503, code: "claude_auth", message: "").userMessage)
     }
 
     @Test func promptsQuoteTheLine() {

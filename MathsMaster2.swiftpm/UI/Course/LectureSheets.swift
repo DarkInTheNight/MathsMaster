@@ -144,9 +144,7 @@ struct ImportLecturePDFsSheet: View {
             let files = await library.readPickedPDFs(urls)
             picked = Dictionary(uniqueKeysWithValues: files.map { ($0.id, $0) })
             let first = (existingSections.map(\.number).max() ?? 0) + 1
-            var made = LectureLogic.makeImportItems(files.map { ($0.fileName, $0.pageCount) }, firstNumber: first)
-            // The logic sorts by name; tie each item back to its picked file by name.
-            for i in made.indices { if let f = files.first(where: { $0.fileName == made[i].fileName && picked[$0.id] != nil }) { made[i].id = f.id } }
+            let made = LectureLogic.makeImportItems(files.map { (id: $0.id, name: $0.fileName, pageCount: $0.pageCount) }, firstNumber: first)
             items = made
             reading = false
             if made.isEmpty { errorText = "None of those files could be read as PDFs."; dismiss() }
@@ -281,7 +279,13 @@ struct SplitLecturesSheet: View {
     }
 
     private func save() async {
-        var index = await library.loadLectureIndex(course)
+        var index: LectureIndexFile
+        do {
+            index = try await library.readLectureIndex(course)
+        } catch {
+            message = "Couldn't read existing lectures.json: \(error.localizedDescription)"
+            return
+        }
         let cleaned = LectureLogic.normalised(sections, totalPages: notes.pageCount)
         // Keep "cards generated" stamps for lectures whose number is unchanged.
         let stamps = Dictionary(index.sections.map { ($0.number, $0.cardsGeneratedAt) }, uniquingKeysWith: { a, _ in a })
@@ -605,7 +609,13 @@ struct DetectLecturesSheet: View {
     private func apply() async {
         saving = true
         defer { saving = false }
-        var index = await library.loadLectureIndex(course)
+        var index: LectureIndexFile
+        do {
+            index = try await library.readLectureIndex(course)
+        } catch {
+            phase = .failed("Couldn't read existing lectures.json: \(error.localizedDescription)")
+            return
+        }
         index.sections = LectureLogic.normalised(sections, totalPages: notes.pageCount)
         await library.saveLectureIndex(index, for: course)
         onApplied()
