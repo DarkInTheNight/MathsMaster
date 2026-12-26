@@ -82,6 +82,21 @@ class Workspace:
         out.mkdir(parents=True, exist_ok=True)
         return att, out
 
+    def range_dir(self, run_id: str) -> Path:
+        d = self.root / "runs" / run_id / "range"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def resolve_document(self, rel: str) -> Path:
+        """Resolve a document path that is either staged per-run (`runs/...`) or under `course/`."""
+        if rel.startswith("runs/"):
+            return resolve_under(self.root, rel)
+        return resolve_under(self.course_dir, rel)
+
+    def doc_display_path(self, rel: str) -> str:
+        """Workspace-relative path shown to AI tools (`runs/<id>/range/...` or `course/...`)."""
+        return rel if rel.startswith("runs/") else f"course/{rel}"
+
     def inventory(self, limit: int = 400) -> list[str]:
         lines: list[str] = []
         for dirpath, dirnames, filenames in os.walk(self.course_dir):

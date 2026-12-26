@@ -294,7 +294,7 @@ def job_task(
     att = _attachments_block(run_id, attachments)
 
     if kind == "generate_cards":
-        docs = "these documents: " + ", ".join(f"course/{d}" for d in params["documents"]) if params.get("documents") else ""
+        docs = "these documents: " + ", ".join(ws.doc_display_path(d) for d in params["documents"]) if params.get("documents") else ""
         if params.get("lectures"):
             scope = f"lectures {params['lectures']}" + (f", in {docs}" if docs else "")
         else:
@@ -497,7 +497,7 @@ def pages_task(
         )
     return (
         f"# Task: generate cards for {ws.course.name} from pages {first}–{last} of `{document}` (part {chunk} of {chunks}; the document has {total_pages} pages)\n\n"
-        f"`course/{document}` is a scanned, handwritten notebook: every page is a photo with no text layer, and the file is far too large "
+        f"`{ws.doc_display_path(document)}` is a scanned, handwritten notebook: every page is a photo with no text layer, and the file is far too large "
         "for a PDF reader. **Don't open the PDF.** The server rendered the pages of this part to images for you "
         f"(long edge about 1600 px): primary pages {names}. The number in each file name is the page number in the PDF.\n\n"
         f"Open every primary page image from {first} to {last} with Read / read_file, in order, and read it carefully (open look-ahead/look-behind "

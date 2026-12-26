@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import contextlib
 import shutil
 import logging
 import re
@@ -84,7 +85,7 @@ class DecodedAudio:
     ext: str
     gemini_mime_type: str
     raw: bytes
-    clean_b64: str
+    clean_b64: str = ""
 
 
 def decode_audio_payload(media_type: str, data: str) -> DecodedAudio:
@@ -216,6 +217,7 @@ class AudioTranscriber:
         api_key = self.settings.gemini_api_key.strip()
         model = self.settings.gemini_transcribe_model.strip() or "gemini-2.5-flash"
         url = f"{_GEMINI_API_BASE}/{model}:generateContent"
+        b64_data = decoded.clean_b64 or base64.b64encode(decoded.raw).decode("ascii")
         body = {
             "contents": [
                 {
@@ -224,7 +226,7 @@ class AudioTranscriber:
                         {
                             "inlineData": {
                                 "mimeType": decoded.gemini_mime_type,
-                                "data": decoded.clean_b64,
+                                "data": b64_data,
                             }
                         },
                     ]
@@ -346,10 +348,20 @@ class AudioTranscriber:
                     raise
         return await self._transcribe_runner(decoded, context_hint)
 
+    @staticmethod
+    async def _kill_proc(proc: asyncio.subprocess.Process | None) -> None:
+        if proc is None or proc.returncode is not None:
+            return
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        with contextlib.suppress(Exception):
+            await proc.wait()
+
     async def _probe_duration(self, path: Path) -> float | None:
         ffprobe = shutil.which("ffprobe")
         if not ffprobe or not shutil.which("ffmpeg"):
             return None
+        proc: asyncio.subprocess.Process | None = None
         try:
             proc = await asyncio.create_subprocess_exec(
                 ffprobe, "-v", "error", "-show_entries", "format=duration",
@@ -358,13 +370,18 @@ class AudioTranscriber:
             )
             out, _ = await asyncio.wait_for(proc.communicate(), timeout=60)
             return float(out.decode().strip()) if proc.returncode == 0 else None
+        except asyncio.CancelledError:
+            await self._kill_proc(proc)
+            raise
         except Exception:
+            await self._kill_proc(proc)
             return None
 
     async def _split_chunks(self, src: Path, out_dir: Path, seconds: int) -> list[Path]:
         ffmpeg = shutil.which("ffmpeg")
         if not ffmpeg:
             return []
+        proc: asyncio.subprocess.Process | None = None
         try:
             proc = await asyncio.create_subprocess_exec(
                 ffmpeg, "-v", "error", "-y", "-i", str(src), "-vn", "-ac", "1", "-ar", "16000",
@@ -375,7 +392,11 @@ class AudioTranscriber:
             await asyncio.wait_for(proc.wait(), timeout=max(120, self.settings.audio_timeout_s))
             if proc.returncode != 0:
                 return []
+        except asyncio.CancelledError:
+            await self._kill_proc(proc)
+            raise
         except Exception:
+            await self._kill_proc(proc)
             return []
         return sorted(out_dir.glob("chunk-*.wav"))
 
@@ -398,11 +419,13 @@ class AudioTranscriber:
                 return None
             await asyncio.to_thread(src.unlink)
             gate = asyncio.Semaphore(max(1, self.settings.fast_concurrency))
+            needs_b64 = bool(self.settings.gemini_api_key.strip())
 
             async def one(path: Path) -> tuple[str, str, str]:
-                raw = await asyncio.to_thread(path.read_bytes)
-                d = DecodedAudio("audio/wav", ".wav", "audio/wav", raw, base64.b64encode(raw).decode())
                 async with gate:
+                    raw = await asyncio.to_thread(path.read_bytes)
+                    clean_b64 = base64.b64encode(raw).decode("ascii") if needs_b64 else ""
+                    d = DecodedAudio("audio/wav", ".wav", "audio/wav", raw, clean_b64)
                     return await self._transcribe_one(d, context_hint)
 
             results = await asyncio.gather(*(one(c) for c in chunks))

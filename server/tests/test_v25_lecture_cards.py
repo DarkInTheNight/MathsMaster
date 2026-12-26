@@ -65,10 +65,11 @@ def test_range_job_slices_pdf_prompts_and_offsets_pages(client, auth, settings, 
 
     def handler(req):
         seen["prompt"] = req.prompt
-        ws_course = Path(req.cwd) / "course"
-        sliced = sorted((ws_course / "_range").glob("*.pdf"))
+        ws_root = Path(req.cwd)
+        assert not (ws_root / "course" / "_range").exists()
+        sliced = sorted((ws_root / "runs").glob("*/range/*.pdf"))
         seen["slices"] = [len(PdfReader(str(p)).pages) for p in sliced]
-        seen["slice_names"] = [f"_range/{p.name}" for p in sliced]
+        seen["slice_names"] = [p.relative_to(ws_root).as_posix() for p in sliced]
         write_out(req, {"cards": [
             {"front": "A", "back": "a", "label": "Theorem", "source": {"document": seen["slice_names"][0], "page": 1}},
             {"front": "B", "back": "b", "label": "Definition", "lecture": 99, "source": {"document": seen["slice_names"][0], "page": 3}},
@@ -126,7 +127,39 @@ def test_range_retry_reslices_from_original_documents(client, auth, settings, fa
     fake_runner.handler = lambda req: (write_out(req, {"cards": [], "report": {"summary": "", "possibleErrors": [], "unclear": [], "notDone": []}}), ok_events(req))[1]
     job = finished(client, auth, post_job(client, auth, {"page_start": 2, "page_end": 3}).json()["id"])
     assert job["params"]["rangeDocuments"] == ["Lecture notes/notes.pdf"]
-    assert job["params"]["documents"][0].startswith("_range/")
+    assert job["params"]["documents"][0].startswith(f"runs/{job['id']}/range/")
+
+
+def test_range_slices_survive_concurrent_workspace_prepare_and_cleanup(client, auth, settings, fake_runner):
+    put_pdf(settings, 8)
+    checked = {}
+
+    def handler(req):
+        ws_root = Path(req.cwd)
+        sliced = sorted((ws_root / "runs").glob("*/range/*.pdf"))
+        assert len(sliced) == 1
+        # Simulate a concurrent chat/explain request refreshing the course workspace.
+        client.app.state.jobs.workspaces.prepare(COURSE_ID)
+        checked["still_exists"] = sliced[0].is_file()
+        checked["slice_path"] = sliced[0]
+        checked["prompt_has_run_path"] = sliced[0].relative_to(ws_root).as_posix() in req.prompt
+        assert f"course/runs/" not in req.prompt
+        write_out(req, {"cards": [
+            {"front": "A", "back": "a", "label": "Theorem",
+             "source": {"document": sliced[0].relative_to(ws_root).as_posix(), "page": 1}},
+        ], "report": {"summary": "1", "possibleErrors": [], "unclear": [], "notDone": []}})
+        return ok_events(req)
+
+    fake_runner.handler = handler
+    r = post_job(client, auth, {"page_start": 3, "page_end": 5})
+    assert r.status_code == 202
+    job = finished(client, auth, r.json()["id"])
+    assert job["status"] == "succeeded", job
+    assert checked["still_exists"] is True
+    assert checked["prompt_has_run_path"] is True
+    # Cleaned up automatically with the run dir when the job completes.
+    assert not checked["slice_path"].exists()
+    assert job["result"]["cards"][0]["source"] == {"document": "Lecture notes/notes.pdf", "page": 3}
 
 
 # ------------------------------------------------------------------ link-notes

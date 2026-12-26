@@ -116,15 +116,20 @@ workflows:
           cd "$CM_BUILD_DIR/main"
           git config user.name "DarkInTheNight"
           git config user.email "65918974+DarkInTheNight@users.noreply.github.com"
+          PUSHED=0
           for attempt in 1 2 3 4 5; do
             python3 -I "$CM_BUILD_DIR/update-feed.py" sidestore/apps.json "$VERSION" "$SIZE" "$NOTES" "$TAG"
             python3 -c "import json; json.load(open('sidestore/apps.json'))"
             git add sidestore
-            git commit -qm "SideStore source: MathsMaster $VERSION" || { echo "feed unchanged"; break; }
-            git push origin main && break
+            git commit -qm "SideStore source: MathsMaster $VERSION" || { echo "feed unchanged"; PUSHED=1; break; }
+            if git push origin main; then
+              PUSHED=1
+              break
+            fi
             git pull -q --rebase origin main || git rebase --abort
             git reset -q --hard origin/main
           done
+          test "$PUSHED" = "1" || { echo "ERROR: failed to push sidestore/apps.json after 5 attempts" >&2; exit 1; }
     artifacts:
       - $CM_BUILD_DIR/ipa/*.ipa
 

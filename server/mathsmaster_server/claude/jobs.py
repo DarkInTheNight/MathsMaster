@@ -510,7 +510,7 @@ class JobManager:
             if job["kind"] == "generate_cards" and lecture_range.has_range(job["params"]):
                 try:
                     job["params"] = await asyncio.to_thread(
-                        lecture_range.slice_documents, ws.course_dir, job["params"], job["id"])
+                        lecture_range.slice_documents, ws.course_dir, job["params"], job["id"], ws_root=ws.root)
                 except lecture_range.RangeError as exc:
                     self._finish(job, "failed", {"code": exc.code, "message": exc.message})
                     return
@@ -716,7 +716,7 @@ class JobManager:
             if not rel.lower().endswith(".pdf"):
                 continue
             try:
-                path = resolve_under(ws.course_dir, rel)
+                path = ws.resolve_document(rel)
             except BadPath:
                 continue
             if path.is_file():
@@ -969,7 +969,7 @@ class JobManager:
         self._save(job)
         try:
             rendered = await asyncio.to_thread(
-                tools.render, ws.course_dir / u["document"], render_first, render_last, pages_abs, s.scan_long_edge, s.scan_jpeg_quality)
+                tools.render, ws.resolve_document(u["document"]), render_first, render_last, pages_abs, s.scan_long_edge, s.scan_jpeg_quality)
         except PdfToolsMissing as exc:
             raise RunFailed("pdf_renderer_missing", f"The server can't render PDF pages: {exc}. Install poppler-utils.") from exc
         except PdfUnreadable as exc:

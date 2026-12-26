@@ -141,9 +141,11 @@ def range_block(params: dict) -> str:
     return "\n\n".join(lines)
 
 
-def slice_documents(course_dir: Path, params: dict, job_id: str) -> dict:
+def slice_documents(course_dir: Path, params: dict, job_id: str, *, ws_root: Path | None = None) -> dict:
     """Write page-range excerpts of the in-scope PDFs; return params updated with `documents` and `rangeSlices`.
 
+    Slices are staged under `<ws_root>/runs/<job_id>/range/` (isolated per run so concurrent
+    `workspaces.prepare()` calls cannot delete them under a running job, and cleaned up with the run dir).
     Raises RangeError when nothing in scope has pages in the range.
     """
     from pypdf import PdfReader, PdfWriter  # required dependency
@@ -158,7 +160,12 @@ def slice_documents(course_dir: Path, params: dict, job_id: str) -> dict:
             if p.suffix.lower() == ".pdf" and p.is_file()
             and not any(part.startswith((".", "_")) for part in p.relative_to(course_dir).parts)
         )
-    out_dir = course_dir / RANGE_DIR
+    if ws_root is not None:
+        out_dir = ws_root / "runs" / job_id / "range"
+        rel_prefix = f"runs/{job_id}/range"
+    else:
+        out_dir = course_dir / RANGE_DIR
+        rel_prefix = RANGE_DIR
     out_dir.mkdir(parents=True, exist_ok=True)
     slices: dict[str, dict] = {}
     for rel in cands:
@@ -179,8 +186,9 @@ def slice_documents(course_dir: Path, params: dict, job_id: str) -> dict:
             w = PdfWriter()
             for i in range(ps - 1, end):
                 w.add_page(reader.pages[i])
-            dest_rel = f"{RANGE_DIR}/{job_id}-{len(slices)}-p{ps}-{end}.pdf"
-            with open(course_dir / dest_rel, "wb") as fh:
+            filename = f"{job_id}-{len(slices)}-p{ps}-{end}.pdf"
+            dest_rel = f"{rel_prefix}/{filename}"
+            with open(out_dir / filename, "wb") as fh:
                 w.write(fh)
         except Exception as exc:  # unreadable/encrypted PDF
             raise RangeError("pdf_unreadable", f"couldn't slice {rel}: {exc}") from exc

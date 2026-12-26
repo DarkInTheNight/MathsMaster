@@ -109,6 +109,11 @@ def _doctor(settings: Settings, live: bool) -> int:
     tools = PdfTools()
     line(tools.available(), "PDF page renderer (poppler-utils: pdfinfo, pdftotext, pdftoppm)"
          + ("" if tools.available() else ": MISSING, scanned or large PDFs can't be read. Run: sudo apt install poppler-utils"))
+    has_ffmpeg = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+    if has_ffmpeg:
+        print("  ok   audio chunker (ffmpeg, ffprobe)")
+    else:
+        print("  info audio chunker (ffmpeg, ffprobe): MISSING (long voice notes won't auto-chunk; run: sudo apt install ffmpeg)")
     if settings.claude_runner == "fake":
         print("  info MM_CLAUDE_RUNNER=fake: AI is simulated")
         return 0 if ok else 1

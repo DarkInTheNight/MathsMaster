@@ -84,3 +84,32 @@ def test_jobs_progress_and_cleanup(tmp_path):
         await asyncio.sleep(0.01)
         assert jobs.get(j["job_id"]) is None  # ttl purge
     asyncio.run(go())
+
+
+def test_lecture_jobs_stop_cancels_inflight_and_removes_tmp_dir(tmp_path):
+    import asyncio
+
+    started = asyncio.Event()
+
+    class SlowDetector:
+        async def detect(self, pdf, course, progress):
+            started.set()
+            await asyncio.sleep(60)
+            return {"lectures": [], "page_count": 1, "method": "text"}
+
+    async def go():
+        jobs = lectures.LectureJobs(SlowDetector())
+        up_dir = tmp_path / "mm-lecup-test"
+        up_dir.mkdir()
+        pdf = up_dir / "notes.pdf"
+        pdf.write_bytes(b"%PDF-1.4")
+        j = jobs.start(pdf, up_dir, "Analysis")
+        await started.wait()
+        assert up_dir.exists()
+        await jobs.stop()
+        assert not up_dir.exists()
+        assert not jobs._tasks
+        status = jobs.get(j["job_id"])
+        assert status["status"] == "error" and status["error"]["code"] == "cancelled"
+
+    asyncio.run(go())
