@@ -89,6 +89,7 @@ class Settings:
     job_concurrency: int = 1
     fast_concurrency: int = 2
     thread_concurrency: int = 2
+    max_ai_procs: int = 2
     fix_rounds: int = 2
 
     # Scanned / handwritten PDFs: pages are rendered to images and read in chunks (claude/scan.py)
@@ -191,6 +192,7 @@ class Settings:
             job_concurrency=max(1, _int("MM_JOB_CONCURRENCY", 1)),
             fast_concurrency=max(1, _int("MM_FAST_CONCURRENCY", 2)),
             thread_concurrency=max(1, _int("MM_THREAD_CONCURRENCY", 2)),
+            max_ai_procs=max(1, _int("MM_MAX_AI_PROCS", 2)),
             fix_rounds=max(0, _int("MM_FIX_ROUNDS", 2)),
             scan_chunk_pages=max(1, _int("MM_SCAN_CHUNK_PAGES", 13)),
             scan_chunk_pages_agy=max(1, _int("MM_SCAN_CHUNK_PAGES_AGY", 18)),

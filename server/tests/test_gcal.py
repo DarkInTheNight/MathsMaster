@@ -98,6 +98,40 @@ def test_apps_script_timeout_and_fallback_to_backup(tmp_path):
     assert [e["id"] for e in calls[0]["supervisions"]] == ["u1"]
 
 
+def test_gcal_sync_refuses_empty_fallback_when_schedule_missing_or_corrupt(tmp_path):
+    calls = []
+
+    def handler(req):
+        calls.append(req)
+        return httpx.Response(200, json={"ok": True})
+
+    app, h, s = make(tmp_path, httpx.MockTransport(handler),
+                     gcal_webhook_url="https://script.google.com/x", gcal_webhook_secret="s")
+    with TestClient(app) as c:
+        # Missing mirror/schedule.json -> 409 schedule_not_mirrored, never calls gcal.sync([]).
+        r1 = c.post("/v1/calendar/gcal-sync", headers=h)
+        assert r1.status_code == 409 and r1.json()["error"]["code"] == "schedule_not_mirrored"
+        r2 = c.post("/v1/calendar/gcal-sync", headers=h, json={})
+        assert r2.status_code == 409 and r2.json()["error"]["code"] == "schedule_not_mirrored"
+
+        # Corrupt JSON -> 409 schedule_not_mirrored.
+        s.mirror_dir.mkdir(parents=True, exist_ok=True)
+        (s.mirror_dir / "schedule.json").write_text("{not valid json")
+        r3 = c.post("/v1/calendar/gcal-sync", headers=h)
+        assert r3.status_code == 409 and r3.json()["error"]["code"] == "schedule_not_mirrored"
+
+        # Missing events list -> 409 schedule_not_mirrored.
+        (s.mirror_dir / "schedule.json").write_text(json.dumps({"version": 1}))
+        r4 = c.post("/v1/calendar/gcal-sync", headers=h)
+        assert r4.status_code == 409 and r4.json()["error"]["code"] == "schedule_not_mirrored"
+
+        assert calls == []
+
+        # Explicit empty supervisions list is still allowed when intentionally requested.
+        r5 = c.post("/v1/calendar/gcal-sync", headers=h, json={"supervisions": []})
+        assert r5.status_code == 200 and len(calls) == 1
+
+
 # ------------------------------------------------------------------ service account
 
 class FakeCalendar:

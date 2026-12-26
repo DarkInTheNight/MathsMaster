@@ -468,14 +468,24 @@ def make_router(settings: Settings, runner: ClaudeRunner | RunnerRouter | None =
 
 def _backup_supervisions(settings: Settings) -> list[dict]:
     """Supervision events from the mirrored schedule.json (fallback when the client sends none)."""
+    path = settings.mirror_dir / "schedule.json"
     try:
-        data = json.loads((settings.mirror_dir / "schedule.json").read_text("utf-8"))
-    except (OSError, ValueError):
-        return []
-    events = data.get("events") if isinstance(data, dict) else None
+        data = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ApiError(
+            409,
+            "schedule_not_mirrored",
+            "schedule.json is missing or unreadable in the VPS backup mirror; refusing to sync an empty supervision list",
+        ) from exc
+    if not isinstance(data, dict) or not isinstance(data.get("events"), list):
+        raise ApiError(
+            409,
+            "schedule_not_mirrored",
+            "schedule.json in the VPS backup mirror is malformed; refusing to sync an empty supervision list",
+        )
     return [
         {**e, "id": str(e.get("id") or "")}
-        for e in (events or [])
+        for e in data["events"]
         if isinstance(e, dict) and e.get("kind") == "supervision"
     ]
 
@@ -534,6 +544,7 @@ def create_app(
             hk.cancel()
             await jobs.stop()
             await threads.stop()
+            await lecture_jobs.stop()
             await imports.stop()
             await router.evict_warm()
 
@@ -548,6 +559,7 @@ def create_app(
     app.state.mirror = mirror
     app.state.jobs = jobs
     app.state.threads = threads
+    app.state.lecture_jobs = lecture_jobs
     app.state.sheets = sheets
     app.state.study = study
     app.state.coaching = coaching

@@ -681,6 +681,35 @@ class LaneConfig:
 FALLBACK_CODES = frozenset({"claude_limit", "claude_auth", "claude_missing"})
 
 
+class _GatedRunner:
+    """Wraps a ClaudeRunner so every run() acquires the router's shared process semaphore."""
+
+    def __init__(self, inner: ClaudeRunner, sem: asyncio.Semaphore):
+        self._inner = inner
+        self._sem = sem
+
+    @property
+    def name(self) -> str:
+        return self._inner.name
+
+    def available(self) -> bool:
+        return getattr(self._inner, "available", lambda: True)()
+
+    async def run(self, req: RunRequest) -> AsyncIterator[RunEvent]:
+        async with self._sem:
+            agen = self._inner.run(req)
+            try:
+                async for ev in agen:
+                    yield ev
+            finally:
+                aclose = getattr(agen, "aclose", None)
+                if aclose is not None:
+                    await aclose()
+
+    def __getattr__(self, item: str):
+        return getattr(self._inner, item)
+
+
 class RunnerRouter:
     """Resolves the active runner, model, and effort for each lane (`jobs`, `threads`, `fast`)."""
 
@@ -699,6 +728,11 @@ class RunnerRouter:
         self.agy = agy or AgyRunner(settings.agy_bin, token_file=settings.agy_token_path, warm_idle_s=settings.agy_warm_idle_s)
         self.agy_cooldown_s = float(settings.agy_cooldown_s if agy_cooldown_s is None else agy_cooldown_s)
         self._agy_cooldown_until: float = 0.0
+        self.max_ai_procs: int = max(1, int(settings.max_ai_procs))
+        self._proc_sem = asyncio.Semaphore(self.max_ai_procs)
+
+    def _gated(self, runner: ClaudeRunner) -> ClaudeRunner:
+        return _GatedRunner(runner, self._proc_sem)
 
     def _pref(self, lane: Lane) -> str:
         s = self.settings
@@ -726,7 +760,7 @@ class RunnerRouter:
         effort = {"jobs": s.claude_effort_jobs, "threads": s.claude_effort_threads, "fast": s.claude_effort_fast}[lane]
         tools = s.claude_tools_threads if lane == "threads" else s.claude_tools
         return LaneConfig(
-            runner=self.claude,
+            runner=self._gated(self.claude),
             provider="claude",
             model=model,
             effort=effort,
@@ -742,7 +776,7 @@ class RunnerRouter:
             effort = {"jobs": s.claude_effort_jobs, "threads": s.claude_effort_threads, "fast": s.claude_effort_fast}[lane]
             tools = s.claude_tools_threads if lane == "threads" else s.claude_tools
             return LaneConfig(
-                runner=self.override,
+                runner=self._gated(self.override),
                 provider=getattr(self.override, "name", "fake"),
                 model=model,
                 effort=effort,
@@ -755,7 +789,7 @@ class RunnerRouter:
             model = {"jobs": s.agy_model_jobs, "threads": s.agy_model_threads, "fast": s.agy_model_fast}[lane]
             effort = {"jobs": s.agy_effort_jobs, "threads": s.agy_effort_threads, "fast": s.agy_effort_fast}[lane]
             return LaneConfig(
-                runner=self.agy,
+                runner=self._gated(self.agy),
                 provider="agy",
                 model=model,
                 effort=effort,

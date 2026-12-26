@@ -159,13 +159,18 @@ jobs:
           cd "$RUNNER_TEMP/main"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          PUSHED=0
           for attempt in 1 2 3 4 5; do
             python3 -I "$RUNNER_TEMP/update-feed.py" sidestore/apps.json "$VERSION" "$SIZE" "$NOTES" "$TAG"
             python3 -c "import json; json.load(open('sidestore/apps.json'))"
             git add sidestore
-            git commit -qm "SideStore source: MathsMaster $VERSION" || { echo "feed unchanged"; break; }
-            git push origin main && break
+            git commit -qm "SideStore source: MathsMaster $VERSION" || { echo "feed unchanged"; PUSHED=1; break; }
+            if git push origin main; then
+              PUSHED=1
+              break
+            fi
             git pull -q --rebase origin main || git rebase --abort
             git reset -q --hard origin/main
           done
+          test "$PUSHED" = "1" || { echo "ERROR: failed to push sidestore/apps.json after 5 attempts" >&2; exit 1; }
           curl -fsSL "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/sidestore/apps.json" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['apps'][0]['versions'][0])" || true

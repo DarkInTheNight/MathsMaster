@@ -347,3 +347,45 @@ def test_fast_lane_not_blocked_by_running_generate_cards(client, auth, settings,
 
     release_batch["go"] = True
     assert finished(client, auth, batch_id)["status"] == "succeeded"
+
+
+def test_runner_router_global_ai_semaphore_caps_concurrency(tmp_path, monkeypatch):
+    monkeypatch.setenv("MM_MAX_AI_PROCS", "2")
+    env_s = Settings.from_env()
+    assert env_s.max_ai_procs == 2
+
+    active = 0
+    peak = 0
+
+    class CountingRunner:
+        name = "counting"
+
+        def available(self):
+            return True
+
+        async def run(self, req):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            try:
+                await asyncio.sleep(0.05)
+                yield RunEvent("result", {"text": "ok", "isError": False})
+            finally:
+                active -= 1
+
+    s = Settings(data_dir=tmp_path / "data", max_ai_procs=2)
+    router = RunnerRouter(s, override=CountingRunner())
+
+    async def one(lane):
+        cfg = router.resolve(lane)
+        return [ev async for ev in cfg.runner.run(agy_req(tmp_path))]
+
+    async def go():
+        # Launch 6 overlapping calls across all 3 lanes; peak active must never exceed 2.
+        lanes = ["jobs", "threads", "fast", "fast", "threads", "fast"]
+        results = await asyncio.gather(*(one(ln) for ln in lanes))
+        assert len(results) == 6
+        assert all(r[-1].type == "result" for r in results)
+
+    asyncio.run(go())
+    assert peak == 2 and active == 0

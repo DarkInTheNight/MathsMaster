@@ -511,6 +511,14 @@ class LectureJobs:
         job = self._jobs.get(job_id)
         return self.public(job) if job else None
 
+    async def stop(self) -> None:
+        """Cancel all in-flight lecture detection tasks and wait for temp PDFs to be cleaned up."""
+        tasks = list(self._tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
     async def _run(self, job: dict, pdf: Path, tmp_dir: Path | None, course_name: str) -> None:
         import time
 
@@ -522,6 +530,10 @@ class LectureJobs:
             job["result"] = await asyncio.wait_for(self.detector.detect(pdf, course_name, progress), self.timeout_s)
             job.update(status="done", progress="Done", pages_done=job["result"]["page_count"],
                        page_count=job["result"]["page_count"])
+        except asyncio.CancelledError:
+            job.update(status="error", progress="Cancelled",
+                       error={"code": "cancelled", "message": "server shutting down"})
+            raise
         except asyncio.TimeoutError:
             job.update(status="error", progress="Timed out",
                        error={"code": "timeout", "message": f"detection exceeded {self.timeout_s}s"})
