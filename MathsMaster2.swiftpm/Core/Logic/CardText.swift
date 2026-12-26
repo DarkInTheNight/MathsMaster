@@ -26,6 +26,57 @@ enum CardText {
         "defs", "marker", "use", "title", "foreignobject", "lineargradient", "radialgradient", "stop",
     ]
 
+    // MARK: Hoisted Static Regexes
+
+    private static let reContextualNumbering = try! NSRegularExpression(pattern: #"\b(Theorem|Lemma|Proposition|Corollary|Definition|Example|Exercise|Section|Chapter)\s+\d+(\.\d+)*"#)
+    private static let reContextualEquation = try! NSRegularExpression(pattern: #"(?i)\b(equation|eq\.)\s*\(\d+(\.\d+)*\)"#)
+    private static let reCrossReference = try! NSRegularExpression(pattern: #"(?i)\b(previous|next|earlier|last|other|above)\s+card"#)
+    private static let reLatexEnv = try! NSRegularExpression(pattern: #"\\(begin|end)\{([^}]*)\}"#)
+    private static let reHTMLTag = try! NSRegularExpression(pattern: #"<(/?)([a-zA-Z][a-zA-Z0-9]*)\b[^>]*?(/?)>"#)
+    private static let reSectionBold = try! NSRegularExpression(pattern: #"<b>([^<]{1,60}?):\s*</b>"#)
+
+    private static let reProtectedBlocks: [NSRegularExpression] = [
+        try! NSRegularExpression(pattern: #"(?is)<svg\b[^>]*>[\s\S]*?</svg\s*>"#),
+        try! NSRegularExpression(pattern: #"(?is)<table\b[^>]*>[\s\S]*?</table\s*>"#),
+        try! NSRegularExpression(pattern: #"(?is)<pre\b[^>]*>[\s\S]*?</pre\s*>"#),
+        try! NSRegularExpression(pattern: #"(?s)\\\[[\s\S]*?\\\]"#),
+        try! NSRegularExpression(pattern: #"(?s)\\begin\{([a-zA-Z*]+)\}[\s\S]*?\\end\{\1\}"#),
+    ]
+    private static let reListBlock = try! NSRegularExpression(pattern: #"(?is)<(ul|ol)\b[^>]*>[\s\S]*?</\1\s*>"#)
+    private static let reListCapture = try! NSRegularExpression(pattern: #"(?is)<(ul|ol)\b[^>]*>([\s\S]*?)</\1\s*>"#)
+    private static let reListItem = try! NSRegularExpression(pattern: #"(?is)<li\b[^>]*>([\s\S]*?)</li\s*>"#)
+    private static let reSectionHeader = try! NSRegularExpression(pattern: #"(?is)<(b|strong|h[1-4])\b[^>]*>([^<]{1,80}?)</\1\s*>"#)
+    private static let reParagraphSep = try! NSRegularExpression(pattern: #"(?is)(?:<hr\s*/?>|(?:<br\s*/?>\s*){2,}|</p\s*>\s*(?=<p\b)|\n[ \t]*\n)"#)
+    private static let reLeadingBoldTitle = try! NSRegularExpression(pattern: #"(?is)^\s*(?:<p\b[^>]*>\s*)?<(b|strong|h[1-4])\b[^>]*>([^<]{1,60}?)</\1\s*>"#)
+
+    private static let rePreviewSVG = try! NSRegularExpression(pattern: #"<svg[\s\S]*?</svg>"#)
+    private static let rePreviewBR = try! NSRegularExpression(pattern: #"<br\s*/?>"#)
+    private static let rePreviewBlockClose = try! NSRegularExpression(pattern: #"</(p|div|li|tr|h[1-6])>"#, options: [.caseInsensitive])
+    private static let rePreviewAnyTag = try! NSRegularExpression(pattern: #"<[^>]+>"#)
+    private static let rePreviewMDBold = try! NSRegularExpression(pattern: #"\*\*([^\*]+)\*\*"#)
+    private static let rePreviewCode = try! NSRegularExpression(pattern: #"`([^`]+)`"#)
+    private static let rePreviewWhitespace = try! NSRegularExpression(pattern: #"\s+"#)
+
+    private static let reSingleDollar = try! NSRegularExpression(pattern: #"(?<!\\)\$([^$\n]+?)(?<!\\)\$"#)
+    private static let reBeginEnd = try! NSRegularExpression(pattern: #"\\(begin|end)\{[^}]*\}"#)
+    private static let reRowBreak = try! NSRegularExpression(pattern: #"\\\\(\[[^\]]*\])?"#)
+    private static let reMathbb = try! NSRegularExpression(pattern: #"\\mathbb\{([A-Za-z0-9])\}"#)
+    private static let reSpacingMacros = try! NSRegularExpression(pattern: #"\\(left|right|bigl|bigr|Bigl|Bigr|biggl|biggr|Biggl|Biggr|big|Big|bigg|Bigg|displaystyle|textstyle|scriptstyle|limits|nolimits|notag|nonumber)\b"#)
+
+    private static let reSanitizeTagPairs: [(block: NSRegularExpression, open: NSRegularExpression)] =
+        ["script", "style", "iframe", "object", "embed", "link", "meta"].map { tag in
+            (
+                try! NSRegularExpression(pattern: "<\(tag)[\\s\\S]*?</\(tag)\\s*>", options: [.caseInsensitive]),
+                try! NSRegularExpression(pattern: "<\(tag)\\b[^>]*>", options: [.caseInsensitive])
+            )
+        }
+    private static let reSanitizeEventHandler = try! NSRegularExpression(pattern: #"\s+on[a-zA-Z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#)
+    private static let reSanitizeJavascriptURL = try! NSRegularExpression(pattern: #"(?i)(href|src|xlink:href)\s*=\s*("|')\s*javascript:[^"']*("|')"#)
+
+    private static func replacing(_ regex: NSRegularExpression, in text: String, with template: String) -> String {
+        regex.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: template)
+    }
+
     // MARK: Lint
 
     static func lint(front: String, back: String) -> [CardLintIssue] {
@@ -67,13 +118,13 @@ enum CardText {
         if hasRawLessThan(text) {
             add(.rawLessThan, "A raw < can break the card. Write &lt; (or \\lt in maths).", fixed: escapeRawLessThan(text))
         }
-        for match in matches(of: #"\b(Theorem|Lemma|Proposition|Corollary|Definition|Example|Exercise|Section|Chapter)\s+\d+(\.\d+)*"#, in: text) {
+        for match in matches(of: reContextualNumbering, in: text) {
             add(.contextualNumbering, "“\(match)” refers to the notes' numbering. Name the result instead.")
         }
-        for match in matches(of: #"(?i)\b(equation|eq\.)\s*\(\d+(\.\d+)*\)"#, in: text) {
+        for match in matches(of: reContextualEquation, in: text) {
             add(.contextualNumbering, "“\(match)” refers to the notes' numbering. Restate it instead.")
         }
-        for match in matches(of: #"(?i)\b(previous|next|earlier|last|other|above)\s+card"#, in: text) {
+        for match in matches(of: reCrossReference, in: text) {
             add(.crossReference, "“\(match)”: cards must stand alone.")
         }
         return issues
@@ -141,7 +192,7 @@ enum CardText {
     static func unbalancedEnvironments(_ text: String) -> [String] {
         var stack: [String] = []
         var bad: [String] = []
-        for m in matchGroups(of: #"\\(begin|end)\{([^}]*)\}"#, in: text) {
+        for m in matchGroups(of: reLatexEnv, in: text) {
             if m[1] == "begin" {
                 stack.append(m[2])
             } else if stack.last == m[2] {
@@ -171,7 +222,7 @@ enum CardText {
         let paired: Set<String> = ["b", "i", "u", "em", "strong", "ul", "ol", "li", "sub", "sup", "svg"]
         var stack: [String] = []
         var bad = Set<String>()
-        for m in matchGroups(of: #"<(/?)([a-zA-Z][a-zA-Z0-9]*)\b[^>]*?(/?)>"#, in: text) {
+        for m in matchGroups(of: reHTMLTag, in: text) {
             let name = m[2].lowercased()
             guard paired.contains(name), m[3] != "/" else { continue }
             if m[1].isEmpty {
@@ -231,7 +282,7 @@ enum CardText {
     /// The guidelines' bold section headers, e.g. `<b>1. Motivation:</b>` → "Motivation".
     /// The card web view numbers the same `<b>` elements, so chip `n` scrolls to header `n`.
     static func sections(in html: String) -> [String] {
-        matchGroups(of: #"<b>([^<]{1,60}?):\s*</b>"#, in: html).map { m in
+        matchGroups(of: reSectionBold, in: html).map { m in
             var title = m[1].trimmingCharacters(in: .whitespaces)
             if let r = title.range(of: #"^\d+[.)]\s*"#, options: .regularExpression) {
                 title.removeSubrange(r)
@@ -273,15 +324,7 @@ enum CardText {
         let ns = text as NSString
         let full = NSRange(location: 0, length: ns.length)
         var ranges: [NSRange] = []
-        let patterns = [
-            #"(?is)<svg\b[^>]*>[\s\S]*?</svg\s*>"#,
-            #"(?is)<table\b[^>]*>[\s\S]*?</table\s*>"#,
-            #"(?is)<pre\b[^>]*>[\s\S]*?</pre\s*>"#,
-            #"(?s)\\\[[\s\S]*?\\\]"#,
-            #"(?s)\\begin\{([a-zA-Z*]+)\}[\s\S]*?\\end\{\1\}"#,
-        ]
-        for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+        for regex in reProtectedBlocks {
             for match in regex.matches(in: text, range: full) {
                 ranges.append(match.range)
             }
@@ -299,17 +342,14 @@ enum CardText {
 
         // Also avoid splitting on bold labels nested inside <ul>/<ol>.
         var excluded = protected
-        if let listRegex = try? NSRegularExpression(pattern: #"(?is)<(ul|ol)\b[^>]*>[\s\S]*?</\1\s*>"#) {
-            for m in listRegex.matches(in: html, range: full) where !isInside(m.range.location, ranges: protected) {
-                excluded.append(m.range)
-            }
+        for m in reListBlock.matches(in: html, range: full) where !isInside(m.range.location, ranges: protected) {
+            excluded.append(m.range)
         }
 
         // Matches <b>...</b>, <strong>...</strong>, or <h1>..<h4> headers.
         // Bold headers qualify if they end with ":" OR start with a stage number ("1. ", "2) ", "Step 1")
         // OR match a known proof section heading ("Statement", "Key Idea", "Proof", "Intuition", ...).
-        let pattern = #"(?is)<(b|strong|h[1-4])\b[^>]*>([^<]{1,80}?)</\1\s*>"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let regex = reSectionHeader
 
         let knownHeadings: Set<String> = [
             "statement", "definition", "key idea", "idea", "intuition", "motivation", "proof",
@@ -369,10 +409,8 @@ enum CardText {
     private static func splitByTopLevelList(_ html: String, protected: [NSRange]) -> [ProofStage]? {
         let ns = html as NSString
         let full = NSRange(location: 0, length: ns.length)
-        guard let listRegex = try? NSRegularExpression(pattern: #"(?is)<(ul|ol)\b[^>]*>([\s\S]*?)</\1\s*>"#),
-              let itemRegex = try? NSRegularExpression(pattern: #"(?is)<li\b[^>]*>([\s\S]*?)</li\s*>"#) else {
-            return nil
-        }
+        let listRegex = reListCapture
+        let itemRegex = reListItem
 
         for listMatch in listRegex.matches(in: html, range: full) {
             guard !isInside(listMatch.range.location, ranges: protected) else { continue }
@@ -419,16 +457,12 @@ enum CardText {
         let full = NSRange(location: 0, length: ns.length)
 
         var excluded = protected
-        if let listRegex = try? NSRegularExpression(pattern: #"(?is)<(ul|ol)\b[^>]*>[\s\S]*?</\1\s*>"#) {
-            for m in listRegex.matches(in: html, range: full) where !isInside(m.range.location, ranges: protected) {
-                excluded.append(m.range)
-            }
+        for m in reListBlock.matches(in: html, range: full) where !isInside(m.range.location, ranges: protected) {
+            excluded.append(m.range)
         }
 
         // Split on top-level <hr>, double <br>, </p><p>, or blank lines.
-        let sepPattern = #"(?is)(?:<hr\s*/?>|(?:<br\s*/?>\s*){2,}|</p\s*>\s*(?=<p\b)|\n[ \t]*\n)"#
-        guard let regex = try? NSRegularExpression(pattern: sepPattern) else { return nil }
-        let seps = regex.matches(in: html, range: full).filter { !isInside($0.range.location, ranges: excluded) }
+        let seps = reParagraphSep.matches(in: html, range: full).filter { !isInside($0.range.location, ranges: excluded) }
         guard !seps.isEmpty else { return nil }
 
         var rawBlocks: [String] = []
@@ -464,8 +498,7 @@ enum CardText {
     }
 
     private static func extractLeadingBoldTitle(from html: String) -> String? {
-        let pattern = #"(?is)^\s*(?:<p\b[^>]*>\s*)?<(b|strong|h[1-4])\b[^>]*>([^<]{1,60}?)</\1\s*>"#
-        guard let groups = matchGroups(of: pattern, in: html).first, groups.count > 2 else { return nil }
+        guard let groups = matchGroups(of: reLeadingBoldTitle, in: html).first, groups.count > 2 else { return nil }
         let cleaned = cleanStageTitle(groups[2])
         return cleaned.isEmpty ? nil : cleaned
     }
@@ -493,17 +526,22 @@ enum CardText {
     /// A clean one-line preview for lists: tags dropped, entities decoded, and common LaTeX converted to Unicode
     /// so card rows never show raw ugly backslashes.
     static func plainPreview(_ html: String, limit: Int = 140) -> String {
-        var s = html.replacingOccurrences(of: #"<svg[\s\S]*?</svg>"#, with: " [diagram] ", options: .regularExpression)
-        s = s.replacingOccurrences(of: #"<br\s*/?>"#, with: " ", options: .regularExpression)
-        s = s.replacingOccurrences(of: #"</(p|div|li|tr|h[1-6])>"#, with: " ", options: [.regularExpression, .caseInsensitive])
-        s = s.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
-        for (entity, char) in [("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&"), ("&nbsp;", " "), ("&quot;", "\""), ("&#39;", "'"), ("&apos;", "'")] {
-            s = s.replacingOccurrences(of: entity, with: char)
+        var s = html
+        if s.contains("<") {
+            s = replacing(rePreviewSVG, in: s, with: " [diagram] ")
+            s = replacing(rePreviewBR, in: s, with: " ")
+            s = replacing(rePreviewBlockClose, in: s, with: " ")
+            s = replacing(rePreviewAnyTag, in: s, with: "")
+        }
+        if s.contains("&") {
+            for (entity, char) in [("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&"), ("&nbsp;", " "), ("&quot;", "\""), ("&#39;", "'"), ("&apos;", "'")] {
+                s = s.replacingOccurrences(of: entity, with: char)
+            }
         }
         s = latexToUnicode(s)
-        s = s.replacingOccurrences(of: #"\*\*([^\*]+)\*\*"#, with: "$1", options: .regularExpression)
-        s = s.replacingOccurrences(of: #"`([^`]+)`"#, with: "$1", options: .regularExpression)
-        s = s.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        if s.contains("**") { s = replacing(rePreviewMDBold, in: s, with: "$1") }
+        if s.contains("`") { s = replacing(rePreviewCode, in: s, with: "$1") }
+        s = replacing(rePreviewWhitespace, in: s, with: " ").trimmingCharacters(in: .whitespaces)
         return s.count > limit ? String(s.prefix(limit)) + "…" : s
     }
 
@@ -519,18 +557,22 @@ enum CardText {
             s = s.replacingOccurrences(of: d, with: " ")
         }
         // Strip safe paired single-$ delimiters without touching escaped \$
-        s = replaceRegex(s, pattern: #"(?<!\\)\$([^$\n]+?)(?<!\\)\$"#) { $0[1] }
+        if s.contains("$") {
+            s = replaceRegex(s, regex: reSingleDollar) { $0[1] }
+        }
 
         // Strip \begin{env} / \end{env}
-        s = s.replacingOccurrences(of: #"\\(begin|end)\{[^}]*\}"#, with: " ", options: .regularExpression)
-        // Row breaks \\ inside environments
-        s = s.replacingOccurrences(of: #"\\\\(\[[^\]]*\])?"#, with: "; ", options: .regularExpression)
+        if s.contains("\\") {
+            s = replacing(reBeginEnd, in: s, with: " ")
+            // Row breaks \\ inside environments
+            s = replacing(reRowBreak, in: s, with: "; ")
 
-        // Blackboard bold \mathbb{X}
-        let bb: [String: String] = [
-            "P": "ℙ", "E": "𝔼", "R": "ℝ", "N": "ℕ", "Z": "ℤ", "Q": "ℚ", "C": "ℂ", "F": "𝔽", "H": "ℍ", "1": "𝟙"
-        ]
-        s = replaceRegex(s, pattern: #"\\mathbb\{([A-Za-z0-9])\}"#) { bb[$0[1]] ?? $0[1] }
+            // Blackboard bold \mathbb{X}
+            let bb: [String: String] = [
+                "P": "ℙ", "E": "𝔼", "R": "ℝ", "N": "ℕ", "Z": "ℤ", "Q": "ℚ", "C": "ℂ", "F": "𝔽", "H": "ℍ", "1": "𝟙"
+            ]
+            s = replaceRegex(s, regex: reMathbb) { bb[$0[1]] ?? $0[1] }
+        }
 
         // \frac{a}{b}, \dfrac{a}{b}, \tfrac{a}{b} (two passes handles one level of nesting)
         for _ in 0..<2 {
@@ -551,8 +593,9 @@ enum CardText {
         }
 
         // Spacing & sizing macros
-        s = s.replacingOccurrences(of: #"\\(left|right|bigl|bigr|Bigl|Bigr|biggl|biggr|Biggl|Biggr|big|Big|bigg|Bigg|displaystyle|textstyle|scriptstyle|limits|nolimits|notag|nonumber)\b"#,
-                                   with: "", options: .regularExpression)
+        if s.contains("\\") {
+            s = replacing(reSpacingMacros, in: s, with: "")
+        }
         for space in ["\\qquad", "\\quad", "\\,", "\\;", "\\:", "\\!", "\\ "] {
             s = s.replacingOccurrences(of: space, with: " ")
         }
@@ -697,8 +740,7 @@ enum CardText {
         return nil
     }
 
-    private static func replaceRegex(_ text: String, pattern: String, transform: ([String]) -> String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
+    private static func replaceRegex(_ text: String, regex: NSRegularExpression, transform: ([String]) -> String) -> String {
         let ns = text as NSString
         let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
         guard !matches.isEmpty else { return text }
@@ -724,12 +766,11 @@ enum CardText {
 
     // MARK: Regex helpers
 
-    private static func matches(of pattern: String, in text: String) -> [String] {
-        matchGroups(of: pattern, in: text).map { $0[0] }
+    private static func matches(of regex: NSRegularExpression, in text: String) -> [String] {
+        matchGroups(of: regex, in: text).map { $0[0] }
     }
 
-    private static func matchGroups(of pattern: String, in text: String) -> [[String]] {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+    private static func matchGroups(of regex: NSRegularExpression, in text: String) -> [[String]] {
         let ns = text as NSString
         return regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).map { match in
             (0..<match.numberOfRanges).map { i in
@@ -743,13 +784,18 @@ enum CardText {
 extension CardText {
     /// Strips everything outside the card subset: scripts, styles, iframes, event handlers and `javascript:` URLs.
     static func sanitize(_ html: String) -> String {
+        guard html.contains("<") || html.contains("=") else { return html }
         var s = html
-        for tag in ["script", "style", "iframe", "object", "embed", "link", "meta"] {
-            s = s.replacingOccurrences(of: "<\(tag)[\\s\\S]*?</\(tag)\\s*>", with: "", options: [.regularExpression, .caseInsensitive])
-            s = s.replacingOccurrences(of: "<\(tag)\\b[^>]*>", with: "", options: [.regularExpression, .caseInsensitive])
+        if s.contains("<") {
+            for pair in reSanitizeTagPairs {
+                s = replacing(pair.block, in: s, with: "")
+                s = replacing(pair.open, in: s, with: "")
+            }
         }
-        s = s.replacingOccurrences(of: #"\s+on[a-zA-Z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#, with: "", options: .regularExpression)
-        s = s.replacingOccurrences(of: #"(?i)(href|src|xlink:href)\s*=\s*("|')\s*javascript:[^"']*("|')"#, with: "", options: .regularExpression)
+        if s.contains("=") {
+            s = replacing(reSanitizeEventHandler, in: s, with: "")
+            s = replacing(reSanitizeJavascriptURL, in: s, with: "")
+        }
         return s
     }
 }

@@ -1,5 +1,111 @@
 import SwiftUI
 
+/// Single-pass deck count summary across all courses (eliminates O(C × N) repeated scans in `View.body`).
+private struct CourseDeckCounts {
+    var total = 0
+    var studyable = 0
+    var bookwork = 0
+    var riders = 0
+    var starred = 0
+    var struggling = 0
+    var learningDue = 0
+    var reviewDue = 0
+    var newAvailable = 0
+    var newDue = 0
+
+    var dueCounts: ReviewQueue.Counts {
+        ReviewQueue.Counts(new: newDue, learning: learningDue, review: reviewDue)
+    }
+}
+
+private struct DeckSummarySnapshot {
+    var all = CourseDeckCounts()
+    var byCourse: [UUID: CourseDeckCounts] = [:]
+
+    @MainActor
+    static func compute(store: CardStore, library: LibraryStore, now: Date = Date()) -> DeckSummarySnapshot {
+        let q = ReviewQueue(fsrs: store.fsrs, now: now)
+        let buried = store.buriedTodayIDs(at: now)
+        let remainingNewLimit = max(store.newPerDay - q.newIntroducedToday(store.states), 0)
+        let currentTerm = library.currentTerm
+        let currentTermCourseIDs = Set(library.manifest.courses.filter { $0.term == currentTerm }.map(\.id))
+
+        var all = CourseDeckCounts()
+        var byCourse: [UUID: CourseDeckCounts] = [:]
+        byCourse.reserveCapacity(library.manifest.courses.count)
+
+        for card in store.cards where !card.isDeleted {
+            var c = byCourse[card.courseID, default: CourseDeckCounts()]
+            c.total += 1
+            all.total += 1
+            if !card.suspended {
+                c.studyable += 1
+                all.studyable += 1
+                if card.isBookwork { c.bookwork += 1; all.bookwork += 1 }
+                if card.isRiderOrPractice { c.riders += 1; all.riders += 1 }
+                if card.starred { c.starred += 1; all.starred += 1 }
+                let s = store.states[card.id] ?? .new
+                if FreeStudyBuilder.isStruggling(s) { c.struggling += 1; all.struggling += 1 }
+                if !buried.contains(card.id) {
+                    if q.isDueLearning(s) {
+                        c.learningDue += 1
+                        all.learningDue += 1
+                    } else if q.isDueReview(s) || q.isPlanDue(card, s) {
+                        c.reviewDue += 1
+                        all.reviewDue += 1
+                    } else if s.isNew {
+                        c.newAvailable += 1
+                        if currentTermCourseIDs.contains(card.courseID) {
+                            all.newAvailable += 1
+                        }
+                    }
+                }
+            }
+            byCourse[card.courseID] = c
+        }
+
+        all.newDue = min(all.newAvailable, remainingNewLimit)
+        for id in Array(byCourse.keys) {
+            if var c = byCourse[id] {
+                c.newDue = min(c.newAvailable, remainingNewLimit)
+                byCourse[id] = c
+            }
+        }
+        return DeckSummarySnapshot(all: all, byCourse: byCourse)
+    }
+
+    @MainActor
+    static func compute(courseID: UUID, store: CardStore, now: Date = Date()) -> CourseDeckCounts {
+        let q = ReviewQueue(fsrs: store.fsrs, now: now)
+        let buried = store.buriedTodayIDs(at: now)
+        let remainingNewLimit = max(store.newPerDay - q.newIntroducedToday(store.states), 0)
+        var c = CourseDeckCounts()
+
+        for card in store.cards where !card.isDeleted && card.courseID == courseID {
+            c.total += 1
+            if !card.suspended {
+                c.studyable += 1
+                if card.isBookwork { c.bookwork += 1 }
+                if card.isRiderOrPractice { c.riders += 1 }
+                if card.starred { c.starred += 1 }
+                let s = store.states[card.id] ?? .new
+                if FreeStudyBuilder.isStruggling(s) { c.struggling += 1 }
+                if !buried.contains(card.id) {
+                    if q.isDueLearning(s) {
+                        c.learningDue += 1
+                    } else if q.isDueReview(s) || q.isPlanDue(card, s) {
+                        c.reviewDue += 1
+                    } else if s.isNew {
+                        c.newAvailable += 1
+                    }
+                }
+            }
+        }
+        c.newDue = min(c.newAvailable, remainingNewLimit)
+        return c
+    }
+}
+
 /// Sidebar → Cards: decks, review-all, flexible Quizlet-style Free Study, AI topic-gather, browser and stats.
 struct CardsHomeView: View {
     @Environment(CardStore.self) private var store
@@ -14,10 +120,11 @@ struct CardsHomeView: View {
     @State private var showAllPastPaperItems = false
 
     var body: some View {
+        let summary = DeckSummarySnapshot.compute(store: store, library: library)
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                ReviewHeroCard()
-                flexibleStudyBar
+                ReviewHeroCard(precomputedCounts: summary.all.dueCounts)
+                flexibleStudyBar(summary.all)
                 Panel { DeckAntigravityBar(course: nil) }
                 pastPapersRevisionSection
                 Text("Decks").font(.title2.bold())
@@ -26,7 +133,7 @@ struct CardsHomeView: View {
                     Panel { Text("Add courses first; each course gets a deck.").foregroundStyle(Theme.ink2) }
                 }
                 ForEach(courses) { course in
-                    courseDeckCard(course)
+                    courseDeckCard(course, counts: summary.byCourse[course.id] ?? CourseDeckCounts())
                 }
                 HStack {
                     Button { openRoute(.cardBrowser(courseID: nil)) } label: { Label("All cards", systemImage: "list.bullet.rectangle") }
@@ -61,13 +168,13 @@ struct CardsHomeView: View {
         }
     }
 
-    private var flexibleStudyBar: some View {
-        let allCount = store.cards(in: nil).filter { !$0.suspended }.count
-        let bookworkCount = store.bookworkCount(scope: .all)
-        let ridersCount = store.ridersCount(scope: .all)
-        let starredCount = store.starredCount(scope: .all)
-        let strugglingCount = store.strugglingCount(scope: .all)
-        let dueCounts = store.counts(scope: .all)
+    private func flexibleStudyBar(_ counts: CourseDeckCounts) -> some View {
+        let allCount = counts.studyable
+        let bookworkCount = counts.bookwork
+        let ridersCount = counts.riders
+        let starredCount = counts.starred
+        let strugglingCount = counts.struggling
+        let dueCounts = counts.dueCounts
         return Panel {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -273,14 +380,14 @@ struct CardsHomeView: View {
         }
     }
 
-    private func courseDeckCard(_ course: Course) -> some View {
-        let n = store.cards(in: course.id).count
-        let studyableCount = store.cards(in: course.id).filter { !$0.suspended }.count
-        let bookwork = store.bookworkCount(scope: .course(course.id))
-        let riders = store.ridersCount(scope: .course(course.id))
-        let starred = store.starredCount(scope: .course(course.id))
-        let struggling = store.strugglingCount(scope: .course(course.id))
-        let c = store.counts(scope: .course(course.id))
+    private func courseDeckCard(_ course: Course, counts: CourseDeckCounts) -> some View {
+        let n = counts.total
+        let studyableCount = counts.studyable
+        let bookwork = counts.bookwork
+        let riders = counts.riders
+        let starred = counts.starred
+        let struggling = counts.struggling
+        let c = counts.dueCounts
         return Panel {
             HStack {
                 Circle().fill(course.colour.color).frame(width: 12, height: 12)
@@ -366,12 +473,13 @@ struct CourseDeckSummaryView: View {
     @State private var showingTopicGather = false
 
     var body: some View {
-        let totalCount = store.cards(in: course.id).count
-        let studyableCount = store.cards(in: course.id).filter { !$0.suspended }.count
-        let bookworkCount = store.bookworkCount(scope: .course(course.id))
-        let ridersCount = store.ridersCount(scope: .course(course.id))
-        let starredCount = store.starredCount(scope: .course(course.id))
-        let c = store.counts(scope: .course(course.id))
+        let summary = DeckSummarySnapshot.compute(courseID: course.id, store: store)
+        let totalCount = summary.total
+        let studyableCount = summary.studyable
+        let bookworkCount = summary.bookwork
+        let ridersCount = summary.riders
+        let starredCount = summary.starred
+        let c = summary.dueCounts
         return Panel {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 14) {
@@ -524,6 +632,7 @@ struct CardBrowserView: View {
     }
 
     var body: some View {
+        let visibleCards = shown
         List {
             // Not `.searchable`: the search bar can't use the in-app keyboard (UI/Components/TextEntryField.swift).
             HStack(alignment: .top) {
@@ -549,7 +658,7 @@ struct CardBrowserView: View {
                 }
                 .padding(.vertical, 2)
             }
-            ForEach(shown) { card in
+            ForEach(visibleCards) { card in
                 CardBrowserRow(card: card, courseName: library.manifest.course(card.courseID)?.name ?? "",
                                onEdit: { editing = card }, onThread: { thread = ThreadRequest(cardID: card.id) },
                                onDelete: { afterMenu in askDelete(actions.request(for: card), afterMenu: afterMenu) })
@@ -558,27 +667,27 @@ struct CardBrowserView: View {
         .navigationTitle(courseID.flatMap { library.manifest.course($0)?.name } ?? "All cards")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                if !shown.isEmpty {
+                if !visibleCards.isEmpty {
                     Menu {
                         let scope: ReviewScope = courseID.map { .course($0) } ?? .all
                         let title = search.isEmpty ? "\(filter.rawValue) cards" : "Search: \(search)"
                         Button {
-                            openRoute(.study(.customCards(shown.map(\.id), scope: scope, title: title, inOrder: true)))
+                            openRoute(.study(.customCards(visibleCards.map(\.id), scope: scope, title: title, inOrder: true)))
                         } label: {
                             Label("Course Order", systemImage: "list.number")
                         }
                         Button {
-                            openRoute(.study(.customCards(shown.map(\.id), scope: scope, title: title, shuffled: true)))
+                            openRoute(.study(.customCards(visibleCards.map(\.id), scope: scope, title: title, shuffled: true)))
                         } label: {
                             Label("Shuffled", systemImage: "shuffle")
                         }
                         Button {
-                            openRoute(.study(.customCards(shown.map(\.id), scope: scope, title: title)))
+                            openRoute(.study(.customCards(visibleCards.map(\.id), scope: scope, title: title)))
                         } label: {
                             Label("As listed", systemImage: "list.bullet")
                         }
                     } label: {
-                        Label("Free Study (\(shown.count))", systemImage: "rectangle.stack")
+                        Label("Free Study (\(visibleCards.count))", systemImage: "rectangle.stack")
                     }
                 }
                 Button { editing = Card.new(courseID: courseID ?? library.manifest.courses.first?.id ?? UUID(), front: "", back: "") } label: {
@@ -671,11 +780,12 @@ private struct CardBrowserRow: View {
 
 /// The Review block at the top of Today (design plan §2.3).
 struct ReviewHeroCard: View {
+    var precomputedCounts: ReviewQueue.Counts? = nil
     @Environment(CardStore.self) private var store
     @Environment(\.openRoute) private var openRoute
 
     var body: some View {
-        let c = store.counts(scope: .all)
+        let c = precomputedCounts ?? store.counts(scope: .all)
         let streak = store.streak
         Panel {
             HStack(alignment: .center, spacing: 20) {

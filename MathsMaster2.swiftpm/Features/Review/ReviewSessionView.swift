@@ -32,7 +32,7 @@ struct ReviewSessionView: View {
     @State private var started = false
     @State private var revealed = false
     @State private var revealedStages = 0
-    @State private var drawing = PKDrawing()
+    @State private var hasInk = false
     @State private var scratchpad = ScratchpadState()
     @State private var canvasController = AttemptCanvasController()
     @State private var canUndoInk = false
@@ -107,9 +107,10 @@ struct ReviewSessionView: View {
 
     private func wire(_ controller: AttemptCanvasController) {
         controller.onDrawingChange = { updated, canUndo, canRedo in
-            drawing = updated
-            canUndoInk = canUndo
-            canRedoInk = canRedo
+            let nextHasInk = !updated.strokes.isEmpty
+            if hasInk != nextHasInk { hasInk = nextHasInk }
+            if canUndoInk != canUndo { canUndoInk = canUndo }
+            if canRedoInk != canRedo { canRedoInk = canRedo }
         }
         controller.onPencilDoubleTap = { action in
             scratchpad.handlePencilDoubleTap(action)
@@ -129,7 +130,7 @@ struct ReviewSessionView: View {
         let fresh = AttemptCanvasController()
         wire(fresh)
         canvasController = fresh
-        drawing = PKDrawing()
+        hasInk = false
         canUndoInk = false
         canRedoInk = false
     }
@@ -310,7 +311,7 @@ struct ReviewSessionView: View {
                         AttemptScratchpadView(
                             controller: canvasController,
                             state: $scratchpad,
-                            hasInk: !drawing.strokes.isEmpty,
+                            hasInk: hasInk,
                             canUndo: canUndoInk,
                             canRedo: canRedoInk,
                             bottomInset: (!horizontal && revealed) ? 24 : bottomClearance
@@ -494,8 +495,8 @@ struct ReviewSessionView: View {
             Button { thread = ThreadRequest(cardID: card.id, prefill: ThreadPrompts.explain) } label: { Label("Explain", systemImage: "lightbulb") }
             Button { thread = ThreadRequest(cardID: card.id) } label: { Label("Discuss", systemImage: "bubble.left.and.bubble.right") }
             Button { checkWork(card) } label: { Label("Check my work", systemImage: "checkmark.bubble") }
-                .disabled(drawing.strokes.isEmpty)
-            if drawing.strokes.isEmpty { Text("Write an attempt first").font(.caption).foregroundStyle(Theme.ink2) }
+                .disabled(!hasInk)
+            if !hasInk { Text("Write an attempt first").font(.caption).foregroundStyle(Theme.ink2) }
             Spacer()
             if let anchor = card.source {
                 SourceJumpButton(anchor: anchor, compact: true)
@@ -507,7 +508,9 @@ struct ReviewSessionView: View {
     /// *Check my work*: the scratchpad PNG (full canvas width, not cropped) goes straight into the card's one conversation (`CardThreadView`), where the
     /// marking is rendered with full MathJax and the student can keep asking follow-ups in the same session.
     private func checkWork(_ card: Card) {
-        guard let png = AttemptImage.png(from: drawing, canvasSize: canvasController.canvasSize) else { return }
+        let currentDrawing = canvasController.canvas.drawing
+        guard !currentDrawing.strokes.isEmpty,
+              let png = AttemptImage.png(from: currentDrawing, canvasSize: canvasController.canvasSize) else { return }
         thread = ThreadRequest(cardID: card.id, attempt: png)
     }
 
@@ -530,7 +533,7 @@ struct ReviewSessionView: View {
             if !revealed {
                 Button { canvasController.clear() } label: { Image(systemName: "trash") }
                     .buttonStyle(.bordered)
-                    .disabled(drawing.strokes.isEmpty)
+                    .disabled(!hasInk)
                 Button { canvasController.undo() } label: { Image(systemName: "arrow.uturn.backward.circle") }
                     .buttonStyle(.bordered)
                     .disabled(!canUndoInk)
@@ -567,7 +570,7 @@ struct ReviewSessionView: View {
             } else if partial {
                 Button { canvasController.clear() } label: { Image(systemName: "trash") }
                     .buttonStyle(.bordered)
-                    .disabled(drawing.strokes.isEmpty)
+                    .disabled(!hasInk)
                 Button { canvasController.undo() } label: { Image(systemName: "arrow.uturn.backward.circle") }
                     .buttonStyle(.bordered)
                     .disabled(!canUndoInk)

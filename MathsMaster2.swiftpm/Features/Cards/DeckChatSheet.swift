@@ -115,7 +115,16 @@ struct DeckChatSheet: View {
         } else {
             VStack(alignment: .leading, spacing: 12) {
                 if !turn.content.isEmpty {
-                    Panel { RichMathView(content: turn.content, mode: .markdown, style: .chat, fontSize: 16, minHeight: 28) }
+                    Panel {
+                        if RichMathHTML.containsRichContent(turn.content) {
+                            RichMathView(content: turn.content, mode: .markdown, style: .chat, fontSize: 16, minHeight: 28)
+                        } else {
+                            Text(turn.content)
+                                .font(.body)
+                                .foregroundStyle(Theme.ink)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
                 }
                 if let r = turn.response {
                     if !r.proposedNewCards.isEmpty {
@@ -177,6 +186,7 @@ private struct EditsProposalView: View {
     @State private var skipped: Set<Int> = []
     @State private var expanded: Set<Int> = []
     @State private var applied: Int?
+    @State private var isApplying = false
 
     private var chosen: [VPSProposedEdit] { edits.enumerated().filter { !skipped.contains($0.offset) }.map(\.element) }
 
@@ -207,8 +217,10 @@ private struct EditsProposalView: View {
                         }
                         .buttonStyle(.plain)
                         if expanded.contains(i) {
-                            beforeAfter("Before", front: edit.oldFront, back: edit.oldBack, tint: Theme.again)
-                            beforeAfter("After", front: edit.newFront, back: edit.newBack, tint: Theme.good)
+                            RichMathView(content: Self.combinedDiffHTML(edit), mode: .cardHTML, style: .chat, fontSize: 14, minHeight: 40)
+                                .padding(10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Theme.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
                     }
                     .opacity(skipped.contains(i) ? 0.5 : 1)
@@ -219,27 +231,35 @@ private struct EditsProposalView: View {
                     .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.good)
             } else {
                 Button {
-                    Task { applied = await store.applyDeckEdits(chosen) }
+                    guard !isApplying else { return }
+                    isApplying = true
+                    let toApply = chosen
+                    Task {
+                        defer { isApplying = false }
+                        applied = await store.applyDeckEdits(toApply)
+                    }
                 } label: {
                     Label("Apply \(chosen.count) Edit\(chosen.count == 1 ? "" : "s")", systemImage: "checkmark.circle.fill").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(chosen.isEmpty)
+                .disabled(chosen.isEmpty || isApplying)
             }
         }
         .padding(14)
         .background(Theme.accentSoft.opacity(0.6), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
-    private func beforeAfter(_ label: String, front: String, back: String, tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label.uppercased()).font(.caption2.weight(.bold)).foregroundStyle(tint)
-            if !front.isEmpty { RichMathView(content: front, mode: .cardHTML, style: .chat, fontSize: 14) }
-            if !back.isEmpty { RichMathView(content: back, mode: .cardHTML, style: .chat, fontSize: 13) }
+    /// Combines Before + After (front & back) into a single `WKWebView` instead of spawning 4 separate WebViews per edit.
+    private static func combinedDiffHTML(_ edit: VPSProposedEdit) -> String {
+        func section(_ title: String, color: String, front: String, back: String) -> String {
+            var parts: [String] = ["<div style=\"font-size:11px;font-weight:700;letter-spacing:0.04em;color:\(color);margin-bottom:4px;\">\(title)</div>"]
+            if !front.isEmpty { parts.append("<div><b>\(front)</b></div>") }
+            if !back.isEmpty { parts.append("<div style=\"margin-top:4px;font-size:0.93em;\">\(back)</div>") }
+            return "<div>\(parts.joined())</div>"
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        return section("BEFORE", color: "#CC3D3D", front: edit.oldFront, back: edit.oldBack)
+            + "<hr>"
+            + section("AFTER", color: "#2E8B57", front: edit.newFront, back: edit.newBack)
     }
 }
 
@@ -250,6 +270,7 @@ private struct ReorderProposalView: View {
     @Environment(CardStore.self) private var store
     @State private var skipped: Set<Int> = []
     @State private var outcome: String?
+    @State private var isApplying = false
 
     private func card(_ id: String) -> Card? {
         store.cards(in: nil).first { $0.id.uuidString.lowercased() == id.lowercased() }
@@ -304,8 +325,11 @@ private struct ReorderProposalView: View {
                 Label(outcome, systemImage: "checkmark.seal.fill").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.good)
             } else {
                 Button {
+                    guard !isApplying else { return }
+                    isApplying = true
                     let moves = chosen
                     Task {
+                        defer { isApplying = false }
                         let n = await store.applyDeckReorder(VPSProposedReorder(summary: reorder.summary, moves: moves))
                         outcome = n == 0 ? "Nothing to change." : "Reordered: \(n) card number\(n == 1 ? "" : "s") updated."
                     }
@@ -313,7 +337,7 @@ private struct ReorderProposalView: View {
                     Label("Apply Order", systemImage: "checkmark.circle.fill").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(chosen.isEmpty)
+                .disabled(chosen.isEmpty || isApplying)
             }
         }
         .padding(14)
@@ -327,6 +351,7 @@ private struct ScheduleProposalView: View {
     let schedule: VPSProposedSchedule
     @Environment(CardStore.self) private var store
     @State private var outcome: String?
+    @State private var isApplying = false
 
     private var samples: [Card] {
         let ids = Set(schedule.actions.prefix(40).map { $0.cardID.lowercased() })
@@ -367,11 +392,17 @@ private struct ScheduleProposalView: View {
                 Label(outcome, systemImage: "checkmark.seal.fill").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.good)
             } else {
                 Button {
-                    Task { outcome = await store.applyDeckSchedule(schedule.actions).message }
+                    guard !isApplying else { return }
+                    isApplying = true
+                    Task {
+                        defer { isApplying = false }
+                        outcome = await store.applyDeckSchedule(schedule.actions).message
+                    }
                 } label: {
                     Label("Apply Schedule", systemImage: "checkmark.circle.fill").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(schedule.actions.isEmpty || isApplying)
             }
         }
         .padding(14)
