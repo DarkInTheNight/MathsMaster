@@ -21,6 +21,8 @@ final class CardStore {
     private(set) var loaded = false
     private(set) var newPerDay = 15
     private(set) var desiredRetention = 0.9
+    /// Number of review `.jsonl` files that could not be read (e.g. evicted/offline in iCloud) during the last load.
+    private(set) var unreadableReviewFileCount = 0
     @ObservationIgnored private var schedulers: [UUID: DeckScheduler] = [:]
     @ObservationIgnored private var deckFiles: [UUID: DeckFile] = [:]
     /// Courses whose existing/evicted `cards.json` failed to read during `load`: never overwrite them on disk.
@@ -121,7 +123,7 @@ final class CardStore {
         }
 
         let watermark = await currentReviewWatermark(store: store)
-        if let cache = library.indexCache, let snapshot = cache.loadFSRSSnapshot(matchingWatermark: watermark) {
+        if let watermark, let cache = library.indexCache, let snapshot = cache.loadFSRSSnapshot(matchingWatermark: watermark) {
             // Instant cache hit: schedules & streak are ready in <10ms without reading every .jsonl log.
             states = snapshot.states
             reviewedStudyDays = snapshot.reviewedStudyDays
@@ -154,13 +156,17 @@ final class CardStore {
     }
 
     private func hydrateFullReviewEntries(store: FileStore) async {
-        let all = await readAllReviewEntries(store)
+        let result = await readAllReviewEntries(store)
         guard !Task.isCancelled else { return }
+        unreadableReviewFileCount = result.unreadableCount
+        if result.unreadableCount > 0 {
+            AppLog.shared.error("Review history is incomplete: \(result.unreadableCount) review log file(s) could not be read.")
+        }
         // Merge any entries graded in-memory while background hydration was running.
         let pending = entries
-        var merged = all
+        var merged = result.entries
         if !pending.isEmpty {
-            let existingIDs = Set(all.map(\.id))
+            let existingIDs = Set(result.entries.map(\.id))
             for e in pending where !existingIDs.contains(e.id) {
                 merged.append(e)
             }
@@ -171,10 +177,16 @@ final class CardStore {
     }
 
     private func loadReviews(_ store: FileStore, watermark: String?) async {
-        entries = await readAllReviewEntries(store)
+        let result = await readAllReviewEntries(store)
+        entries = result.entries
+        unreadableReviewFileCount = result.unreadableCount
         reviewsHydrated = true
         recompute()
-        let wm: String
+        guard result.unreadableCount == 0 else {
+            AppLog.shared.error("Skipping FSRS cache persistence because \(result.unreadableCount) review log file(s) could not be read.")
+            return
+        }
+        let wm: String?
         if let watermark {
             wm = watermark
         } else {
@@ -183,31 +195,60 @@ final class CardStore {
         persistFSRSSnapshot(watermark: wm)
     }
 
-    private func readAllReviewEntries(_ store: FileStore) async -> [ReviewEntry] {
+    private struct ReviewReadResult {
+        var entries: [ReviewEntry]
+        var unreadableCount: Int
+    }
+
+    private func readAllReviewEntries(_ store: FileStore) async -> ReviewReadResult {
         var all: [ReviewEntry] = []
+        var unreadable = 0
         let root = store.url(LibraryLayout.reviewsDir)
-        for dir in (try? await store.listDirectory(root)) ?? [] where await store.isDirectory(dir) {
-            for file in (try? await store.listDirectory(dir)) ?? [] where file.pathExtension == "jsonl" {
-                if let data = try? await store.readData(at: file) {
+        let dirs: [URL]
+        do {
+            dirs = try await store.listDirectory(root)
+        } catch {
+            AppLog.shared.error("Couldn't list Reviews directory: \(error.localizedDescription)")
+            return ReviewReadResult(entries: [], unreadableCount: 1)
+        }
+        for dir in dirs where await store.isDirectory(dir) {
+            let files: [URL]
+            do {
+                files = try await store.listDirectory(dir)
+            } catch {
+                unreadable += 1
+                AppLog.shared.error("Couldn't list review folder \(dir.lastPathComponent): \(error.localizedDescription)")
+                continue
+            }
+            for file in files where file.pathExtension == "jsonl" {
+                do {
+                    let data = try await store.readData(at: file)
                     all += JSONCoding.decodeLines(ReviewEntry.self, from: data)
+                } catch {
+                    unreadable += 1
+                    AppLog.shared.error("Couldn't read review log \(store.relativePath(of: file)): \(error.localizedDescription)")
                 }
             }
         }
-        return all
+        return ReviewReadResult(entries: all, unreadableCount: unreadable)
     }
 
-    private func currentReviewWatermark(store: FileStore) async -> String {
+    private func currentReviewWatermark(store: FileStore) async -> String? {
         var stamps: [ReviewFileStamp] = []
         let root = store.url(LibraryLayout.reviewsDir)
-        for dir in (try? await store.listDirectory(root)) ?? [] where await store.isDirectory(dir) {
-            for file in (try? await store.listDirectory(dir)) ?? [] where file.pathExtension == "jsonl" {
-                if let stamp = await store.fileStamp(file) {
-                    stamps.append(ReviewFileStamp(
-                        relativePath: store.relativePath(of: file),
-                        size: stamp.size,
-                        mtimeMillis: Int64((stamp.mtime.timeIntervalSince1970 * 1000).rounded())
-                    ))
+        guard let dirs = try? await store.listDirectory(root) else { return nil }
+        for dir in dirs where await store.isDirectory(dir) {
+            guard let files = try? await store.listDirectory(dir) else { return nil }
+            for file in files where file.pathExtension == "jsonl" {
+                guard let stamp = await store.fileStamp(file) else {
+                    // Evicted or unreadable .jsonl file: watermark would be incomplete, so bypass/skip cache.
+                    return nil
                 }
+                stamps.append(ReviewFileStamp(
+                    relativePath: store.relativePath(of: file),
+                    size: stamp.size,
+                    mtimeMillis: Int64((stamp.mtime.timeIntervalSince1970 * 1000).rounded())
+                ))
             }
         }
         return LocalIndexCache.computeReviewWatermark(
@@ -217,8 +258,13 @@ final class CardStore {
         )
     }
 
-    private func persistFSRSSnapshot(watermark: String) {
-        guard let cache = library?.indexCache else { return }
+    private func persistFSRSSnapshot(watermark: String?) {
+        guard unreadableReviewFileCount == 0, let watermark, let cache = library?.indexCache else {
+            if unreadableReviewFileCount > 0 {
+                AppLog.shared.error("Refusing to persist incomplete FSRS snapshot (\(unreadableReviewFileCount) unreadable review log(s)).")
+            }
+            return
+        }
         cachedEntryCount = entries.count
         cache.saveFSRSSnapshot(CachedFSRSSnapshot(
             watermark: watermark,
@@ -601,18 +647,19 @@ final class CardStore {
         guard let library, let store = library.fileStore, let url = library.reviewLogURL(for: entry.t) else { return }
         do {
             try await store.append(JSONCoding.encodeLine(entry), to: url)
-            let wm = await currentReviewWatermark(store: store)
-            if didIncremental, let updated = states[entry.card] {
-                library.indexCache?.updateFSRSCard(
-                    entry.card,
-                    schedule: updated,
-                    reviewedStudyDays: reviewedStudyDays,
-                    latestEffectiveTime: latestEffectiveTime,
-                    entryCount: reviewsHydrated ? entries.count : cachedEntryCount,
-                    watermark: wm
-                )
-            } else {
-                persistFSRSSnapshot(watermark: wm)
+            if unreadableReviewFileCount == 0, let wm = await currentReviewWatermark(store: store) {
+                if didIncremental, let updated = states[entry.card] {
+                    library.indexCache?.updateFSRSCard(
+                        entry.card,
+                        schedule: updated,
+                        reviewedStudyDays: reviewedStudyDays,
+                        latestEffectiveTime: latestEffectiveTime,
+                        entryCount: reviewsHydrated ? entries.count : cachedEntryCount,
+                        watermark: wm
+                    )
+                } else {
+                    persistFSRSSnapshot(watermark: wm)
+                }
             }
         } catch {
             AppLog.shared.error("Appending review failed: \(error)")

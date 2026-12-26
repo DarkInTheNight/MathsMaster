@@ -336,11 +336,18 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
         var result: [UUID: PKDrawing] = [:]
         result.reserveCapacity(targetIndices.count)
         for i in targetIndices {
+            let id = pageIDs[i]
             let strokes = buckets[i] ?? []
             let frame = layout.frames[i]
-            result[pageIDs[i]] = strokes.isEmpty
+            var pageDrawing = strokes.isEmpty
                 ? PKDrawing()
                 : PKDrawing(strokes: strokes).transformed(using: CGAffineTransform(translationX: -frame.x, y: -frame.y))
+            if let pending = pendingLoadedDrawings[id], !pending.strokes.isEmpty {
+                var merged = pending
+                merged.append(pageDrawing)
+                pageDrawing = merged
+            }
+            result[id] = pageDrawing
         }
         return result
     }

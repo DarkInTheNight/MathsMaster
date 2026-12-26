@@ -103,12 +103,16 @@ struct LectureIndexFile: Codable, Hashable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = (try? c.decodeIfPresent(Int.self, forKey: .schemaVersion)) ?? LectureIndexFile.currentSchema
-        sections = (try? c.decodeIfPresent([LectureSection].self, forKey: .sections)) ?? []
+        sections = try c.decodeIfPresent([LectureSection].self, forKey: .sections) ?? []
         mainNotes = try? c.decodeIfPresent(MainNotesRef.self, forKey: .mainNotes)
     }
 
+    static func decodeStrict(_ data: Data) throws -> LectureIndexFile {
+        try JSONCoding.decode(LectureIndexFile.self, from: data)
+    }
+
     static func decode(_ data: Data) -> LectureIndexFile {
-        (try? JSONCoding.decode(LectureIndexFile.self, from: data)) ?? LectureIndexFile()
+        (try? decodeStrict(data)) ?? LectureIndexFile()
     }
 }
 
@@ -149,13 +153,19 @@ enum LectureLogic {
     /// Sorts picked PDFs naturally and numbers them: a guessed number from the name when it is unique, else sequential
     /// after `firstNumber`.
     static func makeImportItems(_ files: [(name: String, pageCount: Int)], firstNumber: Int = 1) -> [LectureImportItem] {
+        makeImportItems(files.map { (id: UUID(), name: $0.name, pageCount: $0.pageCount) }, firstNumber: firstNumber)
+    }
+
+    /// Sorts picked PDFs naturally while preserving each picked file's unique `id`, so duplicate filenames from
+    /// different folders are never collapsed into one file.
+    static func makeImportItems(_ files: [(id: UUID, name: String, pageCount: Int)], firstNumber: Int = 1) -> [LectureImportItem] {
         let sorted = files.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         let guesses = sorted.map { guessNumber(fromFileName: $0.name) }
         let known = guesses.compactMap { $0 }
         let usable = known.count == sorted.count && Set(known).count == known.count
         return sorted.enumerated().map { i, file in
             let n = usable ? guesses[i]! : firstNumber + i
-            return LectureImportItem(fileName: file.name, pageCount: max(0, file.pageCount), number: n, title: "Lecture \(n)")
+            return LectureImportItem(id: file.id, fileName: file.name, pageCount: max(0, file.pageCount), number: n, title: "Lecture \(n)")
         }
     }
 
@@ -303,14 +313,31 @@ enum LectureLogic {
                 let next = ordered[i + 1]
                 ordered[i].endPage = min(next.startPage, total)
                 let limit = next.effectiveStartY
-                if let e = ordered[i].endY, ordered[i].endPage == next.startPage, e <= limit, e > ordered[i].effectiveStartY { ordered[i].endY = e }
-                else { ordered[i].endY = limit }
+                if let e = ordered[i].endY, ordered[i].endPage == next.startPage, e <= limit,
+                   (ordered[i].startPage != ordered[i].endPage || e > ordered[i].effectiveStartY) {
+                    ordered[i].endY = e
+                } else {
+                    ordered[i].endY = limit
+                }
                 continue
             }
             let end = i + 1 < ordered.count ? ordered[i + 1].startPage - 1 : total
             ordered[i].endPage = max(ordered[i].startPage, min(end, total))
-            if i + 1 < ordered.count { ordered[i].endY = nil }
-            else if ordered[i].endPage != total { ordered[i].endY = nil }
+            if i + 1 < ordered.count {
+                let next = ordered[i + 1]
+                if ordered[i].endPage == next.startPage && next.effectiveStartY > 0.01 {
+                    let limit = max(ordered[i].effectiveStartY, next.effectiveStartY)
+                    if let e = ordered[i].endY, e <= limit, e >= ordered[i].effectiveStartY {
+                        ordered[i].endY = e
+                    } else {
+                        ordered[i].endY = min(limit, 1.0)
+                    }
+                } else {
+                    ordered[i].endY = nil
+                }
+            } else if ordered[i].endPage != total {
+                ordered[i].endY = nil
+            }
         }
         return ordered
     }

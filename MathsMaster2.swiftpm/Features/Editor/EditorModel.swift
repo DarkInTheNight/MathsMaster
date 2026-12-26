@@ -115,6 +115,8 @@ final class EditorModel {
     @ObservationIgnored private var existingInkFiles: Set<String> = []
     /// Page IDs whose disk `.drawing` has already been loaded (or is known absent on disk).
     @ObservationIgnored private var loadedDrawingPageIDs: Set<UUID> = []
+    /// Page IDs whose disk `.drawing` failed to load (e.g. offline/evicted iCloud file): never overwrite on disk until a retry succeeds.
+    @ObservationIgnored private var failedDrawingPageIDs: Set<UUID> = []
     @ObservationIgnored private var inFlightDrawingLoads: [UUID: Task<PKDrawing?, Never>] = [:]
     @ObservationIgnored private var prewarmDrawingsTask: Task<Void, Never>?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
@@ -261,6 +263,7 @@ final class EditorModel {
         existingInkFiles = Set(((try? await store.listDirectory(document.pagesURL)) ?? []).map(\.lastPathComponent))
         savedDrawings = [:]
         loadedDrawingPageIDs = []
+        failedDrawingPageIDs = []
         inFlightDrawingLoads = [:]
         for page in allPages {
             let name = LibraryLayout.pageInkFileName(pageID: page.id)
@@ -346,14 +349,18 @@ final class EditorModel {
             let drawing = await task.value
             inFlightDrawingLoads[id] = nil
             guard !loadedDrawingPageIDs.contains(id) else { continue }
-            loadedDrawingPageIDs.insert(id)
             if let drawing {
+                failedDrawingPageIDs.remove(id)
+                loadedDrawingPageIDs.insert(id)
                 if savedDrawings[id] == nil {
                     savedDrawings[id] = drawing
                 }
                 if mergeOntoCanvas, shownIDs.contains(id), !drawing.strokes.isEmpty {
                     toMerge[id] = drawing
                 }
+            } else {
+                // Do not mark as loaded: track failure so saves retry loading first and never overwrite prior disk ink.
+                failedDrawingPageIDs.insert(id)
             }
         }
         if mergeOntoCanvas, !toMerge.isEmpty {
@@ -483,13 +490,26 @@ final class EditorModel {
                 hasUnsavedInk = false
                 continue
             }
-            // If the user drew on a page whose existing disk `.drawing` hadn't finished lazy-loading,
-            // load and merge its prior strokes first so we never clobber existing ink on disk.
+            // If the user drew on a page whose existing disk `.drawing` hadn't finished lazy-loading
+            // (or previously failed to load), load/retry and merge its prior strokes first so we never
+            // clobber existing ink on disk.
             let unloadedDirty = Array(dirty.subtracting(loadedDrawingPageIDs))
             if !unloadedDirty.isEmpty {
                 await loadDrawingsFromDisk(forPageIDs: unloadedDirty, mergeOntoCanvas: true)
             }
-            let current = canvasController.splitDrawing(forPageIDs: dirty)
+            // Refuse to overwrite any page whose prior disk `.drawing` is still unreadable.
+            let blockedDirty = dirty.filter { failedDrawingPageIDs.contains($0) || !loadedDrawingPageIDs.contains($0) }
+            if !blockedDirty.isEmpty {
+                canvasController.markPagesDirty(blockedDirty)
+                hasUnsavedInk = true
+                AppLog.shared.error("Refusing to overwrite ink on \(blockedDirty.count) page(s) of \(document.title) because prior ink on disk could not be read.")
+            }
+            let safeDirty = dirty.subtracting(blockedDirty)
+            guard !safeDirty.isEmpty else {
+                hasUnsavedInk = canvasController.hasDirtyPages
+                continue
+            }
+            let current = canvasController.splitDrawing(forPageIDs: safeDirty)
             var writes: [(UUID, PKDrawing, Data)] = []
             for (id, drawing) in current where drawing != (savedDrawings[id] ?? PKDrawing()) {
                 writes.append((id, drawing, drawing.dataRepresentation()))
@@ -596,6 +616,7 @@ final class EditorModel {
     /// Applies a page-list edit: the ink is cut by page first, so it follows its page wherever it moves.
     private func editPages(scrollTo target: ((DocumentManifest) -> Int?)? = nil,
                            _ edit: (inout DocumentManifest, inout [UUID: PKDrawing]) -> Void) {
+        let prevDirty = canvasController.takeDirtyPageIDs()
         let loadedShownIDs = Set(manifest.pages.map(\.id)).intersection(loadedDrawingPageIDs)
         var drawings = shownDrawings()
         for (id, d) in canvasController.splitDrawing(forPageIDs: loadedShownIDs) { drawings[id] = d }
@@ -607,6 +628,7 @@ final class EditorModel {
         // Newly added/duplicated pages are already represented in `drawings` (no unloaded disk file).
         let added = after.subtracting(before)
         loadedDrawingPageIDs.formUnion(added)
+        failedDrawingPageIDs.subtract(added)
 
         // Pages that are gone: their ink file goes to the library's .trash.
         let removedPages = before.subtracting(after)
@@ -614,6 +636,7 @@ final class EditorModel {
         for removed in removedPages {
             savedDrawings[removed] = nil
             loadedDrawingPageIDs.remove(removed)
+            failedDrawingPageIDs.remove(removed)
             let name = LibraryLayout.pageInkFileName(pageID: removed)
             existingInkFiles.remove(name)
             let url = document.pagesURL.appendingPathComponent(name)
@@ -624,8 +647,12 @@ final class EditorModel {
         let scrollIndex = target?(manifest) ?? currentID.flatMap { id in manifest.pages.firstIndex { $0.id == id } } ?? 0
         currentPageIndex = min(scrollIndex, max(0, manifest.pages.count - 1))
         reloadCanvas(drawings: drawings, scrollTo: currentPageIndex)
-        if !added.isEmpty {
-            canvasController.markPagesDirty(added.filter { !(drawings[$0]?.strokes.isEmpty ?? true) })
+        let survivingDirty = prevDirty.subtracting(removedPages)
+        let addedWithInk = added.filter { !(drawings[$0]?.strokes.isEmpty ?? true) }
+        let dirtyAfterReload = survivingDirty.union(addedWithInk)
+        if !dirtyAfterReload.isEmpty {
+            canvasController.markPagesDirty(dirtyAfterReload)
+            hasUnsavedInk = true
         }
         updateHasPerQuestionInk()
         manifestDirty = true
@@ -700,10 +727,26 @@ final class EditorModel {
     }
 
     func duplicatePage(at index: Int) {
+        guard manifest.pages.indices.contains(index) else { return }
+        let originalID = manifest.pages[index].id
+        if loadedDrawingPageIDs.contains(originalID) {
+            performDuplicatePage(at: index, expectedID: originalID)
+        } else {
+            Task { [weak self] in
+                guard let self else { return }
+                await self.loadDrawingsFromDisk(forPageIDs: [originalID], mergeOntoCanvas: true)
+                if let currentIndex = self.manifest.pages.firstIndex(where: { $0.id == originalID }) {
+                    self.performDuplicatePage(at: currentIndex, expectedID: originalID)
+                }
+            }
+        }
+    }
+
+    private func performDuplicatePage(at index: Int, expectedID: UUID) {
         editPages(scrollTo: { _ in index + 1 }) { m, drawings in
-            let original = m.pages.indices.contains(index) ? m.pages[index].id : nil
-            if let copy = m.duplicatePage(at: index), let original {
-                drawings[copy.id] = drawings[original]
+            guard m.pages.indices.contains(index), m.pages[index].id == expectedID else { return }
+            if let copy = m.duplicatePage(at: index) {
+                drawings[copy.id] = drawings[expectedID]
             }
         }
     }

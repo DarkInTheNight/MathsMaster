@@ -51,7 +51,7 @@ enum AIAvailability: Equatable, Sendable {
         case .ready: return ""
         case .offline: return VPSError.offline.userMessage
         case .unauthorized: return VPSError.unauthorized("").userMessage
-        case .claudeSignedOut: return "Antigravity isn't signed in on the server. Sign in there (claude /login), then try again."
+        case .claudeSignedOut: return VPSError.server(status: 503, code: "claude_auth", message: "").userMessage
         case .claudeLimit: return VPSError.server(status: 429, code: "claude_limit", message: "").userMessage
         case .needsBackup(let detail): return detail
         case .failed(let detail): return detail

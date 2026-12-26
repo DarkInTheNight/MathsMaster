@@ -231,8 +231,8 @@ actor BackupEngine {
         report.skippedConflicts = skippedConflicts
 
         let manifest = try await client.manifest()
-        var remote: [String: String] = [:]
-        for entry in manifest.files { remote[entry.path.precomposedStringWithCanonicalMapping] = entry.sha256 ?? "" }
+        var remote: [String: MirrorEntry] = [:]
+        for entry in manifest.files { remote[entry.path.precomposedStringWithCanonicalMapping] = entry }
 
         var cache = HashCache.load(from: cacheURL)
         defer { cache.save(to: cacheURL) }
@@ -248,7 +248,13 @@ actor BackupEngine {
                     sha = try BackupHashing.sha256Hex(of: file.url)
                     cache.store(sha, for: file)
                 }
-                if remote[file.path] == sha { report.skipped += 1 } else { pending.append((file, sha)) }
+                if let remoteEntry = remote[file.path], remoteEntry.sha256 == sha {
+                    report.skipped += 1
+                } else if let reason = Self.overwriteGuardReason(for: file, remote: remote[file.path]) {
+                    report.failures.append(.init(path: file.path, message: reason))
+                } else {
+                    pending.append((file, sha))
+                }
             } catch {
                 report.failures.append(.init(path: file.path, message: "Couldn't read the file: \(error.localizedDescription)"))
             }
@@ -282,5 +288,20 @@ actor BackupEngine {
         report.finished = Date()
         progress(BackupProgress(phase: .done, done: pending.count, total: pending.count, currentPath: nil))
         return report
+    }
+
+    /// Guards against clobbering a non-empty remote file with a 0-byte local file or an empty 0-course `library.json`.
+    private static func overwriteGuardReason(for file: BackupLocalFile, remote: MirrorEntry?) -> String? {
+        guard let remote, remote.size > 0 else { return nil }
+        if file.size == 0 {
+            return "Refused to overwrite non-empty server file with an empty (0-byte) local file."
+        }
+        if file.path == LibraryLayout.manifestFile,
+           let data = try? Data(contentsOf: file.url),
+           let manifest = try? JSONCoding.decode(LibraryManifest.self, from: data),
+           manifest.courses.isEmpty {
+            return "Refused to overwrite server library.json with a 0-course library."
+        }
+        return nil
     }
 }
