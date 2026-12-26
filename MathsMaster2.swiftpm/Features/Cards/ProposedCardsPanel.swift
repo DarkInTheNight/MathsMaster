@@ -54,7 +54,7 @@ private struct ProposalListWebView: UIViewRepresentable {
     let onToggle: (Int) -> Void
     let onHeight: (CGFloat) -> Void
 
-    private struct PayloadItem: Codable, Equatable {
+    fileprivate struct PayloadItem: Codable, Equatable {
         var id: String
         var selected: Bool
         var slotLabel: String?
