@@ -65,8 +65,11 @@ private struct DeckSummarySnapshot {
         }
 
         all.newDue = min(all.newAvailable, remainingNewLimit)
-        for id in byCourse.keys {
-            byCourse[id]?.newDue = min(byCourse[id]!.newAvailable, remainingNewLimit)
+        for id in Array(byCourse.keys) {
+            if var c = byCourse[id] {
+                c.newDue = min(c.newAvailable, remainingNewLimit)
+                byCourse[id] = c
+            }
         }
         return DeckSummarySnapshot(all: all, byCourse: byCourse)
     }
