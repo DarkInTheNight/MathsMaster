@@ -282,6 +282,7 @@ Identifies the definitions, theorems, lemmas and mid-proof techniques needed for
   "questionNumber": 3,
   "sheetHash": "optional-stable-hash",
   "courseId": "optional-course-id",
+  "generateMissingCards": true,
   "questionText": "optional extracted question text",
   "pages": [
     {"pageIndex": 0, "mediaType": "image/jpeg", "data": "<base64>"}
@@ -292,7 +293,7 @@ Identifies the definitions, theorems, lemmas and mid-proof techniques needed for
 }
 ```
 
-Limits: at least one page image, non-empty `questionText`, or cached solution entry; at most 8 pages (≤ 15 MB total decoded image bytes, `image/jpeg`, `image/png`, `image/webp`); up to 1,000 compact card summaries.
+Limits: at least one page image, non-empty `questionText`, or cached solution entry; at most 8 pages (≤ 15 MB total decoded image bytes, `image/jpeg`, `image/png`, `image/webp`); up to 1,000 compact card summaries. When `generateMissingCards: true`, the response also includes `generatedCards` (up to 12 standalone spoiler-free Anki-HTML+MathJax gap flashcards for required definitions/theorems/techniques not yet covered by `cardIds`).
 
 Response:
 
@@ -304,11 +305,34 @@ Response:
   "cardIds": ["57a4c06b-…"],
   "summary": "Key theory needed: rank-nullity theorem and kernel/image dimensions.",
   "missingConcepts": ["Matrix representation of linear maps"],
-  "usedCachedSolutions": true
+  "usedCachedSolutions": true,
+  "generatedCards": [
+    {"front": "State the matrix representation of a linear map", "back": "...", "label": "Definition", "tags": ["linear-maps"], "concept": "Matrix representation"}
+  ]
 }
 ```
 
 `cardIds` contains only valid IDs present in the request's `cards` list (deduplicated, ordered most relevant first).
+
+### `POST /v1/sheets/question-chat/{thread_id}`
+
+Starts a streaming Antigravity supervisor turn for an Example Sheet or untimed Past Paper / Tripos Bank question and returns `text/event-stream` SSE (`run`, `status`, `delta`, `done`, `error`).
+
+- Uses the 4-Mode Supervisor Prompt: direct answers for general formulas/theorems/definitions/notation/local checks (Mode A), strict single-step `Step L + 1` hints when stuck (Mode B), brief transparent spoiler warning + choice for problem-specific tricks (Mode C), and immediate zero-pushback override respect (Mode D).
+- Seamlessly binds to the mirrored course workspace (`require_guidelines=False`) or a standalone `_questions/<thread_id>/` workspace for unassigned Tripos papers, and upgrades cleanly if a course is matched later without `409 course_mismatch`.
+- Extracts inline `<!-- mm:theory_cards [...] -->` (`theoryCards`), `<!-- mm:proposals [...] -->` (`proposals`), and `<!-- mm:weaknesses [...] -->` (`detectedWeaknesses`) onto the final `done` message.
+
+### `GET /v1/sheets/question-chat/{thread_id}`
+
+Returns the server's persisted copy of a per-question AI chat thread (`id`, `courseId`, `courseName`, `documentKind`, `documentTitle`, `filename`, `questionNumber`, `questionLabel`, `triposQuestionId`, `activeRunId`, `messages`).
+
+### `GET /v1/sheets/question-chat/{thread_id}/runs/{run_id}/events`
+
+Re-attaches to a question-chat run's SSE event stream from `after`+1 (for iPad sleep/disconnect recovery; finished runs are retained for 1 hour).
+
+### `DELETE /v1/sheets/question-chat/{thread_id}`
+
+Resets the server-side AI session for a question-chat thread so the next message starts fresh.
 
 ### `POST /v1/sheets/prepare-solutions`
 

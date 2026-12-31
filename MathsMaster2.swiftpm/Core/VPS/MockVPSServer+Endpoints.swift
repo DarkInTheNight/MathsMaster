@@ -51,16 +51,103 @@ extension MockVPSServer {
               (!req.pages.isEmpty || !(req.questionText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)) else {
             return error(400, "empty_input", "Provide at least one page image or questionText.")
         }
+        let generated: [VPSGeneratedTheoryCard]? = req.generateMissingCards == true ? [
+            VPSGeneratedTheoryCard(
+                front: "State the Boundary Case Lemma",
+                back: "Check the boundary points separately before applying the interior estimate.",
+                label: "Theorem",
+                tags: ["theory"],
+                concept: "Boundary case lemma"
+            )
+        ] : nil
         let response = sheetTheoryResponse ?? VPSStudyCardsResponse(
             provider: "mock",
             model: "mock-fast",
             durationMs: 110,
             cardIds: req.cards.prefix(2).map(\.id),
             summary: "Key definitions and theorems needed for \(req.filename).",
-            missingConcepts: ["Boundary case lemma"]
+            missingConcepts: ["Boundary case lemma"],
+            generatedCards: generated
         )
         let data = jsonData(response)
         return Reply(status: 200, body: data)
+    }
+
+    func postQuestionChat(_ threadID: String, _ body: Data?) -> Reply {
+        guard let body, let req = try? JSONCoding.decode(VPSQuestionChatRequest.self, from: body) else {
+            return error(422, "invalid_request", "Invalid question chat request.")
+        }
+        guard !req.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || req.workingImage != nil || !req.noteAttachments.isEmpty else {
+            return error(400, "empty_message", "Send some text, handwritten working, or a note attachment.")
+        }
+        lastQuestionChatRequest = req
+        counter += 1
+        let runID = "run_qchat_\(counter)"
+        let userEntry = VPSQuestionChatEntry(
+            id: "\(runID)-u",
+            role: "user",
+            runId: runID,
+            at: Date(),
+            text: req.message
+        )
+        let assistantEntry = VPSQuestionChatEntry(
+            id: "\(runID)-a",
+            role: "assistant",
+            runId: runID,
+            at: Date(),
+            text: questionChatReplyText,
+            proposals: [],
+            theoryCards: questionChatTheoryCards.isEmpty ? nil : questionChatTheoryCards,
+            detectedWeaknesses: []
+        )
+        questionChatThreads[threadID, default: []].append(contentsOf: [userEntry, assistantEntry])
+        let entryJSON = String(decoding: jsonData(assistantEntry), as: UTF8.self)
+        let sse = """
+        event: run
+        data: {"runId": "\(runID)", "threadId": "\(threadID)", "sessionId": "s-qchat-\(counter)"}
+
+        event: status
+        data: {"text": "Inspecting your working"}
+
+        event: delta
+        data: {"text": \(quote(questionChatReplyText))}
+
+        event: done
+        data: {"runId": "\(runID)", "message": \(entryJSON), "usage": {"durationMs": 120, "numTurns": 1}}
+
+
+        """
+        return Reply(status: 200, headers: ["Content-Type": "text/event-stream", "X-Run-Id": runID], body: Data(sse.utf8))
+    }
+
+    func getQuestionChat(_ threadID: String) -> Reply {
+        guard let messages = questionChatThreads[threadID] else {
+            return error(404, "not_found", "No such question chat thread.")
+        }
+        let thread = VPSQuestionChatThread(id: threadID, messages: messages)
+        return Reply(status: 200, body: jsonData(thread))
+    }
+
+    func questionChatRunEvents(_ threadID: String, runID: String) -> Reply {
+        guard let messages = questionChatThreads[threadID],
+              let lastAssistant = messages.last(where: { $0.role == "assistant" && $0.runId == runID }) else {
+            return error(404, "not_found", "No such run.")
+        }
+        let entryJSON = String(decoding: jsonData(lastAssistant), as: UTF8.self)
+        let sse = """
+        event: done
+        data: {"runId": "\(runID)", "message": \(entryJSON)}
+
+
+        """
+        return Reply(status: 200, headers: ["Content-Type": "text/event-stream", "X-Run-Id": runID], body: Data(sse.utf8))
+    }
+
+    func deleteQuestionChat(_ threadID: String) -> Reply {
+        if questionChatThreads.removeValue(forKey: threadID) == nil {
+            return error(404, "not_found", "No such question chat thread.")
+        }
+        return json(#"{"deleted": \#(quote(threadID))}"#)
     }
 
     func socraticHint(_ body: Data?) -> Reply {

@@ -122,6 +122,25 @@ final class TriposBankStore {
         papers.first { $0.id == id }
     }
 
+    /// Resolves a `TriposPaper` by its library-relative PDF path (case-insensitive, normalised slashes),
+    /// so Tripos Bank questions retain their stable `TriposQuestion.id` even if reopened via Recents or Search without `triposContext`.
+    func paper(matchingRelativePath relativePath: String) -> TriposPaper? {
+        let target = relativePath
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\\", with: "/")
+            .lowercased()
+        guard !target.isEmpty else { return nil }
+        if let exact = papers.first(where: {
+            $0.libraryRelativePath.replacingOccurrences(of: "\\", with: "/").lowercased() == target
+        }) {
+            return exact
+        }
+        let targetName = (target as NSString).lastPathComponent
+        return papers.first {
+            ($0.libraryRelativePath as NSString).lastPathComponent.lowercased() == targetName
+        }
+    }
+
     func isMockLocked(_ paper: TriposPaper) -> Bool {
         state.isMockLocked(paper)
     }

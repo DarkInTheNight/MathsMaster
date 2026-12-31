@@ -63,6 +63,39 @@ STUDY_CARDS_SCHEMA = {
     "required": ["cardIds", "summary", "missingConcepts"],
 }
 
+GENERATED_THEORY_CARD_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "front": {"type": "string"},
+        "back": {"type": "string"},
+        "label": {
+            "type": "string",
+            "enum": ["Definition", "Theorem", "Practice", "Synthesis", "Other"],
+        },
+        "tags": {
+            "type": "array",
+            "items": {"type": "string"},
+        },
+        "concept": {"type": "string"},
+    },
+    "required": ["front", "back", "label"],
+}
+
+STUDY_CARDS_WITH_GENERATED_SCHEMA = {
+    "type": "object",
+    "properties": {
+        **STUDY_CARDS_SCHEMA["properties"],
+        "generatedCards": {
+            "type": "array",
+            "items": GENERATED_THEORY_CARD_SCHEMA,
+        },
+    },
+    "required": ["cardIds", "summary", "missingConcepts", "generatedCards"],
+}
+
+MAX_GENERATED_THEORY_CARDS = 12
+_VALID_CARD_LABELS = {"Definition", "Theorem", "Practice", "Synthesis", "Other"}
+
 HINT_SCHEMA = {
     "type": "object",
     "properties": {
@@ -73,16 +106,19 @@ HINT_SCHEMA = {
 
 HINT_LEVEL_GUIDANCE = {
     1: (
-        "Level 1 (gentlest nudge): Ask ONE brief, gentle guiding question OR name a single relevant "
-        "concept/hypothesis to consider. Do NOT suggest a proof structure, intermediate step, or formula."
+        "Level 1 (gentlest nudge): Locate the student's current frontier Step L and ask ONE brief "
+        "guiding question or name ONE relevant concept/hypothesis for ONLY the immediate next step (Step L + 1). "
+        "1–2 short sentences. NEVER outline Step L + 2 or the remaining proof roadmap. If in doubt, say less."
     ),
     2: (
-        "Level 2 (structural nudge): Point out a subtle gap/hypothesis to watch for OR name the key "
-        "structural idea (without writing out algebraic manipulations, explicit constructions, or steps)."
+        "Level 2 (structural nudge): Make that SAME immediate next step (Step L + 1) clearer — or "
+        "pinpoint a subtle hypothesis/gap right at Step L — in 1–3 short sentences, WITHOUT jumping ahead to "
+        "Step L + 2 or writing out algebraic manipulations. If in doubt, say less."
     ),
     3: (
-        "Level 3 (concrete milestone): Give ONE concrete next milestone the student should aim to establish "
-        "next, tailored to their current working, WITHOUT writing out the algebra or the rest of the solution."
+        "Level 3 (concrete milestone): State that SAME immediate next milestone (Step L + 1) clearly "
+        "and concretely in 1–3 short sentences, tailored to their current working, WITHOUT writing out the "
+        "algebra, Step L + 2+, or the rest of the solution."
     ),
 }
 
@@ -211,6 +247,7 @@ def sheet_theory_prompt(
     *,
     cached_key_theorems: list[str] | None = None,
     solve_first: bool = True,
+    generate_missing_cards: bool = False,
 ) -> str:
     q_part = f", question {question_number}" if question_number is not None else ""
     sections = [
@@ -231,6 +268,23 @@ def sheet_theory_prompt(
         sections.append(f"Question text:\n{question_text.strip()}")
     sections.append(f"Available flashcards (`id | front [tags]`):\n{_format_cards_for_prompt(cards)}")
 
+    gen_rules = ""
+    schema_hint = '{"cardIds": ["..."], "summary": "...", "missingConcepts": ["..."]}'
+    if generate_missing_cards:
+        gen_rules = (
+            f"\n- In `generatedCards`, synthesize up to {MAX_GENERATED_THEORY_CARDS} standalone, spoiler-free "
+            "general-theory flashcards for every required definition, theorem, formula, or standard technique "
+            "NOT already covered by `cardIds` (works even when the provided flashcard list is empty!). "
+            "Each item has `{front, back, label, tags, concept}` where `label` is one of "
+            "`Definition`, `Theorem`, `Practice`, `Synthesis`, `Other`. "
+            "Use Anki HTML (`<b>`, `<i>`, `<br>`, `<ul>`, `<li>`) + MathJax `\\( … \\)` / `\\[ … \\]` "
+            "(NEVER `$` or `$$`, never Markdown `**`, never reference this specific question number or spoil its solution)."
+        )
+        schema_hint = (
+            '{"cardIds": ["..."], "summary": "...", "missingConcepts": ["..."], '
+            '"generatedCards": [{"front": "...", "back": "...", "label": "Theorem", "tags": ["..."], "concept": "..."}]}'
+        )
+
     if cached_key_theorems:
         rules = (
             "Rules:\n"
@@ -239,9 +293,10 @@ def sheet_theory_prompt(
             "- ONLY output IDs that appear verbatim in the list above. Never invent IDs.\n"
             "- Write a concise `summary` naming the key theory needed (NEVER spoil or write out the solution).\n"
             "- In `missingConcepts`, list required definitions/theorems/techniques from the list above that are "
-            "NOT covered by the provided flashcards.\n"
+            "NOT covered by the provided flashcards."
+            f"{gen_rules}\n"
             "- Do not call any tools. Return ONLY valid JSON matching the schema: "
-            '{"cardIds": ["..."], "summary": "...", "missingConcepts": ["..."]}'
+            f"{schema_hint}"
         )
     elif solve_first:
         rules = (
@@ -255,9 +310,10 @@ def sheet_theory_prompt(
             "- Select every matching flashcard from the list above in `cardIds`, ordered most relevant first.\n"
             "- ONLY output IDs that appear verbatim in the list above. Never invent IDs.\n"
             "- In `missingConcepts`, list every required definition, theorem, lemma, or mid-proof technique "
-            "discovered in your solution outline that is NOT covered by the provided flashcards.\n"
+            "discovered in your solution outline that is NOT covered by the provided flashcards."
+            f"{gen_rules}\n"
             "- Return ONLY valid JSON matching the schema: "
-            '{"cardIds": ["..."], "summary": "...", "missingConcepts": ["..."]}'
+            f"{schema_hint}"
         )
     else:
         rules = (
@@ -266,9 +322,10 @@ def sheet_theory_prompt(
             "- Select the matching flashcards from the list above in `cardIds`, ordered most relevant first.\n"
             "- ONLY output IDs that appear verbatim in the list above. Never invent IDs.\n"
             "- Write a concise `summary` naming the key theory needed (do not write out the solution).\n"
-            "- In `missingConcepts`, list key definitions/theorems needed that are NOT covered by the flashcards.\n"
+            "- In `missingConcepts`, list key definitions/theorems needed that are NOT covered by the flashcards."
+            f"{gen_rules}\n"
             "- Return ONLY valid JSON matching the schema: "
-            '{"cardIds": ["..."], "summary": "...", "missingConcepts": ["..."]}'
+            f"{schema_hint}"
         )
     sections.append(rules)
     return "\n\n".join(sections)
@@ -296,9 +353,10 @@ def sheet_hint_prompt(
             "and thought process FIRST.\n"
             "3. If the student's approach is valid or salvageable, guide them along THEIR method rather "
             "than pushing them onto the cached reference solution.\n"
-            "4. Give the MINIMUM POSSIBLE NUDGE for the requested hint level:\n"
+            "4. STRICT SINGLE-STEP HORIZON (`Step L + 1` ONLY) — GOLDEN RULE: IF IN DOUBT, SAY LESS:\n"
             f"   - {HINT_LEVEL_GUIDANCE[hint_level]}\n"
-            "5. NEVER spoil or write out the full solution, final answer, or multi-step algebraic derivation."
+            "5. NEVER spoil or write out the full solution, final answer, Step L + 2+, or multi-step algebraic derivation. "
+            "You can always give a clearer nudge on the next turn; you can never un-spoil a proof."
         ),
     ]
     if attempt_file:
@@ -370,6 +428,52 @@ def normalize_study_response(payload: dict, valid_ids: set[str]) -> tuple[list[s
                     if len(missing) >= 30:
                         break
     return card_ids, summary, missing
+
+
+def normalize_generated_theory_cards(
+    raw: Any,
+    *,
+    existing_fronts: list[str] | None = None,
+    limit: int = MAX_GENERATED_THEORY_CARDS,
+) -> list[dict]:
+    if not isinstance(raw, list):
+        return []
+    seen: set[str] = {
+        " ".join(_HTML_TAG.sub(" ", str(f or "")).split()).lower()
+        for f in (existing_fronts or [])
+        if str(f or "").strip()
+    }
+    out: list[dict] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        front = str(item.get("front") or "").strip()[:4000]
+        back = str(item.get("back") or "").strip()[:4000]
+        if not front or not back:
+            continue
+        key = " ".join(_HTML_TAG.sub(" ", front).split()).lower()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        raw_label = str(item.get("label") or item.get("kind") or "Theorem").strip()
+        label = raw_label if raw_label in _VALID_CARD_LABELS else "Other"
+        raw_tags = item.get("tags")
+        tags: list[str] = []
+        if isinstance(raw_tags, list):
+            for t in raw_tags:
+                s = str(t).strip()[:60]
+                if s and s not in tags:
+                    tags.append(s)
+                    if len(tags) >= 8:
+                        break
+        concept = str(item.get("concept") or "").strip()[:300] or None
+        card = {"front": front, "back": back, "label": label, "tags": tags}
+        if concept:
+            card["concept"] = concept
+        out.append(card)
+        if len(out) >= limit:
+            break
+    return out
 
 
 class StudyAssistant:
@@ -469,6 +573,7 @@ class StudyAssistant:
         *,
         sheet_hash: str | None = None,
         course_id: str | None = None,
+        generate_missing_cards: bool = False,
     ) -> dict:
         if len(cards) > MAX_STUDY_CARDS:
             raise StudyError(400, "too_many_cards", f"at most {MAX_STUDY_CARDS} cards per request")
@@ -489,6 +594,7 @@ class StudyAssistant:
             raise StudyError(400, "empty_question", "provide at least one page image or questionText")
         decoded = await asyncio.to_thread(decode_theory_pages, pages) if (pages and not use_cache) else []
         valid_ids = {str(c["id"]) for c in cards if isinstance(c.get("id"), str)}
+        schema = STUDY_CARDS_WITH_GENERATED_SCHEMA if generate_missing_cards else STUDY_CARDS_SCHEMA
         started = time.monotonic()
         with tempfile.TemporaryDirectory(prefix="mm-theory-") as tmp:
             root = Path(tmp)
@@ -510,13 +616,14 @@ class StudyAssistant:
                     cards,
                     cached_key_theorems=cached_theorems,
                     solve_first=False,
+                    generate_missing_cards=generate_missing_cards,
                 )
                 lane, payload = await self._run_lane_json(
                     "fast",
                     prompt,
                     root,
                     tools="",
-                    schema=STUDY_CARDS_SCHEMA,
+                    schema=schema,
                     timeout_s=self.settings.study_timeout_s,
                 )
             else:
@@ -528,18 +635,19 @@ class StudyAssistant:
                     cards,
                     cached_key_theorems=None,
                     solve_first=True,
+                    generate_missing_cards=generate_missing_cards,
                 )
                 lane, payload = await self._run_lane_json(
                     "jobs",
                     prompt,
                     root,
                     tools="Read" if staged_files else "",
-                    schema=STUDY_CARDS_SCHEMA,
+                    schema=schema,
                     timeout_s=max(self.settings.study_timeout_s, self.settings.reasoning_timeout_s),
                 )
         card_ids, summary, missing = normalize_study_response(payload, valid_ids)
         duration_ms = int(round((time.monotonic() - started) * 1000))
-        return {
+        res: dict = {
             "provider": lane.provider,
             "model": lane.model,
             "durationMs": duration_ms,
@@ -548,6 +656,13 @@ class StudyAssistant:
             "missingConcepts": missing,
             "usedCachedSolutions": use_cache,
         }
+        if generate_missing_cards:
+            existing_fronts = [str(c.get("front") or "") for c in cards if str(c.get("id") or "") in set(card_ids)]
+            res["generatedCards"] = normalize_generated_theory_cards(
+                payload.get("generatedCards"),
+                existing_fronts=existing_fronts,
+            )
+        return res
 
     async def sheet_hint(
         self,

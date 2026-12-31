@@ -80,6 +80,37 @@ final class EditorModel {
     private(set) var isLoadingOutline = false
     private(set) var outlineError: String?
 
+    // Side-by-side Question AI Pane state (Example Sheets & untimed Past Papers / Tripos questions).
+    enum QuestionAITab: String, CaseIterable, Sendable {
+        case chat, theory
+    }
+    struct WorkingInkSummary: Equatable, Sendable {
+        var strokeCount: Int
+        var pageCount: Int
+        static let empty = WorkingInkSummary(strokeCount: 0, pageCount: 0)
+    }
+    struct WorkingSnapshot {
+        var jpegData: Data
+        var fingerprint: String
+        var strokeCount: Int
+        var pageCount: Int
+        var preview: UIImage
+    }
+    var showQuestionAI = false
+    var questionAITab: QuestionAITab = .chat
+    var aiPaneFraction: Double {
+        didSet { UserDefaults.standard.set(aiPaneFraction, forKey: Self.aiPaneFractionKey) }
+    }
+    var aiPaneBottomFraction: Double {
+        didSet { UserDefaults.standard.set(aiPaneBottomFraction, forKey: Self.aiPaneBottomFractionKey) }
+    }
+    /// Incremented on every drawing change, question switch, or format switch for live zero-bitmap stroke count.
+    private(set) var workingRevision = 0
+    /// `rawKey`s with saved chat history (scanned once on open; updated live on send/clear).
+    private(set) var questionChatKeys: Set<String> = []
+    /// Preloaded persistent Theory Mini-Decks keyed by `rawKey` (`0 ms` question switching).
+    private(set) var cachedTheoryDecks: [String: QuestionTheoryDeck] = [:]
+
     // The question panel (slim header). Remembered per install.
     enum PanelPosition: String { case top, side }
     var panelCollapsed: Bool {
@@ -152,6 +183,8 @@ final class EditorModel {
     private static let panelPositionKey = "editor.sheet.panelPosition"
     private static let panelTopFractionKey = "editor.sheet.panelTopFraction"
     private static let panelSideFractionKey = "editor.sheet.panelSideFraction"
+    private static let aiPaneFractionKey = "editor.sheet.aiPaneFraction"
+    private static let aiPaneBottomFractionKey = "editor.sheet.aiPaneBottomFraction"
     static let autosaveDelay: Duration = .seconds(2)
 
     struct ReferenceTarget: Equatable {
@@ -188,6 +221,10 @@ final class EditorModel {
         self.panelTopFraction = top > 0 ? min(0.6, max(0.12, top)) : 0.3
         let side = defaults.double(forKey: Self.panelSideFractionKey)
         self.panelSideFraction = side > 0 ? min(0.6, max(0.2, side)) : 0.34
+        let aiSide = defaults.double(forKey: Self.aiPaneFractionKey)
+        self.aiPaneFraction = aiSide > 0 ? QuestionAILayout.clampSideFraction(aiSide) : QuestionAILayout.defaultSideFraction
+        let aiBottom = defaults.double(forKey: Self.aiPaneBottomFractionKey)
+        self.aiPaneBottomFraction = aiBottom > 0 ? QuestionAILayout.clampBottomFraction(aiBottom) : QuestionAILayout.defaultBottomFraction
         canvasController.drawWithFinger = fingerDrawing
         canvasController.delegate = self
     }
@@ -203,6 +240,117 @@ final class EditorModel {
     var pageCount: Int { manifest.pages.count }
     var course: Course? { library.course(of: document) }
     var libraryFileStore: FileStore? { library.fileStore }
+
+    /// Strict timed exam guard (`ExamPracticeAIPolicy`): hides/disables Question AI & Theory Cards
+    /// during active timed exam practice or unsubmitted Full Mocks.
+    var examAILockReason: ExamAILockReason? {
+        ExamPracticeAIPolicy.lockReason(
+            kind: document.kind,
+            isFullMockMode: isFullMockMode,
+            mockCompleted: mockCompleted,
+            mockTimerRunning: mockTimerRunning,
+            examTimerRunning: examTimerRunning
+        )
+    }
+
+    var isQuestionAIAllowed: Bool {
+        isExampleSheet && examAILockReason == nil
+    }
+
+    /// Resolves the backing `TriposPaper` whether opened with `triposContext` OR via Recents/Search.
+    var resolvedTriposPaper: TriposPaper? {
+        guard isPastPaper, let bank = triposBank else { return nil }
+        if let pid = triposContext?.paperID, let found = bank.paper(id: pid) {
+            return found
+        }
+        if let store = library.fileStore {
+            return bank.paper(matchingRelativePath: store.relativePath(of: document.fileURL))
+        }
+        return nil
+    }
+
+    func triposQuestion(for number: Int) -> TriposQuestion? {
+        resolvedTriposPaper?.questions.first { $0.questionNumber == number }
+    }
+
+    /// Resolves the specific library `Course` for `questionNumber` (essential on multi-course Tripos papers).
+    func effectiveCourse(forQuestion number: Int?) -> Course? {
+        if let number, let tq = triposQuestion(for: number) {
+            if let preferred = library.course(of: document),
+               tq.matchesCourse(name: preferred.name, part: preferred.knownPart) {
+                return preferred
+            }
+            if let matched = library.manifest.courses.first(where: {
+                !$0.archived && tq.matchesCourse(name: $0.name, part: $0.knownPart)
+            }) {
+                return matched
+            }
+        }
+        return library.course(of: document)
+    }
+
+    func storageKey(forQuestion number: Int) -> QuestionStorageKey {
+        QuestionStorageKey.resolve(
+            documentID: document.id,
+            questionNumber: number,
+            triposQuestion: triposQuestion(for: number)
+        )
+    }
+
+    var questionWorkspaceStorage: QuestionWorkspaceStorage? {
+        guard isExampleSheet, let store = library.fileStore else { return nil }
+        return QuestionWorkspaceStorage(store: store, packageURL: document.packageURL, installID: InstallIdentity.id)
+    }
+
+    func hasSavedChat(forQuestion number: Int) -> Bool {
+        questionChatKeys.contains(storageKey(forQuestion: number).rawKey)
+    }
+
+    func savedTheoryCardCount(forQuestion number: Int) -> Int {
+        cachedTheoryDecks[storageKey(forQuestion: number).rawKey]?.activeCards.count ?? 0
+    }
+
+    func cachedTheoryDeck(forKey rawKey: String) -> QuestionTheoryDeck? {
+        guard let deck = cachedTheoryDecks[rawKey], !deck.activeCards.isEmpty else { return nil }
+        return deck
+    }
+
+    func updateCachedTheoryDeck(_ deck: QuestionTheoryDeck) {
+        if deck.activeCards.isEmpty {
+            cachedTheoryDecks[deck.storageKey] = nil
+        } else {
+            cachedTheoryDecks[deck.storageKey] = deck
+        }
+    }
+
+    func markQuestionHasChat(rawKey: String, hasChat: Bool) {
+        if hasChat {
+            questionChatKeys.insert(rawKey)
+        } else {
+            questionChatKeys.remove(rawKey)
+        }
+    }
+
+    func openQuestionAI(tab: QuestionAITab) {
+        guard isQuestionAIAllowed else { return }
+        questionAITab = tab
+        showQuestionAI = true
+    }
+
+    func toggleQuestionAI(tab: QuestionAITab) {
+        guard isQuestionAIAllowed else {
+            showQuestionAI = false
+            return
+        }
+        if showQuestionAI && questionAITab == tab {
+            showQuestionAI = false
+            canvasController.yieldsFirstResponderToTextEntry = false
+            canvasController.activateToolPicker()
+        } else {
+            questionAITab = tab
+            showQuestionAI = true
+        }
+    }
 
     /// Stable hash sent to VPS `prepare-solutions`, `solutions-status`, `theory-cards`, and `hint`.
     var sheetHash: String {
@@ -305,7 +453,19 @@ final class EditorModel {
         if isExampleSheet {
             scheduleBackgroundAIDetectionIfEligible()
             scheduleSolutionsStatusCheck()
+            Task { [weak self] in
+                await self?.preloadQuestionWorkspaceIndex()
+            }
         }
+    }
+
+    /// Scans `threads/` and `theory/` once on open so `QuestionStrip` badges and `Theory Cards` switches are `0 ms`.
+    private func preloadQuestionWorkspaceIndex() async {
+        guard let storage = questionWorkspaceStorage else { return }
+        async let chatKeys = storage.scanChatKeys()
+        async let decks = storage.scanTheoryDecks()
+        questionChatKeys = await chatKeys
+        cachedTheoryDecks = await decks.filter { !$0.value.activeCards.isEmpty }
     }
 
     /// Loads `.drawing` files from disk for the given page IDs (deduplicating in-flight reads) and optionally
@@ -1049,6 +1209,7 @@ final class EditorModel {
             currentPageIndex = 0
             reloadCanvas(drawings: shownDrawings(), scrollTo: 0)
             updateHasPerQuestionInk()
+            workingRevision &+= 1
             var sheet = manifest.sheet ?? ExampleSheetInfo()
             sheet.lastQuestion = number
             manifest.sheet = sheet
@@ -1080,6 +1241,7 @@ final class EditorModel {
         currentPageIndex = 0
         reloadCanvas(drawings: shownDrawings(), scrollTo: 0)
         updateHasPerQuestionInk()
+        workingRevision &+= 1
         manifestDirty = true
         await flush()
     }
@@ -1221,6 +1383,11 @@ final class EditorModel {
             $0.applyBands(bands, source: source, renumberMap: renumberMap,
                           deletedMergeTargets: deletedMergeTargets, deletedNumbers: deletedNumbers)
         }
+        // Remap non-Tripos `q<N>` chat/attempt/theory files safely with two-phase staging.
+        if resolvedTriposPaper == nil, let storage = questionWorkspaceStorage {
+            await storage.remapSheetQuestions(renumberMap: renumberMap, deletedNumbers: deletedNumbers)
+            await preloadQuestionWorkspaceIndex()
+        }
     }
 
     /// Runs AI auto-detection on the VPS when configured, falling back gracefully to the improved local detector.
@@ -1332,6 +1499,10 @@ final class EditorModel {
         activeQuestionElapsedSeconds = saved
         timerStartedAt = Date()
         examTimerRunning = true
+        // Strict timed exam guard: immediately close Question AI and restore distraction-free Pencil mode.
+        showQuestionAI = false
+        canvasController.yieldsFirstResponderToTextEntry = false
+        canvasController.activateToolPicker()
         timerTask?.cancel()
         timerTask = Task { [weak self] in
             var ticks = 0
@@ -1437,6 +1608,10 @@ final class EditorModel {
 
     func setTriposGrade(_ grade: TriposGrade?, for question: Int) {
         guard isPastPaper else { return }
+        // Self-grading a question naturally stops an active per-question exam timer and unlocks AI debriefing.
+        if grade != nil && examTimerRunning {
+            pauseExamTimer(persist: false)
+        }
         var meta = manifest.pastPaperMeta ?? PastPaperMeta()
         meta.setGrade(grade, for: question)
         manifest.pastPaperMeta = meta
@@ -1484,6 +1659,8 @@ final class EditorModel {
         mockTimerBaseSeconds = mockElapsedSeconds
         mockTimerStartedAt = Date()
         mockTimerRunning = true
+        showQuestionAI = false
+        canvasController.yieldsFirstResponderToTextEntry = false
         mockTimerTask?.cancel()
         mockTimerTask = Task { [weak self] in
             var ticks = 0
@@ -1521,6 +1698,8 @@ final class EditorModel {
         mockTimerStartedAt = nil
         mockTimerBaseSeconds = 0
         mockElapsedSeconds = 0
+        mockCompleted = false
+        showQuestionAI = false
     }
 
     private func commitMockTimerElapsed() {
@@ -1538,6 +1717,100 @@ final class EditorModel {
         mockCompleted = true
         triposBank?.markMockCompleted(paperID: paperID, elapsedSeconds: mockElapsedSeconds, unlockPaper: unlockPaper)
         Task { await flush() }
+    }
+
+    // MARK: Live Handwritten Working Summary & Deduplicated Snapshot Capture
+
+    /// Zero-bitmap `< 0.1 ms` stroke & inked-page count for the live working pill above the AI composer.
+    func workingInkSummary(forQuestion questionNumber: Int) -> WorkingInkSummary {
+        _ = workingRevision
+        let pages = workingPages(forQuestion: questionNumber)
+        guard !pages.isEmpty else { return .empty }
+        let drawings = currentDrawings()
+        var strokes = 0
+        var inkedPages = 0
+        for page in pages {
+            if let d = drawings[page.id], !d.strokes.isEmpty {
+                strokes += d.strokes.count
+                inkedPages += 1
+            }
+        }
+        return WorkingInkSummary(strokeCount: strokes, pageCount: inkedPages)
+    }
+
+    private func workingPages(forQuestion questionNumber: Int) -> [Page] {
+        if sheetFormat == .perQuestion {
+            if canvasQuestion == questionNumber {
+                return manifest.pages
+            }
+            return runs.pages(forQuestion: questionNumber)
+        }
+        if manifest.pages.indices.contains(currentPageIndex) {
+            let lo = max(0, currentPageIndex - 1)
+            let hi = min(manifest.pages.count - 1, currentPageIndex + 1)
+            return Array(manifest.pages[lo...hi])
+        }
+        return manifest.pages
+    }
+
+    /// Computes SHA-256 fingerprint of the student's inked pages for `questionNumber` and renders a
+    /// white-paper light-mode JPEG (`maxSide = 1800 px`, quality `0.84`) for `POST /v1/sheets/question-chat`.
+    func captureWorkingSnapshot(forQuestion questionNumber: Int) -> WorkingSnapshot? {
+        let drawings = currentDrawings()
+        let pagesToInspect = workingPages(forQuestion: questionNumber)
+
+        var hasher = SHA256()
+        var pageImages: [UIImage] = []
+        var totalStrokes = 0
+        let maxSide: CGFloat = 1800
+
+        for page in pagesToInspect {
+            guard let drawing = drawings[page.id], !drawing.strokes.isEmpty else { continue }
+            hasher.update(data: drawing.dataRepresentation())
+            let pageRect = CGRect(x: 0, y: 0, width: page.size.width, height: page.size.height)
+            let bounds = pageRect.union(drawing.bounds.insetBy(dx: -28, dy: -28))
+            guard bounds.width > 1, bounds.height > 1 else { continue }
+            totalStrokes += drawing.strokes.count
+            let scale = min(2.0, max(0.35, maxSide / max(bounds.width, bounds.height)))
+            var rendered = UIImage()
+            UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+                rendered = drawing.image(from: bounds, scale: scale)
+            }
+            pageImages.append(rendered)
+            if pageImages.count >= 4 { break }
+        }
+
+        guard !pageImages.isEmpty else { return nil }
+        let fingerprint = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        let gap: CGFloat = 16
+        let width = pageImages.map(\.size.width).max() ?? 1
+        let height = pageImages.reduce(CGFloat(0)) { $0 + $1.size.height } + gap * CGFloat(max(0, pageImages.count - 1))
+        let scaleDown = min(1.0, maxSide / max(width, height))
+        let targetSize = CGSize(width: max(1, (width * scaleDown).rounded()), height: max(1, (height * scaleDown).rounded()))
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let composite = UIGraphicsImageRenderer(size: targetSize, format: format).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(origin: .zero, size: targetSize))
+            var y: CGFloat = 0
+            for img in pageImages {
+                let w = img.size.width * scaleDown
+                let h = img.size.height * scaleDown
+                img.draw(in: CGRect(x: (targetSize.width - w) / 2, y: y, width: w, height: h))
+                y += h + gap * scaleDown
+            }
+        }
+
+        guard let jpeg = composite.jpegData(compressionQuality: 0.84) else { return nil }
+        return WorkingSnapshot(
+            jpegData: jpeg,
+            fingerprint: fingerprint,
+            strokeCount: totalStrokes,
+            pageCount: pageImages.count,
+            preview: composite
+        )
     }
 
     // MARK: Socratic Hint Canvas Snapshot & Prepare Solutions
@@ -1897,6 +2170,7 @@ final class EditorModel {
 
 extension EditorModel: InkCanvasControllerDelegate {
     func inkCanvasDrawingDidChange() {
+        workingRevision &+= 1
         refreshUndoState()
         scheduleSave()
         scheduleAutoAppend()

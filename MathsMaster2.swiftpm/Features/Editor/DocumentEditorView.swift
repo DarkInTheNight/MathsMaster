@@ -67,7 +67,6 @@ private struct EditorScreen: View {
     @State private var showingOutline = false
     @State private var showingCoverage = false
     @State private var theoryTarget: SheetTheoryTarget?
-    @State private var hintTarget: SocraticHintTarget?
     @State private var confirmFinishMock = false
     @State private var confirmCopyAnswers = false
     @State private var pendingDelete: DeleteRequest?
@@ -75,6 +74,8 @@ private struct EditorScreen: View {
     @State private var referenceDragStart: CGFloat?
     @State private var topDragStart: Double?
     @State private var sideDragStart: Double?
+    @State private var aiSideDragStart: Double?
+    @State private var aiBottomDragStart: Double?
 
     var body: some View {
         content
@@ -91,9 +92,6 @@ private struct EditorScreen: View {
             }
             .sheet(item: $theoryTarget, onDismiss: { model.canvasController.activateToolPicker() }) { target in
                 SheetTheorySheet(model: model, target: target)
-            }
-            .sheet(item: $hintTarget, onDismiss: { model.canvasController.activateToolPicker() }) { target in
-                SocraticHintSheet(model: model, questionNumber: target.questionNumber)
             }
             .sheet(isPresented: $showingPastPaperMeta, onDismiss: { model.canvasController.activateToolPicker() }) {
                 PastPaperMetaSheet(model: model)
@@ -115,6 +113,13 @@ private struct EditorScreen: View {
                 Text("They're added to the Print pages in question order, without unused pages. The per-question pages stay as they are.")
             }
             .deleteConfirmation($pendingDelete)
+            .onChange(of: model.isQuestionAIAllowed) { _, allowed in
+                if !allowed {
+                    model.showQuestionAI = false
+                    theoryTarget = nil
+                    model.canvasController.yieldsFirstResponderToTextEntry = false
+                }
+            }
             .onChange(of: model.needsFormatChoice, initial: true) { _, needs in
                 model.canvasController.toolPickerEnabled = !needs
                 if needs { model.canvasController.hideToolPicker() } else { model.canvasController.activateToolPicker() }
@@ -161,32 +166,70 @@ private struct EditorScreen: View {
                         model: model,
                         onEdit: { showingQuestionEditor = true },
                         onTheory: { theoryTarget = $0 },
-                        onHint: { hintTarget = SocraticHintTarget(questionNumber: $0) }
+                        onOpenAI: { tab in
+                            withAnimation(.snappy(duration: 0.22)) {
+                                model.toggleQuestionAI(tab: tab)
+                            }
+                        }
                     )
                     Divider()
                 }
                 GeometryReader { geo in
-                    let side = model.panelPosition == .side
+                    let showAI = model.showQuestionAI && model.isQuestionAIAllowed && model.sheetFormat != nil && model.currentQuestion != nil
+                    let layout = QuestionAILayout.solve(
+                        QuestionAILayout.Input(
+                            totalWidth: Double(geo.size.width),
+                            totalHeight: Double(geo.size.height),
+                            showQuestionImage: showsQuestionImage,
+                            prefersSideQuestion: model.panelPosition == .side,
+                            questionSideFraction: model.panelSideFraction,
+                            showReference: model.showReference && model.referencePDF != nil,
+                            referenceFraction: Double(referenceFraction),
+                            showAI: showAI,
+                            aiSideFraction: model.aiPaneFraction,
+                            aiBottomFraction: model.aiPaneBottomFraction
+                        )
+                    )
                     VStack(spacing: 0) {
-                        if showsQuestionImage, !side, let q = model.currentQuestion {
+                        if showsQuestionImage, !layout.showsQuestionOnSide, let q = model.currentQuestion {
                             QuestionImageArea(model: model, number: q, availableWidth: geo.size.width,
                                               maxHeight: geo.size.height * model.panelTopFraction) { showingQuestionEditor = true }
                             topGrabber(totalHeight: geo.size.height)
                         }
-                        HStack(spacing: 0) {
-                            if showsQuestionImage, side, let q = model.currentQuestion {
-                                let width = max(240, geo.size.width * model.panelSideFraction)
-                                QuestionImageArea(model: model, number: q, availableWidth: width, maxHeight: geo.size.height,
-                                                  fillsHeight: true) { showingQuestionEditor = true }
-                                    .frame(width: width)
-                                sideGrabber(totalWidth: geo.size.width)
+                        if showAI && layout.dockMode == .bottom {
+                            VStack(spacing: 0) {
+                                HStack(spacing: 0) {
+                                    if model.showReference, let pdf = model.referencePDF {
+                                        ReferencePane(model: model, pdf: pdf)
+                                            .frame(width: CGFloat(layout.referenceWidth))
+                                        divider(totalWidth: geo.size.width)
+                                    }
+                                    InkCanvasView(controller: model.canvasController)
+                                }
+                                horizontalAISplitDivider(totalHeight: geo.size.height)
+                                QuestionAIPane(model: model, onWholeSheetTheory: { theoryTarget = .wholeSheet })
+                                    .frame(height: CGFloat(layout.aiHeight))
                             }
-                            if model.showReference, let pdf = model.referencePDF {
-                                ReferencePane(model: model, pdf: pdf)
-                                    .frame(width: max(240, geo.size.width * referenceFraction))
-                                divider(totalWidth: geo.size.width)
+                        } else {
+                            HStack(spacing: 0) {
+                                if showsQuestionImage, layout.showsQuestionOnSide, let q = model.currentQuestion {
+                                    QuestionImageArea(model: model, number: q, availableWidth: CGFloat(layout.questionSideWidth),
+                                                      maxHeight: geo.size.height, fillsHeight: true) { showingQuestionEditor = true }
+                                        .frame(width: CGFloat(layout.questionSideWidth))
+                                    sideGrabber(totalWidth: geo.size.width)
+                                }
+                                if model.showReference, let pdf = model.referencePDF {
+                                    ReferencePane(model: model, pdf: pdf)
+                                        .frame(width: CGFloat(layout.referenceWidth))
+                                    divider(totalWidth: geo.size.width)
+                                }
+                                InkCanvasView(controller: model.canvasController)
+                                if showAI {
+                                    aiSplitDivider(totalWidth: geo.size.width)
+                                    QuestionAIPane(model: model, onWholeSheetTheory: { theoryTarget = .wholeSheet })
+                                        .frame(width: CGFloat(layout.aiWidth))
+                                }
                             }
-                            InkCanvasView(controller: model.canvasController)
                         }
                     }
                 }
@@ -265,6 +308,78 @@ private struct EditorScreen: View {
             )
     }
 
+    /// 24 pt draggable split handle between `InkCanvasView` and `QuestionAIPane` (double-tap resets to 0.38, chevron tucks/restores).
+    private func aiSplitDivider(totalWidth: CGFloat) -> some View {
+        let isTucked = model.aiPaneFraction <= QuestionAILayout.tuckedSideFraction + 0.015
+        return VStack(spacing: 0) {
+            Button {
+                withAnimation(.snappy(duration: 0.2)) {
+                    model.aiPaneFraction = isTucked
+                        ? QuestionAILayout.defaultSideFraction
+                        : QuestionAILayout.tuckedSideFraction
+                }
+            } label: {
+                Image(systemName: isTucked ? "chevron.left" : "chevron.right")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(Theme.ink2)
+                    .frame(width: 24, height: 28)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isTucked ? "Expand Question AI pane" : "Tuck Question AI pane")
+
+            Spacer()
+            Capsule()
+                .fill(Theme.ink2.opacity(0.45))
+                .frame(width: 4, height: 42)
+            Spacer()
+        }
+        .frame(width: CGFloat(QuestionAILayout.aiDividerWidth))
+        .background(Theme.surface)
+        .overlay(alignment: .leading) { Divider() }
+        .overlay(alignment: .trailing) { Divider() }
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            withAnimation(.snappy(duration: 0.2)) {
+                model.aiPaneFraction = QuestionAILayout.defaultSideFraction
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                .onChanged { value in
+                    guard totalWidth > 0 else { return }
+                    if aiSideDragStart == nil { aiSideDragStart = model.aiPaneFraction }
+                    let delta = -Double(value.translation.width / totalWidth)
+                    model.aiPaneFraction = QuestionAILayout.clampSideFraction((aiSideDragStart ?? model.aiPaneFraction) + delta)
+                }
+                .onEnded { _ in aiSideDragStart = nil }
+        )
+    }
+
+    private func horizontalAISplitDivider(totalHeight: CGFloat) -> some View {
+        Rectangle()
+            .fill(Theme.surface)
+            .frame(height: 18)
+            .overlay(Capsule().fill(Theme.ink2.opacity(0.45)).frame(width: 42, height: 4))
+            .overlay(alignment: .top) { Divider() }
+            .overlay(alignment: .bottom) { Divider() }
+            .contentShape(Rectangle().inset(by: -6))
+            .onTapGesture(count: 2) {
+                withAnimation(.snappy(duration: 0.2)) {
+                    model.aiPaneBottomFraction = QuestionAILayout.defaultBottomFraction
+                }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                    .onChanged { value in
+                        guard totalHeight > 0 else { return }
+                        if aiBottomDragStart == nil { aiBottomDragStart = model.aiPaneBottomFraction }
+                        let delta = -Double(value.translation.height / totalHeight)
+                        model.aiPaneBottomFraction = QuestionAILayout.clampBottomFraction((aiBottomDragStart ?? model.aiPaneBottomFraction) + delta)
+                    }
+                    .onEnded { _ in aiBottomDragStart = nil }
+            )
+    }
+
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .principal) {
@@ -303,11 +418,13 @@ private struct EditorScreen: View {
             } else if model.isPastPaper && model.sheetFormat != nil && model.currentQuestion != nil {
                 examTimerPill
             }
-            if model.isExampleSheet && model.sheetFormat != nil, let q = model.currentQuestion {
+            if model.isQuestionAIAllowed && model.sheetFormat != nil && model.currentQuestion != nil {
                 Button {
-                    hintTarget = SocraticHintTarget(questionNumber: q)
+                    withAnimation(.snappy(duration: 0.22)) {
+                        model.toggleQuestionAI(tab: .chat)
+                    }
                 } label: {
-                    Label("Hint", systemImage: "lightbulb")
+                    Label("Antigravity", systemImage: model.showQuestionAI ? "sparkles.rectangle.stack.fill" : "sparkles")
                 }
             }
             if model.isExampleSheet { sheetMenu }
@@ -513,14 +630,16 @@ private struct EditorScreen: View {
             if model.sheetFormat == .print, model.canCopyAnswersToPrint {
                 Button("Copy my per-question answers into these pages…", systemImage: "doc.on.doc") { confirmCopyAnswers = true }
             }
-            Divider()
-            Section("Theory flashcards") {
-                Button("For this question", systemImage: "sparkles") {
-                    if let q = model.currentQuestion { theoryTarget = .question(q) }
-                }
-                .disabled(model.currentQuestion == nil)
-                Button("For whole \(noun)", systemImage: "rectangle.stack") {
-                    theoryTarget = .wholeSheet
+            if model.isQuestionAIAllowed {
+                Divider()
+                Section("Theory flashcards") {
+                    Button("For this question", systemImage: "sparkles") {
+                        model.openQuestionAI(tab: .theory)
+                    }
+                    .disabled(model.currentQuestion == nil)
+                    Button("For whole \(noun)", systemImage: "rectangle.stack") {
+                        theoryTarget = .wholeSheet
+                    }
                 }
             }
             if model.isPastPaper {

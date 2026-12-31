@@ -913,6 +913,256 @@
     }
    }
   },
+  "/v1/sheets/question-chat/{thread_id}": {
+   "post": {
+    "tags": [
+     "sheets"
+    ],
+    "summary": "Stream a side-by-side Antigravity supervisor reply for an example sheet or untimed exam question (SSE)",
+    "operationId": "post_question_chat_v1_sheets_question_chat__thread_id__post",
+    "parameters": [
+     {
+      "name": "thread_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Thread Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/QuestionChatMessageIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Events: run, status, delta, done | error",
+      "content": {
+       "application/json": {
+        "schema": {}
+       },
+       "text/event-stream": {}
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "get": {
+    "tags": [
+     "sheets"
+    ],
+    "summary": "Fetch the server's persisted copy of a per-question AI chat thread",
+    "operationId": "get_question_chat_v1_sheets_question_chat__thread_id__get",
+    "parameters": [
+     {
+      "name": "thread_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Thread Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "tags": [
+     "sheets"
+    ],
+    "summary": "Reset a question-chat thread's server-side AI session (next message starts fresh)",
+    "operationId": "delete_question_chat_v1_sheets_question_chat__thread_id__delete",
+    "parameters": [
+     {
+      "name": "thread_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Thread Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/sheets/question-chat/{thread_id}/runs/{run_id}/events": {
+   "get": {
+    "tags": [
+     "sheets"
+    ],
+    "summary": "Re-attach to a question-chat reply's SSE event stream from event `after`+1",
+    "operationId": "question_chat_run_events_v1_sheets_question_chat__thread_id__runs__run_id__events_get",
+    "parameters": [
+     {
+      "name": "thread_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Thread Id"
+      }
+     },
+     {
+      "name": "run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Run Id"
+      }
+     },
+     {
+      "name": "after",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "default": -1,
+       "title": "After"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/v1/sheets/prepare-solutions": {
    "post": {
     "tags": [
@@ -3445,6 +3695,283 @@
     ],
     "title": "OutlinePageIn"
    },
+   "QuestionChatMessageIn": {
+    "properties": {
+     "courseId": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 128
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Courseid",
+      "description": "Optional course UUID (null or unassigned sentinel for standalone Tripos papers)"
+     },
+     "courseName": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 200
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Coursename",
+      "description": "Resolved course name for this question"
+     },
+     "documentKind": {
+      "type": "string",
+      "enum": [
+       "exampleSheet",
+       "pastPaper"
+      ],
+      "title": "Documentkind",
+      "description": "Question document kind",
+      "default": "exampleSheet"
+     },
+     "documentTitle": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 300
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Documenttitle",
+      "description": "Human-readable sheet or paper title"
+     },
+     "filename": {
+      "type": "string",
+      "maxLength": 255,
+      "minLength": 1,
+      "title": "Filename",
+      "description": "Source PDF filename",
+      "default": "sheet.pdf"
+     },
+     "sheetHash": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 64
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Sheethash",
+      "description": "Optional stable sheet hash for cached solutions.json lookup"
+     },
+     "questionNumber": {
+      "type": "integer",
+      "minimum": 1.0,
+      "title": "Questionnumber",
+      "description": "1-based question number",
+      "default": 1
+     },
+     "questionLabel": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 40
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Questionlabel",
+      "description": "Display label (e.g. Q4, Q11E)"
+     },
+     "triposQuestionId": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 80
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Triposquestionid",
+      "description": "Optional Tripos Bank question ID (e.g. IB-2024-P1-Q11E)"
+     },
+     "examCitation": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 300
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Examcitation",
+      "description": "Optional exam citation string"
+     },
+     "selfGrade": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 40
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Selfgrade",
+      "description": "Optional student self-grade (alpha, beta, partial, stuck)"
+     },
+     "isPostMockReview": {
+      "type": "boolean",
+      "title": "Ispostmockreview",
+      "description": "True when reviewing a finished/submitted Full Mock",
+      "default": false
+     },
+     "answerFormat": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "perQuestion",
+         "print"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Answerformat",
+      "description": "Current answer format"
+     },
+     "message": {
+      "type": "string",
+      "maxLength": 16000,
+      "title": "Message",
+      "description": "Student message",
+      "default": ""
+     },
+     "questionText": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 20000
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Questiontext",
+      "description": "Optional extracted question text"
+     },
+     "questionPages": {
+      "items": {
+       "$ref": "#/components/schemas/SheetTheoryPageIn"
+      },
+      "type": "array",
+      "maxItems": 8,
+      "title": "Questionpages",
+      "description": "Optional cropped question page image(s)"
+     },
+     "workingStatus": {
+      "type": "string",
+      "enum": [
+       "updated",
+       "unchanged",
+       "blank",
+       "omitted"
+      ],
+      "title": "Workingstatus",
+      "description": "Status of handwritten canvas working",
+      "default": "blank"
+     },
+     "workingImage": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/QuestionWorkingImageIn"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Optional live canvas working snapshot when workingStatus == updated"
+     },
+     "noteAttachments": {
+      "items": {
+       "$ref": "#/components/schemas/Attachment"
+      },
+      "type": "array",
+      "maxItems": 4,
+      "title": "Noteattachments",
+      "description": "Optional composer Pencil sketches"
+     }
+    },
+    "type": "object",
+    "title": "QuestionChatMessageIn"
+   },
+   "QuestionWorkingImageIn": {
+    "properties": {
+     "name": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 120
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name",
+      "description": "Working snapshot filename (e.g. w-4f9a1c2b.jpg)"
+     },
+     "mediaType": {
+      "type": "string",
+      "title": "Mediatype",
+      "description": "image/jpeg, image/png, or image/webp",
+      "default": "image/jpeg"
+     },
+     "data": {
+      "type": "string",
+      "title": "Data",
+      "description": "Base64-encoded handwritten working snapshot"
+     },
+     "strokeCount": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "minimum": 0.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Strokecount",
+      "description": "Stroke count across inked pages"
+     },
+     "pageCount": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "minimum": 0.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Pagecount",
+      "description": "Number of inked pages captured"
+     }
+    },
+    "type": "object",
+    "required": [
+     "data"
+    ],
+    "title": "QuestionWorkingImageIn"
+   },
    "ScheduleApplyNaturalIn": {
     "properties": {
      "instruction": {
@@ -4035,6 +4562,12 @@
       ],
       "title": "Courseid",
       "description": "Optional course id for cached solutions.json lookup"
+     },
+     "generateMissingCards": {
+      "type": "boolean",
+      "title": "Generatemissingcards",
+      "description": "When true, synthesize standalone Anki-HTML+MathJax gap theory flashcards for required concepts not yet in `cardIds`",
+      "default": false
      }
     },
     "type": "object",

@@ -37,7 +37,7 @@ enum BackupRules {
         if ext == LibraryLayout.drawingExtension || ext == "jsonl" {
             return DeckMerge.hasConflictSuffix(LibraryLayout.stripExtension(name))
         }
-        if ext == "json", parts.count >= 2, (parts[parts.count - 2] == "jobs" || parts[parts.count - 2] == LibraryLayout.threadsDir) {
+        if ext == "json", parts.count >= 2, (parts[parts.count - 2] == "jobs" || parts[parts.count - 2] == LibraryLayout.threadsDir || parts[parts.count - 2] == LibraryLayout.questionTheoryDir) {
             return DeckMerge.hasConflictSuffix(LibraryLayout.stripExtension(name))
         }
         return false

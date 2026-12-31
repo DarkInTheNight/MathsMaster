@@ -49,6 +49,7 @@ extension VPSClient {
         cards: [VPSStudyCardSummary],
         sheetHash: String? = nil,
         courseId: String? = nil,
+        generateMissingCards: Bool = false,
         timeout: TimeInterval = 45
     ) async throws -> VPSStudyCardsResponse {
         let cleanFilename = String(filename.trimmingCharacters(in: .whitespacesAndNewlines).prefix(255))
@@ -60,7 +61,8 @@ extension VPSClient {
             pages: Array(pages.prefix(8)),
             cards: Array(cards.prefix(1000)),
             sheetHash: Self.cleanOptional(sheetHash, maxLength: 64),
-            courseId: Self.cleanOptional(courseId, maxLength: 128)
+            courseId: Self.cleanOptional(courseId, maxLength: 128),
+            generateMissingCards: generateMissingCards ? true : nil
         )
         return try await json(
             VPSStudyCardsResponse.self, "POST", "/v1/sheets/theory-cards",
@@ -68,6 +70,73 @@ extension VPSClient {
             headers: ["Content-Type": "application/json"],
             timeout: timeout
         )
+    }
+
+    // MARK: Question AI Chat (`/v1/sheets/question-chat/*`)
+
+    /// `POST /v1/sheets/question-chat/{thread_id}`: streams an Antigravity supervisor reply as SSE.
+    func sendQuestionChatMessage(threadId: String, _ payload: VPSQuestionChatRequest) -> AsyncThrowingStream<VPSQuestionChatEvent, Error> {
+        do {
+            let body = try JSONCoding.encode(payload, pretty: false)
+            let req = try request(
+                "POST",
+                "/v1/sheets/question-chat/" + Self.encodedSegment(threadId),
+                body: body,
+                headers: ["Content-Type": "application/json", "Accept": "text/event-stream"]
+            )
+            return questionChatEventStream(req)
+        } catch {
+            return AsyncThrowingStream { $0.finish(throwing: VPSError.from(error)) }
+        }
+    }
+
+    /// `GET /v1/sheets/question-chat/{thread_id}/runs/{run_id}/events?after=`: re-attach after sleep/disconnect.
+    func questionChatEvents(threadId: String, runId: String, after: Int = -1) -> AsyncThrowingStream<VPSQuestionChatEvent, Error> {
+        do {
+            let path = "/v1/sheets/question-chat/\(Self.encodedSegment(threadId))/runs/\(Self.encodedSegment(runId))/events?after=\(after)"
+            let req = try request("GET", path, headers: ["Accept": "text/event-stream"])
+            return questionChatEventStream(req)
+        } catch {
+            return AsyncThrowingStream { $0.finish(throwing: VPSError.from(error)) }
+        }
+    }
+
+    /// `GET /v1/sheets/question-chat/{thread_id}`: fetches the server's persisted copy of a question chat thread.
+    func questionChatThread(id: String) async throws -> VPSQuestionChatThread {
+        try await json(VPSQuestionChatThread.self, "GET", "/v1/sheets/question-chat/" + Self.encodedSegment(id))
+    }
+
+    /// `DELETE /v1/sheets/question-chat/{thread_id}`: resets the server-side AI session for this question.
+    func deleteQuestionChatThread(id: String) async throws {
+        _ = try await raw("DELETE", "/v1/sheets/question-chat/" + Self.encodedSegment(id))
+    }
+
+    private func questionChatEventStream(_ urlRequest: URLRequest) -> AsyncThrowingStream<VPSQuestionChatEvent, Error> {
+        let transport = self.transport
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let (status, _, lines) = try await transport.stream(urlRequest)
+                    guard (200..<300).contains(status) else {
+                        var body = ""
+                        for try await line in lines { body += line }
+                        throw VPSError.from(status: status, body: Data(body.utf8))
+                    }
+                    var parser = SSEParser()
+                    for try await line in lines {
+                        if let (name, data) = parser.feed(line), let event = SSEParser.questionChatEvent(name: name, data: data) {
+                            continuation.yield(event)
+                            if case .done = event { break }
+                            if case .error = event { break }
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: VPSError.from(error))
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
     }
 
     /// `POST /v1/sheets/hint`: deeply Socratic multi-method hint (levels 1/2/3) that inspects student working first (45 s timeout).

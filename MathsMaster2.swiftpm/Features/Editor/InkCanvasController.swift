@@ -63,6 +63,9 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
 
     /// False while something covers the canvas (the answer-format chooser): no tool picker then.
     var toolPickerEnabled = true
+    /// True while typing inside a side-by-side `TextEntryField` (e.g. `QuestionAIPane`): prevents
+    /// `viewDidLayoutSubviews` from stealing first responder or dismissing the keyboard.
+    var yieldsFirstResponderToTextEntry = false
 
     var drawWithFinger = false {
         didSet { canvas.drawingPolicy = drawWithFinger ? .anyInput : .pencilOnly }
@@ -106,6 +109,21 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
             guard let self, self.layout.count > 0 else { return true }
             let zoom = Double(max(self.canvas.zoomScale, 0.01))
             return self.layout.pageIndex(containingX: Double(point.x) / zoom, y: Double(point.y) / zoom) != nil
+        }
+        // First Apple Pencil (or finger-drawing) touch on the paper reclaims PKToolPicker cleanly.
+        canvas.onDrawingTouchBegan = { [weak self] in
+            guard let self else { return }
+            let wasYielding = self.yieldsFirstResponderToTextEntry
+                || TextEntryController.shared.activeInAppField != nil
+                || TextEntryController.shared.softwareKeyboardHeight > 0
+            if wasYielding {
+                self.yieldsFirstResponderToTextEntry = false
+                TextEntryController.shared.activeInAppField = nil
+                self.view.window?.endEditing(true)
+                self.activateToolPicker()
+            } else if self.toolPickerEnabled, !self.canvas.isFirstResponder {
+                self.activateToolPicker()
+            }
         }
 
         toolPicker.stateAutosaveName = "MathsMaster.editor.tools"
@@ -171,18 +189,31 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
         let width = view.bounds.width
         guard width > 0, layout.count > 0 else { return }
         if width != lastLayoutWidth {
-            let relative = lastLayoutWidth > 0 ? canvas.zoomScale / fitScale(for: lastLayoutWidth) : pendingRelativeZoom
-            let anchorPage = lastLayoutWidth > 0 ? currentPageIndex : (pendingScrollPage ?? 0)
+            let hadPreviousWidth = lastLayoutWidth > 0
+            let relative = hadPreviousWidth ? canvas.zoomScale / fitScale(for: lastLayoutWidth) : pendingRelativeZoom
+            let unzoomedTopY = hadPreviousWidth ? canvas.contentOffset.y / max(canvas.zoomScale, 0.01) : 0
+            let anchorPage = hadPreviousWidth ? currentPageIndex : (pendingScrollPage ?? 0)
             lastLayoutWidth = width
             applyZoomLimits()
             canvas.zoomScale = clampZoom(fitScale(for: width) * relative)
             updateGeometry()
-            scrollTo(pageIndex: anchorPage, animated: false)
+            if hadPreviousWidth {
+                let newZoom = max(canvas.zoomScale, 0.01)
+                let maxY = max(-canvas.contentInset.top, canvas.contentSize.height + canvas.contentInset.bottom - canvas.bounds.height)
+                let restoredY = min(maxY, max(-canvas.contentInset.top, unzoomedTopY * newZoom))
+                canvas.setContentOffset(CGPoint(x: canvas.contentOffset.x, y: restoredY), animated: false)
+                updateVisiblePages()
+            } else {
+                scrollTo(pageIndex: anchorPage, animated: false)
+            }
             pendingScrollPage = nil
         } else {
             updateGeometry()
         }
-        if canvas.window != nil, !canvas.isFirstResponder, presentedViewController == nil {
+        let textEntryActive = yieldsFirstResponderToTextEntry
+            || TextEntryController.shared.activeInAppField != nil
+            || TextEntryController.shared.softwareKeyboardHeight > 0
+        if !textEntryActive, canvas.window != nil, !canvas.isFirstResponder, presentedViewController == nil {
             activateToolPicker()
         }
     }
@@ -617,6 +648,8 @@ extension Rect {
 final class PageBoundCanvasView: PKCanvasView {
     /// Whether a Pencil touch at this point of the canvas (scroll content coordinates) may draw.
     var pencilMayTouch: ((CGPoint) -> Bool)?
+    /// Called on the first valid Pencil (or finger-drawing) touch so `InkCanvasController` can reclaim `PKToolPicker`.
+    var onDrawingTouchBegan: (() -> Void)?
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         if let pencilMayTouch, let event, event.type == .touches,
@@ -626,6 +659,21 @@ final class PageBoundCanvasView: PKCanvasView {
             return nil
         }
         return super.hitTest(point, with: event)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let shouldReclaim = touches.contains { touch in
+            let isDrawingTouch = touch.type == .pencil || (drawingPolicy == .anyInput && touch.type == .direct)
+            guard isDrawingTouch else { return false }
+            if let pencilMayTouch {
+                return pencilMayTouch(touch.location(in: self))
+            }
+            return true
+        }
+        if shouldReclaim {
+            onDrawingTouchBegan?()
+        }
+        super.touchesBegan(touches, with: event)
     }
 }
 

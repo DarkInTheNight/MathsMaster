@@ -57,6 +57,14 @@ final class MockVPSServer: @unchecked Sendable {
     var preparedSolutions: [String: (filename: String, questionCount: Int)] = [:]
     /// Last decoded Socratic hint request (for assertions in tests).
     var lastHintRequest: VPSSocraticHintRequest?
+    /// Last decoded Question AI Chat request (for assertions in tests).
+    var lastQuestionChatRequest: VPSQuestionChatRequest?
+    /// Canned reply text for `POST /v1/sheets/question-chat/{thread_id}`.
+    var questionChatReplyText: String = "Check the boundary hypothesis at your current step — what does compactness give you next?"
+    /// Optional inline theory cards returned on Question AI Chat `done` events.
+    var questionChatTheoryCards: [VPSGeneratedTheoryCard] = []
+    /// Persisted mock question-chat threads keyed by `thread_id`.
+    var questionChatThreads: [String: [VPSQuestionChatEntry]] = [:]
     /// Last decoded prepare-solutions request (for assertions in tests).
     var lastPrepareSolutionsRequest: VPSPrepareSolutionsRequest?
     /// Whether coaching endpoints are available on the mock server.
@@ -169,6 +177,15 @@ final class MockVPSServer: @unchecked Sendable {
             if n == 4 && method == "POST" && parts[3] == "retry" { return retryJob(id) }
         }
         if resource == "threads" && n == 3 && method == "POST" { return thread(id, body) }
+        if resource == "sheets" && n >= 4 && parts[2] == "question-chat" {
+            let threadID = parts[3]
+            if n == 4 && method == "POST" { return postQuestionChat(threadID, body) }
+            if n == 4 && method == "GET" { return getQuestionChat(threadID) }
+            if n == 4 && method == "DELETE" { return deleteQuestionChat(threadID) }
+            if n == 7 && method == "GET" && parts[4] == "runs" && parts[6] == "events" {
+                return questionChatRunEvents(threadID, runID: parts[5])
+            }
+        }
         if resource == "imports" {
             if n == 3 && method == "GET" { return importStatus(id) }
             if n == 3 && method == "DELETE" { return deleteImport(id) }
