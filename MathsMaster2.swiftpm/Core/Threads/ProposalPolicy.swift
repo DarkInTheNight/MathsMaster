@@ -9,8 +9,10 @@ struct ProposalAssessment: Hashable, Sendable {
     var lintProblems: [String]
     /// The card was edited after Claude saw it, so the diff is against newer text than Claude's.
     var cardChangedSinceProposal: Bool
+    /// v0.34: True when the proposal mutates metadata, ordering, pool tier, schedule, delete, or deck settings.
+    var hasMetadataOrActionChanges: Bool = false
 
-    var hasChanges: Bool { isNewCard || [front, back].contains { $0 != nil && !($0!.isUnchanged) } }
+    var hasChanges: Bool { isNewCard || hasMetadataOrActionChanges || [front, back].contains { $0 != nil && !($0!.isUnchanged) } }
     /// Some of the card's existing text would be removed or rewritten.
     var isDestructive: Bool { [front, back].contains { $0 != nil && !$0!.additionsOnly } }
     var removedCount: Int { (front?.removedCount ?? 0) + (back?.removedCount ?? 0) }
@@ -24,6 +26,16 @@ struct ProposalAssessment: Hashable, Sendable {
 enum ProposalPolicy {
     /// Re-checks `proposal` against `card` (the card as it is now; nil for a new card).
     static func assess(_ proposal: CardProposal, against card: Card?) -> ProposalAssessment {
+        if proposal.effectiveAction == .delete || proposal.effectiveAction == .deck {
+            return ProposalAssessment(
+                isNewCard: false,
+                front: nil,
+                back: nil,
+                lintProblems: [],
+                cardChangedSinceProposal: false,
+                hasMetadataOrActionChanges: true
+            )
+        }
         guard let card, !proposal.isNewCard else {
             let front = proposal.front ?? "", back = proposal.back ?? ""
             return ProposalAssessment(isNewCard: true, front: nil, back: nil,
@@ -38,7 +50,33 @@ enum ProposalPolicy {
         if let b = proposal.back, b != card.back { problems += CardText.lint(b, field: .back).map(\.message) }
         let seenFront = proposal.original?.front, seenBack = proposal.original?.back
         let changed = (seenFront != nil && seenFront != card.front) || (seenBack != nil && seenBack != card.back)
-        return ProposalAssessment(isNewCard: false, front: frontDiff, back: backDiff, lintProblems: problems, cardChangedSinceProposal: changed)
+        let metaChanged = hasNonContentChanges(proposal, against: card)
+        return ProposalAssessment(isNewCard: false, front: frontDiff, back: backDiff, lintProblems: problems,
+                                  cardChangedSinceProposal: changed, hasMetadataOrActionChanges: metaChanged)
+    }
+
+    private static func hasNonContentChanges(_ p: CardProposal, against card: Card) -> Bool {
+        if let rawLabel = p.effectiveLabel,
+           let parsed = AIMutationEngine.parseLabel(rawLabel, frontHint: p.front ?? card.front),
+           parsed != card.label {
+            return true
+        }
+        if let setTags = p.setTags, setTags != card.tags { return true }
+        if !p.addTags.isEmpty || !p.removeTags.isEmpty || !p.tags.isEmpty { return true }
+        if p.clearLecture && card.lecture != nil { return true }
+        if let lec = p.lecture, lec != card.lecture { return true }
+        if p.clearSource && (card.source != nil || card.sourcePage != nil || card.section != nil) { return true }
+        if let sp = p.sourcePage, sp != card.sourcePage { return true }
+        if let sec = p.section, sec != card.section { return true }
+        if p.sourceDocument != nil { return true }
+        if let starred = p.starred, starred != card.starred { return true }
+        if let flagged = p.flagged, flagged != card.flagged { return true }
+        if let tierStr = p.poolTier, let tier = AIMutationEngine.parsePoolTier(tierStr), tier != card.poolTier { return true }
+        if let order = p.courseOrder, order != card.courseOrder { return true }
+        if p.moveBeforeCardId != nil || p.moveAfterCardId != nil { return true }
+        if p.targetCourseId != nil || p.targetCourseName != nil { return true }
+        if p.spotRepeatDays != nil || p.spotRepeatDate != nil || p.clearSpotRepeat || p.passClearance != nil { return true }
+        return false
     }
 
     /// The card with the proposal applied (keeps id, scheduling and history; the old text becomes a revision),

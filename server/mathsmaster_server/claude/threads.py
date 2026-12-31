@@ -136,6 +136,7 @@ class ThreadManager:
         message: str,
         intent: str,
         card: dict | None,
+        deck_context: dict | None = None,
         attachments: list[dict],
         device: str | None,
     ) -> Run:
@@ -191,12 +192,12 @@ class ThreadManager:
             raise
 
         self.runs[run.id] = run
-        task = asyncio.create_task(self._execute(state, run, message, intent, card, card_id, names))
+        task = asyncio.create_task(self._execute(state, run, message, intent, card, deck_context, card_id, names))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return run
 
-    async def _execute(self, state, run: Run, message, intent, card, card_id, names) -> None:
+    async def _execute(self, state, run: Run, message, intent, card, deck_context, card_id, names) -> None:
         reply_parts: list[str] = []
         staged = self.settings.data_dir / "uploads" / run.id
         run_dir = None
@@ -228,7 +229,7 @@ class ThreadManager:
                     include = not state["sessionStarted"] or state.get("contextHash") != ctx_hash
                     prompt = prompts.thread_prompt(
                         ws=ws, run_id=run.id, include_context=include, intent=intent, message=message,
-                        card=current, card_id=card_id, attachments=names, history=history,
+                        card=current, card_id=card_id, deck_context=deck_context, attachments=names, history=history,
                     )
                     req = RunRequest(
                         prompt=prompt,
@@ -361,8 +362,14 @@ class ThreadManager:
                 continue
             raw_action = p.get("action")
             action_norm = raw_action.strip().lower() if isinstance(raw_action, str) else ""
-            raw_target = p.get("cardId")
-            if action_norm == "create" or (action_norm == "" and not raw_target):
+            raw_target = p.get("cardId") or p.get("card_id")
+            if action_norm == "delete":
+                action = "delete"
+                target = raw_target or card_id
+            elif action_norm == "deck":
+                action = "deck"
+                target = None
+            elif action_norm == "create" or (action_norm == "" and not raw_target):
                 action = "create"
                 target = None
             else:
@@ -375,10 +382,39 @@ class ThreadManager:
             kind = p.get("kind") if isinstance(p.get("kind"), str) and p.get("kind").strip() else None
             label = p.get("label") if isinstance(p.get("label"), str) and p.get("label").strip() else None
             effective_kind = kind or label
-            raw_tags = p.get("tags")
-            tags = [str(t).strip() for t in raw_tags if isinstance(t, (str, int, float)) and str(t).strip()] if isinstance(raw_tags, list) else []
-            reason = p.get("reason") if isinstance(p.get("reason"), str) and p.get("reason").strip() else None
-            summary = p.get("summary") if isinstance(p.get("summary"), str) and p.get("summary").strip() else None
+
+            def _str_list(*keys: str) -> list[str] | None:
+                for k in keys:
+                    v = p.get(k)
+                    if isinstance(v, list):
+                        return [str(t).strip() for t in v if isinstance(t, (str, int, float)) and str(t).strip()]
+                return None
+
+            def _opt_str(*keys: str) -> str | None:
+                for k in keys:
+                    v = p.get(k)
+                    if isinstance(v, str) and v.strip():
+                        return v.strip()
+                return None
+
+            def _opt_int(*keys: str, min_val: int | None = None) -> int | None:
+                for k in keys:
+                    v = p.get(k)
+                    if isinstance(v, int) and not isinstance(v, bool):
+                        if min_val is None or v >= min_val:
+                            return v
+                return None
+
+            def _opt_bool(*keys: str) -> bool | None:
+                for k in keys:
+                    v = p.get(k)
+                    if isinstance(v, bool):
+                        return v
+                return None
+
+            tags = _str_list("tags") or []
+            reason = _opt_str("reason")
+            summary = _opt_str("summary")
             effective_reason = reason or summary or ""
             prop = {
                 "id": f"{out_dir.parent.name}-p{i + 1}",
@@ -394,6 +430,44 @@ class ThreadManager:
                 "lint": [],
                 "checks": {},
             }
+
+            # v0.34: Pass through normalized unified mutation fields when present.
+            passthrough = {
+                "setTags": _str_list("setTags", "set_tags"),
+                "addTags": _str_list("addTags", "add_tags"),
+                "removeTags": _str_list("removeTags", "remove_tags"),
+                "lecture": _opt_int("lecture", "lecture_number", min_val=0),
+                "clearLecture": _opt_bool("clearLecture", "clear_lecture"),
+                "sourcePage": _opt_int("sourcePage", "source_page", min_val=1),
+                "section": _opt_str("section"),
+                "sourceDocument": _opt_str("sourceDocument", "source_document"),
+                "clearSource": _opt_bool("clearSource", "clear_source"),
+                "starred": _opt_bool("starred"),
+                "flagged": _opt_bool("flagged"),
+                "poolTier": _opt_str("poolTier", "pool_tier"),
+                "courseOrder": _opt_int("courseOrder", "course_order", min_val=1),
+                "insertAfterCardId": _opt_str("insertAfterCardId", "insert_after_card_id"),
+                "insertBeforeCardId": _opt_str("insertBeforeCardId", "insert_before_card_id"),
+                "moveBeforeCardId": _opt_str("moveBeforeCardId", "move_before_card_id"),
+                "moveAfterCardId": _opt_str("moveAfterCardId", "move_after_card_id"),
+                "targetCourseId": _opt_str("targetCourseId", "target_course_id"),
+                "targetCourseName": _opt_str("targetCourseName", "target_course_name"),
+                "spotRepeatDays": _opt_int("spotRepeatDays", "spot_repeat_days", min_val=1),
+                "spotRepeatDate": _opt_str("spotRepeatDate", "spot_repeat_date"),
+                "clearSpotRepeat": _opt_bool("clearSpotRepeat", "clear_spot_repeat"),
+                "passClearance": _opt_str("passClearance", "pass_clearance"),
+                "courseId": _opt_str("courseId", "course_id"),
+                "applyGlobally": _opt_bool("applyGlobally", "apply_globally"),
+                "markInitialised": _opt_bool("markInitialised", "mark_initialised"),
+                "targetPasses": _opt_int("targetPasses", "target_passes", min_val=1),
+                "targetDate": _opt_str("targetDate", "target_date"),
+                "currentPass": _opt_int("currentPass", "current_pass", min_val=1),
+                "resetPasses": _opt_bool("resetPasses", "reset_passes"),
+            }
+            for k, v in passthrough.items():
+                if v is not None:
+                    prop[k] = v
+
             ok = True
             for fld in ("front", "back"):
                 if isinstance(p.get(fld), str):

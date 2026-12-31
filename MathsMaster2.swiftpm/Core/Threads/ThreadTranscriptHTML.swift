@@ -67,22 +67,35 @@ enum ThreadTranscriptHTML {
     private static func cacheKey(
         for msg: ThreadMessage,
         decisions: [String: ProposalDecision],
-        currentCard: Card?
+        currentCard: Card?,
+        mutationContext: AIMutationContext?
     ) -> Int {
         var hasher = Hasher()
         hasher.combine(msg)
         if msg.role == .assistant && !msg.proposals.isEmpty {
-            var needsCurrentCard = false
             for p in msg.proposals {
                 hasher.combine(p.id)
                 hasher.combine(decisions[p.id])
-                if !p.isNewCard { needsCurrentCard = true }
             }
-            if needsCurrentCard {
-                hasher.combine(currentCard?.id)
-                hasher.combine(currentCard?.front)
-                hasher.combine(currentCard?.back)
-                hasher.combine(currentCard?.updatedAt)
+            hasher.combine(currentCard?.id)
+            hasher.combine(currentCard?.front)
+            hasher.combine(currentCard?.back)
+            hasher.combine(currentCard?.label)
+            hasher.combine(currentCard?.tags)
+            hasher.combine(currentCard?.lecture)
+            hasher.combine(currentCard?.courseOrder)
+            hasher.combine(currentCard?.starred)
+            hasher.combine(currentCard?.flagged)
+            hasher.combine(currentCard?.poolTier)
+            hasher.combine(currentCard?.updatedAt)
+            if let ctx = mutationContext {
+                hasher.combine(ctx.cards.count)
+                if let cid = currentCard?.id {
+                    hasher.combine(ctx.masteryStates[cid])
+                }
+                if let courseID = currentCard?.courseID ?? ctx.defaultCourseID {
+                    hasher.combine(ctx.masteryConfigs[courseID])
+                }
             }
         }
         return hasher.finalize()
@@ -94,14 +107,15 @@ enum ThreadTranscriptHTML {
         decisions: [String: ProposalDecision],
         currentCard: Card?,
         live: LiveState,
-        scrollRequest: Int = 0
+        scrollRequest: Int = 0,
+        mutationContext: AIMutationContext? = nil
     ) -> Payload {
         let renderedMessages = messages.map { msg -> RenderedMessage in
-            let key = cacheKey(for: msg, decisions: decisions, currentCard: currentCard)
+            let key = cacheKey(for: msg, decisions: decisions, currentCard: currentCard, mutationContext: mutationContext)
             if let hit = renderCache.get(id: msg.id, inputKey: key) {
                 return hit
             }
-            let html = renderMessage(msg, decisions: decisions, currentCard: currentCard)
+            let html = renderMessage(msg, decisions: decisions, currentCard: currentCard, mutationContext: mutationContext)
             let sig = signature(for: html)
             let rendered = RenderedMessage(id: msg.id, sig: sig, html: html)
             renderCache.set(id: msg.id, inputKey: key, rendered: rendered)
@@ -139,12 +153,17 @@ enum ThreadTranscriptHTML {
 
     // MARK: - Message HTML
 
-    static func renderMessage(_ message: ThreadMessage, decisions: [String: ProposalDecision], currentCard: Card?) -> String {
+    static func renderMessage(
+        _ message: ThreadMessage,
+        decisions: [String: ProposalDecision],
+        currentCard: Card?,
+        mutationContext: AIMutationContext? = nil
+    ) -> String {
         switch message.role {
         case .user:
             return renderUserMessage(message)
         case .assistant:
-            return renderAssistantMessage(message, decisions: decisions, currentCard: currentCard)
+            return renderAssistantMessage(message, decisions: decisions, currentCard: currentCard, mutationContext: mutationContext)
         }
     }
 
@@ -169,17 +188,39 @@ enum ThreadTranscriptHTML {
         return "<div class=\"row row-user\"><div class=\"bubble bubble-user\">\(inner)</div></div>"
     }
 
-    private static func renderAssistantMessage(_ message: ThreadMessage, decisions: [String: ProposalDecision], currentCard: Card?) -> String {
+    private static func renderAssistantMessage(
+        _ message: ThreadMessage,
+        decisions: [String: ProposalDecision],
+        currentCard: Card?,
+        mutationContext: AIMutationContext?
+    ) -> String {
         var out = "<div class=\"row row-assistant\">"
         let bodyHTML = RichMathHTML.render(message.text, mode: .markdown)
         out += "<div class=\"bubble bubble-assistant\"><div class=\"sparkle\" aria-hidden=\"true\">✦</div><div class=\"msg-body\">\(bodyHTML)</div></div>"
         for problem in message.lint {
             out += "<div class=\"lint-line\">⚠ Format: \(escapeHTML(problem))</div>"
         }
+        let ctx = mutationContext ?? AIMutationContext(
+            cards: currentCard.map { [$0] } ?? [],
+            defaultCourseID: currentCard?.courseID
+        )
+        var undecidedApplicable = 0
         for proposal in message.proposals {
-            let assessment = ProposalPolicy.assess(proposal, against: proposal.isNewCard ? nil : currentCard)
+            let m = AIMutationEngine.normalize(proposal: proposal, defaultCardID: currentCard?.id, defaultCourseID: currentCard?.courseID ?? ctx.defaultCourseID)
+            let report = AIMutationEngine.describe(m, context: ctx)
             let decision = decisions[proposal.id]
-            out += renderProposal(proposal, assessment: assessment, decision: decision, currentCard: currentCard)
+            if decision == nil && report.hasEffectiveChanges {
+                undecidedApplicable += 1
+            }
+            out += renderProposal(proposal, report: report, decision: decision, currentCard: currentCard)
+        }
+        if undecidedApplicable >= 2 {
+            let mid = escapeAttr(message.id)
+            out += """
+            <div class="apply-all-bar">
+              <button type="button" class="btn btn-primary" data-action="applyAll" data-message-id="\(mid)">✓ Apply all \(undecidedApplicable) changes</button>
+            </div>
+            """
         }
         out += "</div>"
         return out
@@ -187,64 +228,84 @@ enum ThreadTranscriptHTML {
 
     // MARK: - Proposal HTML
 
+    /// Source-compatible overload for callers passing a `ProposalAssessment`.
     static func renderProposal(
         _ proposal: CardProposal,
         assessment: ProposalAssessment,
         decision: ProposalDecision?,
         currentCard: Card?
     ) -> String {
+        let ctx = AIMutationContext(cards: currentCard.map { [$0] } ?? [], defaultCourseID: currentCard?.courseID)
+        let m = AIMutationEngine.normalize(proposal: proposal, defaultCardID: currentCard?.id, defaultCourseID: currentCard?.courseID)
+        let report = AIMutationEngine.describe(m, context: ctx)
+        return renderProposal(proposal, report: report, decision: decision, currentCard: currentCard)
+    }
+
+    static func renderProposal(
+        _ proposal: CardProposal,
+        report: AIMutationItemReport,
+        decision: ProposalDecision?,
+        currentCard: Card?
+    ) -> String {
+        let isDelete = proposal.effectiveAction == .delete
         let stateClass: String
         if decision != nil {
             stateClass = "prop-decided"
-        } else if assessment.needsConfirmation {
+        } else if isDelete {
+            stateClass = "prop-delete"
+        } else if report.needsLintConfirmation {
             stateClass = "prop-warn"
         } else {
             stateClass = "prop-active"
         }
 
-        let title = assessment.isNewCard ? "Suggested new card" : "Suggested change"
-        let badgeHTML: String
-        if assessment.isNewCard {
-            let kindLabel = proposal.effectiveLabel.flatMap { CardLabel(rawValue: $0.lowercased())?.displayName } ?? "New card"
-            badgeHTML = "<span class=\"badge badge-accent\">+ \(escapeHTML(kindLabel))</span>"
-        } else if !assessment.hasChanges {
-            badgeHTML = "<span class=\"badge badge-muted\">No change</span>"
-        } else if assessment.isAdditionsOnly {
-            badgeHTML = "<span class=\"badge badge-good\">✓ Additions only</span>"
+        let badgeClass: String
+        if isDelete {
+            badgeClass = "badge-danger"
+        } else if proposal.effectiveAction == .create || proposal.effectiveAction == .deck {
+            badgeClass = "badge-accent"
+        } else if !report.hasEffectiveChanges {
+            badgeClass = "badge-muted"
+        } else if report.needsLintConfirmation || !report.isAdditionsOnly {
+            badgeClass = "badge-warn"
         } else {
-            badgeHTML = "<span class=\"badge badge-warn\">⚠ Rewrites wording</span>"
+            badgeClass = "badge-good"
         }
 
         var html = "<div class=\"proposal \(stateClass)\" data-proposal-id=\"\(escapeAttr(proposal.id))\">"
-        html += "<div class=\"prop-head\"><span class=\"prop-title\">\(title)</span>\(badgeHTML)</div>"
+        html += "<div class=\"prop-head\"><span class=\"prop-title\">\(escapeHTML(report.header))</span><span class=\"badge \(badgeClass)\">\(escapeHTML(report.actionBadge))</span></div>"
 
-        if let reason = proposal.effectiveReason {
+        if let reason = report.reason {
             let renderedReason = RichMathHTML.render(reason, mode: .markdown)
             html += "<div class=\"prop-reason\">\(renderedReason)</div>"
         }
 
-        if !proposal.tags.isEmpty {
-            let chips = proposal.tags.map { "<span class=\"tag-chip\">#\(escapeHTML($0))</span>" }.joined()
-            html += "<div class=\"tag-row\">\(chips)</div>"
+        if !report.fieldChanges.isEmpty {
+            html += "<div class=\"field-diff-table\">"
+            for ch in report.fieldChanges {
+                let valClass = ch.tone == .destructive ? "field-val field-val-danger" : "field-val"
+                html += "<div class=\"field-row\"><span class=\"field-name\">\(escapeHTML(ch.field))</span><span class=\"\(valClass)\">\(escapeHTML(ch.before)) → \(escapeHTML(ch.after))</span></div>"
+            }
+            html += "</div>"
         }
 
-        if assessment.cardChangedSinceProposal && decision == nil {
+        if report.cardChangedSinceProposal && decision == nil {
             html += "<div class=\"prop-note prop-note-warn\">ℹ You edited this card after Antigravity looked at it, so the diff below is against your current text.</div>"
         }
-        for problem in assessment.lintProblems {
+        for problem in report.lintProblems {
             html += "<div class=\"prop-note prop-note-warn\">⚠ Format: \(escapeHTML(problem))</div>"
         }
         for problem in proposal.lint {
             html += "<div class=\"prop-note prop-note-warn\">⚠ Antigravity's check: \(escapeHTML(problem))</div>"
         }
 
-        if assessment.isNewCard {
+        if proposal.effectiveAction == .create {
             html += renderNewCardPreview(proposal)
-        } else {
-            html += renderEditPreviewAndDiff(proposal, assessment: assessment, currentCard: currentCard)
+        } else if proposal.effectiveAction == .edit {
+            html += renderEditPreviewAndDiff(proposal, report: report)
         }
 
-        html += renderProposalFooter(proposal, assessment: assessment, decision: decision)
+        html += renderProposalFooter(proposal, report: report, decision: decision)
         html += "</div>"
         return html
     }
@@ -265,18 +326,16 @@ enum ThreadTranscriptHTML {
 
     private static func renderEditPreviewAndDiff(
         _ proposal: CardProposal,
-        assessment: ProposalAssessment,
-        currentCard: Card?
+        report: AIMutationItemReport
     ) -> String {
         var out = ""
 
-        // MathJax-rendered preview of the proposed card fields (always visible so math is immediately readable).
         var previewInner = ""
-        if let front = proposal.front, front != currentCard?.front {
+        if let front = report.proposedFront {
             let renderedFront = RichMathHTML.render("<b>\(front)</b>", mode: .cardHTML)
             previewInner += "<div class=\"preview-label\">Proposed front</div><div class=\"preview-math\">\(renderedFront)</div>"
         }
-        if let back = proposal.back, back != currentCard?.back {
+        if let back = report.proposedBack {
             if !previewInner.isEmpty { previewInner += "<hr class=\"preview-sep\">" }
             let renderedBack = RichMathHTML.render(back, mode: .cardHTML)
             previewInner += "<div class=\"preview-label\">Proposed back</div><div class=\"preview-math\">\(renderedBack)</div>"
@@ -285,17 +344,16 @@ enum ThreadTranscriptHTML {
             out += "<div class=\"prop-preview\">\(previewInner)</div>"
         }
 
-        // Source diff (collapsible when additions-only so preview stays crisp, expanded by default for rewrites).
         var diffInner = ""
-        if let frontDiff = assessment.front, !frontDiff.isUnchanged {
+        if let frontDiff = report.frontDiff, !frontDiff.isUnchanged {
             diffInner += renderDiffBlock(title: "Front diff", result: frontDiff)
         }
-        if let backDiff = assessment.back, !backDiff.isUnchanged {
+        if let backDiff = report.backDiff, !backDiff.isUnchanged {
             diffInner += renderDiffBlock(title: "Back diff", result: backDiff)
         }
         if !diffInner.isEmpty {
-            let openAttr = assessment.isDestructive ? " open" : ""
-            out += "<details class=\"diff-details\"\(openAttr)><summary>View exact diff</summary>\(diffInner)</details>"
+            let openAttr = !report.isAdditionsOnly ? " open" : ""
+            out += "<details class=\"diff-details\"\(openAttr)><summary>View exact character diff</summary>\(diffInner)</details>"
         }
         return out
     }
@@ -323,22 +381,25 @@ enum ThreadTranscriptHTML {
 
     private static func renderProposalFooter(
         _ proposal: CardProposal,
-        assessment: ProposalAssessment,
+        report: AIMutationItemReport,
         decision: ProposalDecision?
     ) -> String {
         let pid = escapeAttr(proposal.id)
         if let decision {
             switch decision.outcome {
             case .applied:
+                let appliedLabel = proposal.effectiveAction == .delete ? "✓ Moved to Trash"
+                    : (proposal.effectiveAction == .deck ? "✓ Deck settings updated" : "✓ Applied")
                 return """
                 <div class="prop-footer">
-                  <span class="decided decided-good">✓ Applied to the card</span>
+                  <span class="decided decided-good">\(appliedLabel)</span>
                   <div class="prop-spacer"></div>
                   <button type="button" class="btn btn-secondary" data-action="undoApplied" data-proposal-id="\(pid)">Undo</button>
                 </div>
                 """
             case .addedAsNew:
-                let undoBtn = decision.createdCardID != nil
+                let canUndo = decision.createdCardID != nil || decision.undoSnapshot != nil
+                let undoBtn = canUndo
                     ? "<button type=\"button\" class=\"btn btn-secondary\" data-action=\"undoAdded\" data-proposal-id=\"\(pid)\">Undo</button>"
                     : ""
                 return """
@@ -358,11 +419,14 @@ enum ThreadTranscriptHTML {
         }
 
         var buttons = ""
-        if assessment.isNewCard {
-            buttons += "<button type=\"button\" class=\"btn btn-primary\" data-action=\"addCard\" data-proposal-id=\"\(pid)\">+ Add card</button>"
-        } else if assessment.hasChanges {
-            let cls = assessment.needsConfirmation ? "btn btn-warn" : "btn btn-primary"
-            let label = assessment.needsConfirmation ? "Apply…" : "✓ Apply"
+        if proposal.effectiveAction == .create && report.hasEffectiveChanges {
+            let cls = report.needsLintConfirmation ? "btn btn-warn" : "btn btn-primary"
+            buttons += "<button type=\"button\" class=\"\(cls)\" data-action=\"addCard\" data-proposal-id=\"\(pid)\">+ Add card</button>"
+        } else if proposal.effectiveAction == .delete && report.hasEffectiveChanges {
+            buttons += "<button type=\"button\" class=\"btn btn-danger\" data-action=\"apply\" data-proposal-id=\"\(pid)\">Move to Trash</button>"
+        } else if report.hasEffectiveChanges {
+            let cls = report.needsLintConfirmation ? "btn btn-warn" : "btn btn-primary"
+            let label = report.needsLintConfirmation ? "Apply…" : "✓ Apply"
             buttons += "<button type=\"button\" class=\"\(cls)\" data-action=\"apply\" data-proposal-id=\"\(pid)\">\(label)</button>"
         }
         buttons += "<button type=\"button\" class=\"btn btn-secondary\" data-action=\"keepTalking\" data-proposal-id=\"\(pid)\">Keep talking</button>"
@@ -589,6 +653,7 @@ enum ThreadTranscriptHTML {
           }
           .proposal.prop-active { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
           .proposal.prop-warn { border-color: color-mix(in srgb, var(--hard) 70%, transparent); }
+          .proposal.prop-delete { border-color: color-mix(in srgb, var(--again) 70%, transparent); }
           .proposal.prop-decided { border-color: var(--line); opacity: 0.92; }
           .prop-head {
             display: flex;
@@ -608,7 +673,35 @@ enum ThreadTranscriptHTML {
           .badge-accent { color: var(--accent); background: var(--accent-soft); }
           .badge-good { color: var(--good); background: var(--good-soft); }
           .badge-warn { color: var(--hard); background: var(--hard-soft); }
+          .badge-danger { color: var(--again); background: var(--again-soft); }
           .badge-muted { color: var(--ink2); }
+          .field-diff-table {
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+            padding: 9px 11px;
+            border-radius: 10px;
+            background: var(--surface2);
+            font-size: 13.5px;
+          }
+          .field-row {
+            display: flex;
+            align-items: baseline;
+            gap: 8px;
+            flex-wrap: wrap;
+          }
+          .field-name {
+            font-weight: 650;
+            color: var(--ink2);
+            min-width: 108px;
+          }
+          .field-val { color: var(--ink); flex: 1 1 auto; }
+          .field-val-danger { color: var(--again); font-weight: 600; }
+          .apply-all-bar {
+            display: flex;
+            justify-content: flex-start;
+            margin-right: 10px;
+          }
           .prop-reason { font-size: 15px; }
           .prop-reason > :first-child { margin-top: 0 !important; }
           .prop-reason > :last-child { margin-bottom: 0 !important; }
@@ -699,6 +792,7 @@ enum ThreadTranscriptHTML {
           .btn:active { opacity: 0.72; transform: scale(0.98); }
           .btn-primary { background: var(--accent); color: #FFFFFF; }
           .btn-warn { background: var(--hard); color: #FFFFFF; }
+          .btn-danger { background: var(--again); color: #FFFFFF; }
           .btn-secondary { background: var(--surface2); color: var(--ink); border-color: var(--line); }
           .btn-ghost { background: transparent; color: var(--ink2); padding: 8px 10px; }
           .decided { font-size: 14px; font-weight: 600; }
@@ -994,8 +1088,9 @@ enum ThreadTranscriptHTML {
             if (!btn) return;
             var action = btn.getAttribute('data-action');
             var proposalId = btn.getAttribute('data-proposal-id') || '';
+            var messageId = btn.getAttribute('data-message-id') || '';
             if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.action) {
-              window.webkit.messageHandlers.action.postMessage({ type: action, proposalId: proposalId });
+              window.webkit.messageHandlers.action.postMessage({ type: action, proposalId: proposalId, messageId: messageId });
             }
           });
         </script></body></html>

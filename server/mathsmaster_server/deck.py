@@ -22,7 +22,20 @@ MAX_DECK_CARDS = 4000
 CATALOG_FULL_LIMIT = 400       # above this the catalog is compacted
 CATALOG_COMPACT_LIMIT = 1500   # hard cap of cards listed even when compact
 MAX_SCHEDULE_ACTIONS = 600
-SCHEDULE_ACTIONS = ("set_due", "repeat_before", "pause", "resume")
+SCHEDULE_ACTIONS = (
+    "set_due",
+    "repeat_before",
+    "pause",
+    "resume",
+    "full_course_only",
+    "main_pool",
+    "uninitialised",
+    "clear_pass",
+    "unclear_pass",
+    "clear_spot_repeat",
+    "star",
+    "unstar",
+)
 
 # ------------------------------------------------------------------ example-sheet mining
 MINE_SCHEMA = {
@@ -90,24 +103,53 @@ DECK_SCHEMA = {
         "proposed_new_cards": {"type": "array", "items": {
             "type": "object",
             "properties": {"front": {"type": "string"}, "back": {"type": "string"},
+                           "kind": {"type": ["string", "null"]},
                            "tags": {"type": "array", "items": {"type": "string"}},
                            "lecture_number": {"type": ["integer", "null"]},
+                           "source_page": {"type": ["integer", "null"]},
+                           "section": {"type": ["string", "null"]},
+                           "source_document": {"type": ["string", "null"]},
+                           "starred": {"type": ["boolean", "null"]},
+                           "pool_tier": {"type": ["string", "null"]},
                            "course_order": {"type": ["integer", "null"], "minimum": 1},
-                           "insert_after_card_id": {"type": ["string", "null"]}},
+                           "insert_after_card_id": {"type": ["string", "null"]},
+                           "insert_before_card_id": {"type": ["string", "null"]},
+                           "target_course_id": {"type": ["string", "null"]},
+                           "target_course_name": {"type": ["string", "null"]}},
             "required": ["front", "back"]}},
         "proposed_reorder": {"type": "object", "properties": {
             "summary": {"type": "string"},
             "moves": {"type": "array", "items": {
                 "type": "object",
-                "properties": {"card_id": {"type": "string"}, "course_order": {"type": "integer", "minimum": 1},
+                "properties": {"card_id": {"type": "string"},
+                               "course_order": {"type": ["integer", "null"], "minimum": 1},
+                               "before_card_id": {"type": ["string", "null"]},
+                               "after_card_id": {"type": ["string", "null"]},
                                "reason": {"type": "string"}},
-                "required": ["card_id", "course_order"]}}},
+                "required": ["card_id"]}}},
             "required": ["summary", "moves"]},
         "proposed_edits": {"type": "array", "items": {
             "type": "object",
-            "properties": {"card_id": {"type": "string"}, "new_front": {"type": "string"},
-                           "new_back": {"type": "string"}, "reason": {"type": "string"}},
-            "required": ["card_id", "new_front", "new_back", "reason"]}},
+            "properties": {"card_id": {"type": "string"},
+                           "new_front": {"type": ["string", "null"]},
+                           "new_back": {"type": ["string", "null"]},
+                           "kind": {"type": ["string", "null"]},
+                           "set_tags": {"type": ["array", "null"], "items": {"type": "string"}},
+                           "add_tags": {"type": "array", "items": {"type": "string"}},
+                           "remove_tags": {"type": "array", "items": {"type": "string"}},
+                           "lecture_number": {"type": ["integer", "null"]},
+                           "clear_lecture": {"type": ["boolean", "null"]},
+                           "source_page": {"type": ["integer", "null"]},
+                           "section": {"type": ["string", "null"]},
+                           "source_document": {"type": ["string", "null"]},
+                           "clear_source": {"type": ["boolean", "null"]},
+                           "starred": {"type": ["boolean", "null"]},
+                           "flagged": {"type": ["boolean", "null"]},
+                           "pool_tier": {"type": ["string", "null"]},
+                           "target_course_id": {"type": ["string", "null"]},
+                           "target_course_name": {"type": ["string", "null"]},
+                           "reason": {"type": "string"}},
+            "required": ["card_id", "reason"]}},
         "proposed_schedule": {"type": "object", "properties": {
             "summary": {"type": "string"},
             "actions": {"type": "array", "items": {
@@ -120,6 +162,19 @@ DECK_SCHEMA = {
                                "reason": {"type": "string"}},
                 "required": ["card_id", "action"]}}},
             "required": ["summary", "actions"]},
+        "proposed_deletes": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"card_id": {"type": "string"}, "reason": {"type": "string"}},
+            "required": ["card_id"]}},
+        "proposed_deck_settings": {"type": "object", "properties": {
+            "summary": {"type": "string"},
+            "course_id": {"type": ["string", "null"]},
+            "apply_globally": {"type": ["boolean", "null"]},
+            "mark_initialised": {"type": ["boolean", "null"]},
+            "target_passes": {"type": ["integer", "null"], "minimum": 1, "maximum": 20},
+            "target_date": {"type": ["string", "null"]},
+            "current_pass": {"type": ["integer", "null"], "minimum": 1},
+            "reset_passes": {"type": ["boolean", "null"]}}},
     },
     "required": ["reply"],
 }
@@ -133,10 +188,22 @@ def format_catalog(cards: list[dict]) -> str:
             bits.append(f"#{c['course_order']}")
         if c.get("lecture_number") is not None:
             bits.append(f"L{c['lecture_number']}")
-        if c.get("due_date"):
-            bits.append(f"due {c['due_date']}")
+        if c.get("label"):
+            bits.append(str(c["label"]))
+        if c.get("pool_tier"):
+            bits.append(str(c["pool_tier"]))
         if c.get("suspended"):
             bits.append("PAUSED")
+        if c.get("starred"):
+            bits.append("★")
+        if c.get("flagged"):
+            bits.append("FLAG")
+        if c.get("cleared_current_pass"):
+            bits.append("CLEARED")
+        if c.get("spot_repeat_due"):
+            bits.append(f"spot {c['spot_repeat_due']}")
+        elif c.get("due_date"):
+            bits.append(f"due {c['due_date']}")
         return f"- [{' | '.join(bits)}] {_compact_front(c.get('front') or '', front_len)}"
 
     if len(cards) <= CATALOG_FULL_LIMIT:
@@ -156,40 +223,45 @@ def format_catalog(cards: list[dict]) -> str:
     return text
 
 
-def deck_prompt(course_name: str | None, messages: list[dict], cards: list[dict], events: list[dict], today: str) -> str:
+def deck_prompt(
+    course_name: str | None,
+    messages: list[dict],
+    cards: list[dict],
+    events: list[dict],
+    today: str,
+    mastery_context: dict | None = None,
+    other_courses: list[dict] | None = None,
+) -> str:
     scope = f"the course \"{course_name}\"" if course_name else "the student's whole deck"
     convo = "\n".join(f"{m['role'].upper()}: {m['content']}" for m in messages[-MAX_MESSAGES:])
     ev = "\n".join(f"- {e['date']}: {e['title']} ({e['kind']})" for e in events[:60]) or "(none)"
-    return "\n\n".join([
-        f"# Task: Antigravity deck & schedule assistant for {scope}. Today is {today}.",
-        "You help a Cambridge Part IB student manage flashcards. Reply conversationally and concisely in `reply` "
+    parts = [
+        f"# Task: Antigravity deck & Exam Mastery assistant for {scope}. Today is {today}.",
+        "You help a Cambridge Part IB student manage flashcards and Two-Phase Exam Mastery. Reply conversationally and concisely in `reply` "
         "(clean Markdown + MathJax `\\( \\)`, never `$`, NEVER raw HTML tags in `reply`; HTML is only for card front/back). You NEVER change cards yourself: you only PROPOSE, and the "
-        "student approves each proposal with one tap. Include a proposal field ONLY when requested or clearly useful.\n\n"
-        "- `proposed_new_cards`: when asked to add cards. Never touches existing cards. Optional `lecture_number`, "
-        "1-4 short lowercase `tags`. You CAN place a new card at an exact position: set `course_order` (1-indexed, the "
-        "`#N` shown in the catalogue; later cards shift down) or `insert_after_card_id` (exact id from the catalogue) "
-        "whenever the student asks (\"put it after card 14\") or a clear chronological slot exists in the course "
-        "(e.g. right after the card for the prerequisite definition). Never claim you cannot set a card's position. " + CARD_FORMAT_RULES + "\n"
-        "- `proposed_reorder`: when asked to reorder, move, sort or renumber existing cards (or to place an existing "
-        "card at a position). `{\"summary\": \"...\", \"moves\": [{\"card_id\": \"<exact id>\", \"course_order\": <1-indexed "
-        "target position>, \"reason\": \"...\"}]}`. Moves never change card text or review history; the app renumbers the "
-        "deck to a contiguous 1..N. Only move cards that need moving.\n"
-        "- `proposed_edits`: ONLY when asked to edit/improve existing cards. Use the exact `card_id` from the catalogue "
-        "and give the full replacement `new_front` / `new_back` plus a short `reason`.\n"
-        "- `proposed_schedule`: when asked to reschedule, prepare for an exam/supervision date, repeat lectures N times "
-        "before a date, or pause/resume cards during a busy period. Give a human `summary` and concrete per-card "
-        "`actions`, each with an exact `card_id` and `action` in set_due | repeat_before | pause | resume. "
-        "set_due needs `due_date`; repeat_before needs `target_date` and `target_reps` (due_date = the first review); "
-        "all dates ISO YYYY-MM-DD, on or after today, and resolved from the upcoming events when the student names one "
-        "(e.g. \"Friday supervision\"). Only act on cards that match the request.\n"
+        "student approves each proposal with one tap (with full 1-tap Undo). Propose changes whenever asked OR when an error, omission, split, metadata fix, pool-tier change, or schedule change is obvious from the student's message. Clearly explain in `reply` what changes you are proposing and why.\n\n"
+        "- `proposed_new_cards`: add/split cards. Optional `kind`, `lecture_number`, `source_page`, `section`, `starred`, `pool_tier`, `tags`, `course_order`, `insert_after_card_id`, `insert_before_card_id`, `target_course_id`. " + CARD_FORMAT_RULES + "\n"
+        "- `proposed_reorder`: reorder/move existing cards using `course_order`, `before_card_id`, or `after_card_id`.\n"
+        "- `proposed_edits`: edit content AND/OR metadata on existing cards (`new_front`/`new_back` are OPTIONAL — omit or leave null for metadata-only edits!). Supports `kind` (`Definition`/`Theorem`/`Practice`/`Synthesis`/`Other`/`Bookwork`/`Rider`), `set_tags`, `add_tags`, `remove_tags`, `lecture_number`, `clear_lecture`, `source_page`, `section`, `source_document`, `clear_source`, `starred`, `flagged`, `pool_tier` (`main_pool` | `full_course_only` | `uninitialised`), `target_course_id`/`target_course_name`.\n"
+        "- `proposed_schedule`: per-card actions in `set_due | repeat_before | pause | resume | full_course_only | main_pool | uninitialised | clear_pass | unclear_pass | clear_spot_repeat | star | unstar`. (`pause` aliases `full_course_only`; `resume` aliases `main_pool`; `set_due` schedules a spot-repeat on `due_date`). All dates ISO YYYY-MM-DD.\n"
+        "- `proposed_deletes`: soft-delete duplicate/obsolete cards to Trash (`card_id`, `reason`).\n"
+        "- `proposed_deck_settings`: configure Two-Phase Exam Mastery lifecycle & goals (`mark_initialised`, `target_passes`, `target_date`, `current_pass`, `reset_passes`, `apply_globally`).\n"
         "- Never invent card ids.",
+    ]
+    if mastery_context:
+        parts.append(f"Current Exam Mastery state: {mastery_context}")
+    if other_courses:
+        parts.append("Other courses (for cross-course moves): " + ", ".join(f"{c['name']} ({c['id']})" for c in other_courses[:40]))
+    parts += [
         f"Upcoming events:\n{ev}",
         f"Card catalogue ({len(cards)} cards):\n{format_catalog(cards)}",
         f"Conversation:\n{convo}",
         'Return ONLY JSON: {"reply": "...", "proposed_new_cards": [...], "proposed_edits": [...], '
         '"proposed_reorder": {"summary": "...", "moves": [...]}, '
-        '"proposed_schedule": {"summary": "...", "actions": [...]}} (omit empty proposals).',
-    ])
+        '"proposed_schedule": {"summary": "...", "actions": [...]}, '
+        '"proposed_deletes": [...], "proposed_deck_settings": {...}} (omit empty proposals).',
+    ]
+    return "\n\n".join(parts)
 
 
 def _iso(v: Any) -> str | None:
@@ -201,6 +273,12 @@ def _iso(v: Any) -> str | None:
         return None
 
 
+def _opt_str_list(v: Any) -> list[str] | None:
+    if not isinstance(v, list):
+        return None
+    return [str(t).strip() for t in v if isinstance(t, (str, int, float)) and str(t).strip()]
+
+
 def normalize_deck_response(payload: dict, cards: list[dict]) -> dict:
     by_id = {c["id"]: c for c in cards}
     reply = _s(payload.get("reply"), 8000)
@@ -209,11 +287,34 @@ def normalize_deck_response(payload: dict, cards: list[dict]) -> dict:
     for c in normalize_proposed_cards(payload.get("proposed_new_cards")):
         raw = next((r for r in payload["proposed_new_cards"] if isinstance(r, dict) and _s(r.get("front")) == c["front"]), {})
         ln = raw.get("lecture_number")
+        sp = raw.get("source_page")
         after = raw.get("insert_after_card_id")
-        new_cards.append({"front": c["front"], "back": c["back"], "tags": c["tags"],
-                          "lecture_number": ln if isinstance(ln, int) and not isinstance(ln, bool) and ln > 0 else None,
-                          "course_order": c.get("course_order"),
-                          "insert_after_card_id": after if isinstance(after, str) and after in by_id else None})
+        before = raw.get("insert_before_card_id")
+        item: dict[str, Any] = {
+            "front": c["front"], "back": c["back"], "tags": c["tags"],
+            "lecture_number": ln if isinstance(ln, int) and not isinstance(ln, bool) and ln > 0 else None,
+            "course_order": c.get("course_order"),
+            "insert_after_card_id": after if isinstance(after, str) and after in by_id else None,
+        }
+        if isinstance(before, str) and before in by_id:
+            item["insert_before_card_id"] = before
+        if isinstance(raw.get("kind"), str) and raw["kind"].strip():
+            item["kind"] = raw["kind"].strip()
+        if isinstance(sp, int) and not isinstance(sp, bool) and sp > 0:
+            item["source_page"] = sp
+        if isinstance(raw.get("section"), str) and raw["section"].strip():
+            item["section"] = raw["section"].strip()
+        if isinstance(raw.get("source_document"), str) and raw["source_document"].strip():
+            item["source_document"] = raw["source_document"].strip()
+        if isinstance(raw.get("starred"), bool):
+            item["starred"] = raw["starred"]
+        if isinstance(raw.get("pool_tier"), str) and raw["pool_tier"].strip():
+            item["pool_tier"] = raw["pool_tier"].strip()
+        if isinstance(raw.get("target_course_id"), str) and raw["target_course_id"].strip():
+            item["target_course_id"] = raw["target_course_id"].strip()
+        if isinstance(raw.get("target_course_name"), str) and raw["target_course_name"].strip():
+            item["target_course_name"] = raw["target_course_name"].strip()
+        new_cards.append(item)
 
     reorder = None
     rp = payload.get("proposed_reorder")
@@ -222,11 +323,19 @@ def normalize_deck_response(payload: dict, cards: list[dict]) -> dict:
         for m in rp.get("moves") if isinstance(rp.get("moves"), list) else []:
             if not isinstance(m, dict):
                 continue
-            cid, pos = m.get("card_id"), pos_int(m.get("course_order"))
-            if not isinstance(cid, str) or cid not in by_id or cid in seen_m or pos is None:
+            cid = m.get("card_id")
+            pos = pos_int(m.get("course_order"))
+            before = m.get("before_card_id") if isinstance(m.get("before_card_id"), str) and m.get("before_card_id") in by_id else None
+            after = m.get("after_card_id") if isinstance(m.get("after_card_id"), str) and m.get("after_card_id") in by_id else None
+            if not isinstance(cid, str) or cid not in by_id or cid in seen_m or (pos is None and before is None and after is None):
                 continue
             seen_m.add(cid)
-            moves.append({"card_id": cid, "course_order": pos, "reason": _s(m.get("reason"), 300)})
+            mv: dict[str, Any] = {"card_id": cid, "course_order": pos or 0, "reason": _s(m.get("reason"), 300)}
+            if before:
+                mv["before_card_id"] = before
+            if after:
+                mv["after_card_id"] = after
+            moves.append(mv)
         if moves:
             reorder = {"summary": _s(rp.get("summary"), 400) or f"Move {len(moves)} cards", "moves": moves}
 
@@ -238,12 +347,55 @@ def normalize_deck_response(payload: dict, cards: list[dict]) -> dict:
         card = by_id.get(cid) if isinstance(cid, str) else None
         if card is None or cid in seen:
             continue
-        nf, nb = _s(e.get("new_front")), _s(e.get("new_back"))
-        if not nf or not nb or (nf == card["front"] and nb == card["back"]):
+        nf = _s(e.get("new_front")) if isinstance(e.get("new_front"), str) else ""
+        nb = _s(e.get("new_back")) if isinstance(e.get("new_back"), str) else ""
+        text_changed = (bool(nf) and nf != card["front"]) or (bool(nb) and nb != card["back"])
+
+        meta: dict[str, Any] = {}
+        if isinstance(e.get("kind"), str) and e["kind"].strip():
+            meta["kind"] = e["kind"].strip()
+        if (st := _opt_str_list(e.get("set_tags"))) is not None:
+            meta["set_tags"] = st
+        if (at := _opt_str_list(e.get("add_tags"))):
+            meta["add_tags"] = at
+        if (rt := _opt_str_list(e.get("remove_tags"))):
+            meta["remove_tags"] = rt
+        if isinstance(e.get("lecture_number"), int) and not isinstance(e.get("lecture_number"), bool) and e["lecture_number"] >= 0:
+            meta["lecture_number"] = e["lecture_number"]
+        if isinstance(e.get("clear_lecture"), bool) and e["clear_lecture"]:
+            meta["clear_lecture"] = True
+        if isinstance(e.get("source_page"), int) and not isinstance(e.get("source_page"), bool) and e["source_page"] > 0:
+            meta["source_page"] = e["source_page"]
+        if isinstance(e.get("section"), str) and e["section"].strip():
+            meta["section"] = e["section"].strip()
+        if isinstance(e.get("source_document"), str) and e["source_document"].strip():
+            meta["source_document"] = e["source_document"].strip()
+        if isinstance(e.get("clear_source"), bool) and e["clear_source"]:
+            meta["clear_source"] = True
+        if isinstance(e.get("starred"), bool):
+            meta["starred"] = e["starred"]
+        if isinstance(e.get("flagged"), bool):
+            meta["flagged"] = e["flagged"]
+        if isinstance(e.get("pool_tier"), str) and e["pool_tier"].strip():
+            meta["pool_tier"] = e["pool_tier"].strip()
+        if isinstance(e.get("target_course_id"), str) and e["target_course_id"].strip():
+            meta["target_course_id"] = e["target_course_id"].strip()
+        if isinstance(e.get("target_course_name"), str) and e["target_course_name"].strip():
+            meta["target_course_name"] = e["target_course_name"].strip()
+
+        if not text_changed and not meta:
             continue
         seen.add(cid)
-        edits.append({"card_id": cid, "old_front": card["front"], "new_front": nf, "old_back": card["back"],
-                      "new_back": nb, "reason": _s(e.get("reason"), 500)})
+        item = {
+            "card_id": cid,
+            "old_front": card["front"],
+            "new_front": nf if text_changed else "",
+            "old_back": card["back"],
+            "new_back": nb if text_changed else "",
+            "reason": _s(e.get("reason"), 500),
+        }
+        item.update(meta)
+        edits.append(item)
 
     schedule = None
     sp = payload.get("proposed_schedule")
@@ -270,8 +422,53 @@ def normalize_deck_response(payload: dict, cards: list[dict]) -> dict:
         if actions:
             schedule = {"summary": _s(sp.get("summary"), 400) or f"{len(actions)} schedule changes", "actions": actions}
 
-    return {"reply": reply, "proposed_new_cards": new_cards, "proposed_edits": edits, "proposed_schedule": schedule,
-            "proposed_reorder": reorder}
+    deletes, seen_d = [], set()
+    for d in payload.get("proposed_deletes") if isinstance(payload.get("proposed_deletes"), list) else []:
+        if not isinstance(d, dict):
+            continue
+        cid = d.get("card_id")
+        if not isinstance(cid, str) or cid not in by_id or cid in seen_d:
+            continue
+        seen_d.add(cid)
+        deletes.append({"card_id": cid, "reason": _s(d.get("reason"), 300)})
+
+    deck_settings = None
+    ds = payload.get("proposed_deck_settings")
+    if isinstance(ds, dict):
+        parsed_ds: dict[str, Any] = {}
+        if isinstance(ds.get("course_id"), str) and ds["course_id"].strip():
+            parsed_ds["course_id"] = ds["course_id"].strip()
+        if isinstance(ds.get("apply_globally"), bool):
+            parsed_ds["apply_globally"] = ds["apply_globally"]
+        if isinstance(ds.get("mark_initialised"), bool):
+            parsed_ds["mark_initialised"] = ds["mark_initialised"]
+        tp = ds.get("target_passes")
+        if isinstance(tp, int) and not isinstance(tp, bool) and 1 <= tp <= 20:
+            parsed_ds["target_passes"] = tp
+        td = _iso(ds.get("target_date"))
+        if td:
+            parsed_ds["target_date"] = td
+        cp = ds.get("current_pass")
+        if isinstance(cp, int) and not isinstance(cp, bool) and cp >= 1:
+            parsed_ds["current_pass"] = cp
+        if isinstance(ds.get("reset_passes"), bool) and ds["reset_passes"]:
+            parsed_ds["reset_passes"] = True
+        if any(k in parsed_ds for k in ("mark_initialised", "target_passes", "target_date", "current_pass", "reset_passes")):
+            parsed_ds["summary"] = _s(ds.get("summary"), 400) or "Update deck Exam Mastery settings"
+            deck_settings = parsed_ds
+
+    out: dict[str, Any] = {
+        "reply": reply,
+        "proposed_new_cards": new_cards,
+        "proposed_edits": edits,
+        "proposed_schedule": schedule,
+        "proposed_reorder": reorder,
+    }
+    if deletes:
+        out["proposed_deletes"] = deletes
+    if deck_settings:
+        out["proposed_deck_settings"] = deck_settings
+    return out
 
 
 # ------------------------------------------------------------------ assistant
@@ -314,8 +511,17 @@ async def mine_sheet(study: StudyAssistant, *, course_name: str, sheet_name: str
             "durationMs": int(round((time.monotonic() - started) * 1000))}
 
 
-async def deck_chat(study: StudyAssistant, *, course_name: str | None, messages: list[dict], cards: list[dict],
-                    events: list[dict], today: str) -> dict:
+async def deck_chat(
+    study: StudyAssistant,
+    *,
+    course_name: str | None,
+    messages: list[dict],
+    cards: list[dict],
+    events: list[dict],
+    today: str,
+    mastery_context: dict | None = None,
+    other_courses: list[dict] | None = None,
+) -> dict:
     if not messages or messages[-1]["role"] != "user" or not messages[-1]["content"].strip():
         raise StudyError(400, "bad_messages", "the last message must be a non-empty user message")
     if len(cards) > MAX_DECK_CARDS:
@@ -326,7 +532,10 @@ async def deck_chat(study: StudyAssistant, *, course_name: str | None, messages:
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="mm-deck-") as tmp:
         lane, payload = await study._run_lane_json(
-            "threads", deck_prompt(course_name, messages, cards, events, iso_today), Path(tmp), tools="",
+            "threads",
+            deck_prompt(course_name, messages, cards, events, iso_today,
+                        mastery_context=mastery_context, other_courses=other_courses),
+            Path(tmp), tools="",
             schema=DECK_SCHEMA, timeout_s=study.settings.study_timeout_s,
         )
     out = normalize_deck_response(payload, cards)

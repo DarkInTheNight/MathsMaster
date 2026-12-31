@@ -197,6 +197,10 @@ class ThreadMessageIn(BaseModel):
     message: str = ""
     intent: Literal["chat", "explain", "check_attempt"] = "chat"
     card: Optional[CardSnapshot] = None
+    deckContext: Optional[dict[str, Any]] = Field(
+        None,
+        description="Optional compact live deck context (today, course mastery summary, otherCourses, documents, deckOutline)",
+    )
     attachments: list[Attachment] = []
 
 
@@ -337,6 +341,31 @@ class DeckCardIn(BaseModel):
     due_date: Optional[str] = Field(None, max_length=40)
     suspended: bool = False
     course_order: Optional[int] = None
+    pool_tier: Optional[str] = Field(None, max_length=40)
+    starred: Optional[bool] = None
+    flagged: Optional[bool] = None
+    label: Optional[str] = Field(None, max_length=40)
+    source_page: Optional[int] = None
+    section: Optional[str] = Field(None, max_length=200)
+    cleared_current_pass: Optional[bool] = None
+    spot_repeat_due: Optional[str] = Field(None, max_length=40)
+
+
+class DeckMasteryContextIn(BaseModel):
+    phase: str = Field("initialising", max_length=40)
+    current_pass: int = Field(1, ge=1)
+    target_passes: int = Field(3, ge=1, le=20)
+    target_date: str = Field("", max_length=40)
+    main_pool_count: int = Field(0, ge=0)
+    cleared_in_pass_count: int = Field(0, ge=0)
+    full_course_only_count: int = Field(0, ge=0)
+    uninitialised_count: int = Field(0, ge=0)
+    daily_pace: int = Field(0, ge=0)
+
+
+class DeckCourseRefIn(BaseModel):
+    id: str = Field(..., min_length=1, max_length=128)
+    name: str = Field(..., min_length=1, max_length=200)
 
 
 class DeckEventIn(BaseModel):
@@ -351,6 +380,8 @@ class DeckChatIn(BaseModel):
     cards: list[DeckCardIn] = Field(default_factory=list, max_length=deckmod.MAX_DECK_CARDS)
     upcoming_events: list[DeckEventIn] = Field(default_factory=list, max_length=200)
     today: str = Field(..., max_length=40, description="ISO date YYYY-MM-DD")
+    mastery_context: Optional[DeckMasteryContextIn] = None
+    other_courses: Optional[list[DeckCourseRefIn]] = Field(None, max_length=60)
 
 
 class SheetHintIn(BaseModel):
@@ -994,12 +1025,14 @@ def create_app(
             existing_card_fronts=body.existing_card_fronts, pdf_bytes=pdf)
 
     @app.post("/v1/cards/deck-chat", tags=["study"],
-              summary="Antigravity deck & schedule assistant: reply plus proposed new cards, edits and schedule changes (never applied server-side)")
+              summary="Antigravity deck & schedule assistant: reply plus proposed new cards, edits, reorders, deletes, deck goals and schedule changes (never applied server-side)")
     async def cards_deck_chat(body: DeckChatIn, dev: Device = Depends(device)):
         return await deckmod.deck_chat(
             study, course_name=body.course_name, messages=[m.model_dump() for m in body.messages],
             cards=[c.model_dump() for c in body.cards], events=[e.model_dump() for e in body.upcoming_events],
-            today=body.today)
+            today=body.today,
+            mastery_context=body.mastery_context.model_dump() if body.mastery_context else None,
+            other_courses=[c.model_dump() for c in body.other_courses] if body.other_courses else None)
 
     @app.post("/v1/cards/gather-topic", tags=["study"],
               summary="Gather flashcards matching a topic and identify missing concepts")
@@ -1238,6 +1271,7 @@ def create_app(
         run = await threads.start(
             thread_id, course_id=body.courseId, card_id=body.cardId, message=body.message, intent=body.intent,
             card=body.card.model_dump() if body.card else None,
+            deck_context=body.deckContext,
             attachments=[a.model_dump() for a in body.attachments], device=dev.name,
         )
         return sse(run, -1)

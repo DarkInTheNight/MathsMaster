@@ -11,23 +11,58 @@ enum DeckAssistant {
     // MARK: Payload for deck-chat
 
     /// Compact card metadata + text for the server (capped so a 2,000-card deck can't blow the request up).
-    static func chatCards(_ cards: [Card], states: [UUID: CardSchedule], limit: Int = 1200, maxText: Int = 600,
-                          calendar: Calendar = .current) -> [VPSDeckChatCard] {
+    static func chatCards(
+        _ cards: [Card],
+        states: [UUID: CardSchedule],
+        masteryStates: [UUID: CardMasterySchedule] = [:],
+        masteryConfigs: [UUID: CourseMasteryConfig] = [:],
+        limit: Int = 1200,
+        maxText: Int = 600,
+        calendar: Calendar = .current
+    ) -> [VPSDeckChatCard] {
         cards.filter { !$0.isDeleted }
             .sorted { ($0.courseOrder ?? Int.max, $0.createdAt) < ($1.courseOrder ?? Int.max, $1.createdAt) }
             .prefix(limit)
             .map { card in
-                VPSDeckChatCard(
+                let cfg = masteryConfigs[card.courseID]
+                let isInit = cfg?.isInitialised ?? false
+                let currentPass = max(1, cfg?.currentPass ?? 1)
+                let ms = masteryStates[card.id] ?? .empty
+                let fsrsState = states[card.id]
+                let spotDue = ms.effectiveSpotDue(for: card, lastReview: fsrsState?.lastReview, calendar: calendar)
+                return VPSDeckChatCard(
                     id: card.id.uuidString,
                     front: String(card.front.prefix(maxText)),
                     back: String(card.back.prefix(maxText)),
                     lectureNumber: card.lecture,
                     tags: card.tags,
-                    dueDate: states[card.id]?.due.map { CalendarDate($0, calendar: calendar).description },
+                    dueDate: fsrsState?.due.map { CalendarDate($0, calendar: calendar).description },
                     suspended: card.suspended,
-                    courseOrder: card.courseOrder
+                    courseOrder: card.courseOrder,
+                    poolTier: card.effectivePoolTier(courseIsInitialised: isInit).rawValue,
+                    starred: card.starred,
+                    flagged: card.flagged,
+                    label: card.label.rawValue,
+                    sourcePage: card.sourcePage,
+                    section: card.section,
+                    clearedCurrentPass: ms.clearedThroughPass >= currentPass,
+                    spotRepeatDue: spotDue?.description
                 )
             }
+    }
+
+    static func masteryContext(from summary: CourseMasterySummary) -> VPSDeckMasteryContext {
+        VPSDeckMasteryContext(
+            phase: summary.isInitialised ? "active" : "initialising",
+            currentPass: summary.currentPass,
+            targetPasses: summary.targetPasses,
+            targetDate: summary.targetDate.description,
+            mainPoolCount: summary.mainPoolCount,
+            clearedInPassCount: summary.clearedInPassCount,
+            fullCourseOnlyCount: summary.fullCourseOnlyCount,
+            uninitialisedCount: summary.uninitialisedCount,
+            dailyPace: summary.dailyPassTarget
+        )
     }
 
     // MARK: New cards (from deck-chat, mined sheets and chats)

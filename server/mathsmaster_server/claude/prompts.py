@@ -72,8 +72,9 @@ _CHAT_RULES = (
     "- Card HTML subset (`<b> <i> <br> <ul> <li>` plus inline `<svg>` with `stroke=\"currentColor\"` / `fill=\"currentColor\"`) is ONLY for card `front`/`back` fields inside proposals.\n"
     "- Never use `$` or `$$`, and write `&lt;` / `&gt;` for less-than / greater-than inside card HTML.\n"
     "- Every card must stand alone: never use theorem/lemma/equation numbers or refer to other cards.\n"
-    "- Edits to existing cards must be **additions only** (keep every original character in order, only insert) unless the student explicitly asks for a rewrite.\n"
-    "- Card proposals rule (strict): ONLY emit card edit or new-card proposals when the student explicitly asks to edit/add a card OR when an improvement/addition is truly, obviously super helpful (never be spammy — most replies should include no proposals).\n"
+    "- Edits to existing cards should preserve existing wording when possible (additions only) unless the student asks for a rewrite, correction, or condensation.\n"
+    "- Full AI card & deck editing power: you can propose edits to content, kind/label (`Definition`/`Theorem`/`Practice`/`Synthesis`/`Other`/`Bookwork`/`Rider`), tags (`setTags`/`addTags`/`removeTags`), lecture & source links (`lecture`, `sourcePage`, `section`, `sourceDocument`), `starred`/`flagged`, creating/splitting cards at exact slots (`insertAfterCardId`/`insertBeforeCardId`/`courseOrder`), soft-deleting duplicates (`action: \"delete\"`), moving cards across courses (`targetCourseId`/`targetCourseName`), reordering (`courseOrder`/`moveBeforeCardId`/`moveAfterCardId`), Two-Phase pool tier (`poolTier`: `main_pool` | `full_course_only` | `uninitialised`), spot-repeats (`spotRepeatDays`/`spotRepeatDate`/`clearSpotRepeat`), pass clearance (`passClearance`: `clear` | `unclear`), and deck goals (`action: \"deck\"`).\n"
+    "- Proactive proposals & clear communication: emit structured proposals whenever the student explicitly asks OR when an error, omission, split, metadata fix, pool-tier change, or schedule change is truly, obviously super helpful from what the student just said (e.g. typo/missing hypothesis, card already known cold, card too dense, needs a spot-repeat tomorrow). Stay quiet on normal Explain questions where nothing on the card needs changing. Whenever you emit proposals, clearly explain in your reply prose what changes you are proposing and why.\n"
     "- Respect valid alternative proof methods: check the student's own approach first rather than forcing a single reference proof.\n"
     "- Keep replies focused and direct. Do not call file tools unless the student explicitly asks about a readable text file or attaches an image you need to read (never open scanned/photo PDFs over 18 MB)."
 )
@@ -124,8 +125,54 @@ def chat_context_hash(ws: Workspace) -> str:
 def _card_block(card: dict | None, card_id: str | None) -> str:
     if not card:
         return f"(card {card_id} not found in course/cards.json)" if card_id else ""
-    shown = {k: card.get(k) for k in ("id", "front", "back", "label", "lecture", "tags", "source") if k in card}
+    keys = (
+        "id", "courseId", "courseName", "courseOrder", "front", "back",
+        "label", "isBookwork", "isRider", "lecture", "sourcePage", "section",
+        "sourceDocument", "tags", "starred", "flagged", "poolTier",
+        "clearedCurrentPass", "spotRepeatDue", "source",
+    )
+    shown = {k: card.get(k) for k in keys if k in card}
     return "```json\n" + json.dumps(shown, ensure_ascii=False, indent=1) + "\n```"
+
+
+def _deck_context_block(deck_context: dict | None) -> str:
+    if not isinstance(deck_context, dict) or not deck_context:
+        return ""
+    lines: list[str] = []
+    if deck_context.get("today"):
+        lines.append(f"Today (study day): {deck_context['today']}")
+    course = deck_context.get("course")
+    if isinstance(course, dict):
+        lines.append("Course Exam Mastery state: " + json.dumps(course, ensure_ascii=False))
+    other = deck_context.get("otherCourses")
+    if isinstance(other, list) and other:
+        lines.append("Other courses (for cross-course moves): " + ", ".join(
+            f"{c.get('name')} ({c.get('id')})" for c in other[:40] if isinstance(c, dict)
+        ))
+    docs = deck_context.get("documents")
+    if isinstance(docs, list) and docs:
+        lines.append("Course documents (for sourceDocument): " + ", ".join(str(d) for d in docs[:40]))
+    outline = deck_context.get("deckOutline")
+    if isinstance(outline, list) and outline:
+        outline_lines = []
+        for item in outline[:1200]:
+            if not isinstance(item, dict):
+                continue
+            bits = [f"id={item.get('id')}"]
+            if item.get("order") is not None:
+                bits.append(f"#{item['order']}")
+            if item.get("lecture") is not None:
+                bits.append(f"L{item['lecture']}")
+            if item.get("label"):
+                bits.append(str(item["label"]))
+            if item.get("pool"):
+                bits.append(str(item["pool"]))
+            if item.get("starred"):
+                bits.append("★")
+            front = str(item.get("front") or "")[:110]
+            outline_lines.append(f"- [{' | '.join(bits)}] {front}")
+        lines.append(f"Live deck outline ({len(outline)} cards):\n" + "\n".join(outline_lines))
+    return "\n\n".join(lines)
 
 
 def _attachments_block(run_id: str, names: list[str]) -> str:
@@ -560,6 +607,7 @@ def thread_prompt(
     message: str,
     card: dict | None,
     card_id: str | None,
+    deck_context: dict | None = None,
     attachments: list[str],
     history: list[dict] | None = None,
 ) -> str:
@@ -568,8 +616,9 @@ def thread_prompt(
         parts += ["# MathsMaster conversation", chat_context_block(ws)]
         if card_id:
             parts.append(
-                "# This conversation\n\nIt is the thread for one card. You can propose edits to it (or new "
-                "cards); the student applies or rejects them in the app."
+                "# This conversation\n\nIt is the thread for one card. You have full editing power to propose "
+                "changes to this card, other cards in the deck, new/split cards, soft-deletes, reordering, "
+                "pool tier, spot-repeats, pass clearance, or deck goals; the student applies or undoes them in 1 tap."
             )
         else:
             parts.append(f"# This conversation\n\nIt is the general thread for the course {ws.course.name}.")
@@ -579,6 +628,9 @@ def thread_prompt(
                 parts.append("# Earlier messages in this thread (the previous session was lost)\n\n" + "\n\n".join(lines))
     if card_id or card:
         parts.append("# The card as it is now\n\n" + _card_block(card, card_id))
+    dc = _deck_context_block(deck_context)
+    if dc:
+        parts.append("# Live deck & Exam Mastery context\n\n" + dc)
     if intent == "explain":
         parts.append("The student pressed **Explain**: explain this card clearly so the intuition and every step make sense.")
     elif intent == "check_attempt":
@@ -596,16 +648,23 @@ def thread_prompt(
         parts.append("# The student says\n\n" + message.strip())
     parts.append(
         "# How to answer\n\nReply directly in clean Markdown with MathJax (`- ` bullets, never raw `<ul>`/`<li>`/`<p>` HTML tags, no $); card HTML is only for proposal front/back. "
-        "Do not write any files. ONLY emit card edit/create proposals when the student explicitly asks "
-        "to edit or add a card OR when an improvement/addition is truly, obviously super helpful (never spammy). "
-        "If (and only if) you propose an edit or a new card, append a single block at the very end of your reply:\n"
-        '<!-- mm:proposals [{"action": "edit", "cardId": "<id>", "front": "<full new front, or omit>", '
-        '"back": "<full new back, or omit>", "label": "...", "reason": "what changes and why"}, '
+        "Do not write any files. Propose changes whenever asked OR when an error, omission, split, metadata fix, pool change, or schedule change is obvious from the student's message "
+        "(stay quiet on normal Explain questions where nothing needs changing). Whenever proposing changes, clearly communicate in your prose what changes and why, and append a single block at the very end:\n"
+        '<!-- mm:proposals [{"action": "edit", "cardId": "<uuid or omit for current card>", '
+        '"front": "<full new front or omit>", "back": "<full new back or omit>", '
+        '"kind": "Definition|Theorem|Practice|Synthesis|Other|Bookwork|Rider", '
+        '"setTags": ["..."], "addTags": ["..."], "removeTags": ["..."], '
+        '"lecture": 8, "clearLecture": false, "sourcePage": 42, "section": "3.2", "sourceDocument": "...", "clearSource": false, '
+        '"starred": true, "flagged": false, "poolTier": "main_pool|full_course_only|uninitialised", '
+        '"courseOrder": 12, "moveBeforeCardId": "<uuid>", "moveAfterCardId": "<uuid>", "targetCourseId": "<uuid>", '
+        '"spotRepeatDays": 1, "spotRepeatDate": "YYYY-MM-DD", "clearSpotRepeat": false, "passClearance": "clear|unclear", '
+        '"reason": "what changes and why"}, '
         '{"action": "create", "front": "<standalone front>", "back": "<card HTML + MathJax back>", '
-        '"kind": "Definition|Theorem|Practice|Synthesis|Other", "tags": ["topic-tag"], '
-        '"reason": "why this companion card helps", "courseOrder": <optional 1-indexed position in the course deck, '
-        'only when the student asks for a specific place or a clear chronological slot exists>}] -->\n'
-        "Edits to existing cards must be additions only unless the student asked for a rewrite. "
-        "Omit the block entirely if you are not proposing anything."
+        '"kind": "Definition|Theorem|Practice|Synthesis|Other", "tags": ["topic-tag"], "lecture": 8, "starred": false, '
+        '"poolTier": "main_pool", "insertAfterCardId": "<uuid>", "insertBeforeCardId": "<uuid>", "courseOrder": 12, "reason": "..."}, '
+        '{"action": "delete", "cardId": "<uuid>", "reason": "duplicate of #31"}, '
+        '{"action": "deck", "courseId": "<uuid or omit>", "applyGlobally": false, "markInitialised": true, '
+        '"targetPasses": 3, "targetDate": "YYYY-MM-DD", "currentPass": 1, "resetPasses": false, "reason": "..."}] -->\n'
+        "Omit unchanged optional keys from each proposal object, and omit the block entirely if you are not proposing anything."
     )
     return "\n\n".join(parts)

@@ -25,6 +25,7 @@ struct CardThreadView: View {
     @State private var showCard = true
     @State private var scrollTick = 0
     @State private var pendingConfirmation: CardProposal?
+    @State private var pendingBatchConfirmMessageID: String?
     @State private var applyRefusedMessage: String?
     @AppStorage(FlashcardWeaknessPolicy.majorOnlyKey) private var logMajorOnly = true
 
@@ -90,22 +91,81 @@ struct CardThreadView: View {
     // MARK: Card
 
     private func cardPane(_ card: Card, session: CardThreadSession, media: URL?) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Text(card.label.displayName).font(.caption.weight(.semibold)).padding(.horizontal, 10).padding(.vertical, 4)
-                    .background(Theme.accentSoft, in: Capsule()).foregroundStyle(Theme.accent)
-                if let anchor = card.source {
-                    SourceJumpButton(anchor: anchor, compact: true, beforeNavigate: { dismiss() })
+        let cfg = cards.masteryConfig(for: card.courseID)
+        let tier = card.effectivePoolTier(courseIsInitialised: cfg.isInitialised)
+        let ms = cards.masteryState(of: card)
+        let spotDue = ms.effectiveSpotDue(for: card, lastReview: cards.state(of: card).lastReview)
+        return VStack(alignment: .leading, spacing: 0) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    if let order = card.courseOrder {
+                        Text("#\(order)")
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(Theme.surface2, in: Capsule())
+                            .foregroundStyle(Theme.ink)
+                    }
+                    Text(card.label.displayName)
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 9).padding(.vertical, 4)
+                        .background(Theme.accentSoft, in: Capsule())
+                        .foregroundStyle(Theme.accent)
+                    if let lec = card.lecture {
+                        Text("L\(lec)")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(Theme.surface2, in: Capsule())
+                            .foregroundStyle(Theme.ink2)
+                    }
+                    if card.starred {
+                        Text("★")
+                            .font(.caption.weight(.bold))
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(Theme.hard.opacity(0.18), in: Capsule())
+                            .foregroundStyle(Theme.hard)
+                    }
+                    Text(poolPillLabel(tier))
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(tier == .mainPool ? Theme.good.opacity(0.14) : Theme.surface2, in: Capsule())
+                        .foregroundStyle(tier == .mainPool ? Theme.good : Theme.ink2)
+                    if let spotDue {
+                        Text("Spot \(spotDue.description)")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(Theme.hard.opacity(0.15), in: Capsule())
+                            .foregroundStyle(Theme.hard)
+                    } else if ms.clearedThroughPass >= max(1, cfg.currentPass) {
+                        Text("Pass \(cfg.currentPass) ✓")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(Theme.good.opacity(0.14), in: Capsule())
+                            .foregroundStyle(Theme.good)
+                    }
+                    if let anchor = card.source {
+                        SourceJumpButton(anchor: anchor, compact: true, beforeNavigate: { dismiss() })
+                    }
                 }
-                Spacer()
-                Label("Tap a line to ask about it", systemImage: "hand.tap").font(.caption).foregroundStyle(Theme.ink2)
             }
             .padding(.horizontal, 16).padding(.top, 10)
+            HStack {
+                Label("Tap a line to ask about it", systemImage: "hand.tap").font(.caption).foregroundStyle(Theme.ink2)
+                Spacer()
+            }
+            .padding(.horizontal, 16).padding(.top, 4)
             SelectableCard(html: "<div><b>\(card.front)</b></div><hr>\(card.back)", mediaFolder: media) { line in
                 session.quote = line
             }
         }
         .background(Theme.surface)
+    }
+
+    private func poolPillLabel(_ tier: CardPoolTier) -> String {
+        switch tier {
+        case .uninitialised: return "Needs Init"
+        case .mainPool: return "Main Pool"
+        case .fullCourseOnly: return "Full-Course Only"
+        }
     }
 
     // MARK: Thread
@@ -162,17 +222,15 @@ struct CardThreadView: View {
             ThreadComposer(session: session)
         }
         .confirmationDialog(
-            confirmDialogTitle(session: session),
+            "Apply a change that has format warnings?",
             isPresented: Binding(
-                get: { pendingConfirmation != nil },
-                set: { if !$0 { pendingConfirmation = nil } }
+                get: { pendingConfirmation != nil || pendingBatchConfirmMessageID != nil },
+                set: { if !$0 { pendingConfirmation = nil; pendingBatchConfirmMessageID = nil } }
             ),
             titleVisibility: .visible
         ) {
             if let proposal = pendingConfirmation {
-                let assessment = session.assessment(of: proposal)
-                Button(assessment.isDestructive ? "Replace my wording" : "Apply anyway",
-                       role: assessment.isDestructive ? .destructive : nil) {
+                Button("Apply anyway") {
                     pendingConfirmation = nil
                     Task {
                         let ok = await session.apply(proposal, confirmed: true)
@@ -183,14 +241,21 @@ struct CardThreadView: View {
                     pendingConfirmation = nil
                     scrollTick += 1
                 }
+            } else if let mid = pendingBatchConfirmMessageID {
+                Button("Apply all anyway") {
+                    pendingBatchConfirmMessageID = nil
+                    Task {
+                        let ok = await session.applyAll(inMessageID: mid, confirmed: true)
+                        if !ok { applyRefusedMessage = "Those changes couldn't be applied." }
+                    }
+                }
+                Button("Keep talking", role: .cancel) {
+                    pendingBatchConfirmMessageID = nil
+                    scrollTick += 1
+                }
             }
         } message: {
-            if let proposal = pendingConfirmation {
-                let assessment = session.assessment(of: proposal)
-                Text(assessment.isDestructive
-                     ? "This removes or rewrites \(assessment.removedCount) characters of what's on the card now. The old wording is kept in the card's revisions."
-                     : "The new text doesn't follow the card format (see the warnings). The old wording is kept in the card's revisions.")
-            }
+            Text("The proposed text has MathJax/HTML format warnings that could affect rendering. You can still Undo with 1 tap.")
         }
     }
 
@@ -234,7 +299,8 @@ struct CardThreadView: View {
             decisions: session.state.decisions,
             currentCard: session.card,
             live: live,
-            scrollRequest: scrollTick
+            scrollRequest: scrollTick,
+            mutationContext: session.mutationContext()
         )
     }
 
@@ -243,8 +309,8 @@ struct CardThreadView: View {
         switch action {
         case .apply(let id):
             guard let proposal = session.proposal(id: id) else { return }
-            let assessment = session.assessment(of: proposal)
-            if assessment.needsConfirmation {
+            let report = session.report(for: proposal)
+            if report.needsLintConfirmation {
                 pendingConfirmation = proposal
             } else {
                 Task {
@@ -252,9 +318,27 @@ struct CardThreadView: View {
                     if !ok { applyRefusedMessage = "That change couldn't be applied." }
                 }
             }
+        case .applyAll(let messageId):
+            guard let msg = session.message(id: messageId) else { return }
+            let undecided = msg.proposals.filter { session.decision(for: $0) == nil }
+            let batch = AIMutationEngine.normalize(proposals: undecided, defaultCardID: session.cardID, defaultCourseID: session.card?.courseID, threadID: session.threadID)
+            let rep = AIMutationEngine.describe(batch, context: session.mutationContext())
+            if rep.hasLintProblems {
+                pendingBatchConfirmMessageID = messageId
+            } else {
+                Task {
+                    let ok = await session.applyAll(inMessageID: messageId, confirmed: false)
+                    if !ok { applyRefusedMessage = "Those changes couldn't be applied." }
+                }
+            }
         case .addCard(let id):
             guard let proposal = session.proposal(id: id) else { return }
-            Task { await session.addAsNewCard(proposal) }
+            let report = session.report(for: proposal)
+            if report.needsLintConfirmation {
+                pendingConfirmation = proposal
+            } else {
+                Task { await session.addAsNewCard(proposal) }
+            }
         case .dismiss(let id):
             guard let proposal = session.proposal(id: id) else { return }
             Task { await session.dismiss(proposal) }
@@ -267,14 +351,6 @@ struct CardThreadView: View {
         case .keepTalking:
             scrollTick += 1
         }
-    }
-
-    private func confirmDialogTitle(session: CardThreadSession) -> String {
-        guard let proposal = pendingConfirmation else { return "" }
-        let assessment = session.assessment(of: proposal)
-        return assessment.isDestructive
-            ? "This replaces wording on your card"
-            : "Apply a change that breaks the card format?"
     }
 
     private func emptyState(_ session: CardThreadSession) -> some View {

@@ -137,10 +137,57 @@ struct VPSDeckChatCard: Codable, Hashable, Sendable {
     var dueDate: String?
     var suspended: Bool
     var courseOrder: Int?
+    /// v0.34: Live card metadata & Two-Phase Exam Mastery state.
+    var poolTier: String? = nil
+    var starred: Bool? = nil
+    var flagged: Bool? = nil
+    var label: String? = nil
+    var sourcePage: Int? = nil
+    var section: String? = nil
+    var clearedCurrentPass: Bool? = nil
+    var spotRepeatDue: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, front, back, tags, suspended
+        case id, front, back, tags, suspended, starred, flagged, label, section
         case lectureNumber = "lecture_number", dueDate = "due_date", courseOrder = "course_order"
+        case poolTier = "pool_tier", sourcePage = "source_page"
+        case clearedCurrentPass = "cleared_current_pass", spotRepeatDue = "spot_repeat_due"
+    }
+
+    init(
+        id: String,
+        front: String,
+        back: String,
+        lectureNumber: Int? = nil,
+        tags: [String] = [],
+        dueDate: String? = nil,
+        suspended: Bool = false,
+        courseOrder: Int? = nil,
+        poolTier: String? = nil,
+        starred: Bool? = nil,
+        flagged: Bool? = nil,
+        label: String? = nil,
+        sourcePage: Int? = nil,
+        section: String? = nil,
+        clearedCurrentPass: Bool? = nil,
+        spotRepeatDue: String? = nil
+    ) {
+        self.id = id
+        self.front = front
+        self.back = back
+        self.lectureNumber = lectureNumber
+        self.tags = tags
+        self.dueDate = dueDate
+        self.suspended = suspended
+        self.courseOrder = courseOrder
+        self.poolTier = poolTier
+        self.starred = starred
+        self.flagged = flagged
+        self.label = label
+        self.sourcePage = sourcePage
+        self.section = section
+        self.clearedCurrentPass = clearedCurrentPass
+        self.spotRepeatDue = spotRepeatDue
     }
 
     func encode(to encoder: Encoder) throws {
@@ -153,7 +200,44 @@ struct VPSDeckChatCard: Codable, Hashable, Sendable {
         try c.encode(dueDate, forKey: .dueDate)
         try c.encode(suspended, forKey: .suspended)
         try c.encode(courseOrder, forKey: .courseOrder)
+        try c.encodeIfPresent(poolTier, forKey: .poolTier)
+        try c.encodeIfPresent(starred, forKey: .starred)
+        try c.encodeIfPresent(flagged, forKey: .flagged)
+        try c.encodeIfPresent(label, forKey: .label)
+        try c.encodeIfPresent(sourcePage, forKey: .sourcePage)
+        try c.encodeIfPresent(section, forKey: .section)
+        try c.encodeIfPresent(clearedCurrentPass, forKey: .clearedCurrentPass)
+        try c.encodeIfPresent(spotRepeatDue, forKey: .spotRepeatDue)
     }
+}
+
+struct VPSDeckMasteryContext: Codable, Hashable, Sendable {
+    var phase: String
+    var currentPass: Int
+    var targetPasses: Int
+    var targetDate: String
+    var mainPoolCount: Int
+    var clearedInPassCount: Int
+    var fullCourseOnlyCount: Int
+    var uninitialisedCount: Int
+    var dailyPace: Int
+
+    enum CodingKeys: String, CodingKey {
+        case phase
+        case currentPass = "current_pass"
+        case targetPasses = "target_passes"
+        case targetDate = "target_date"
+        case mainPoolCount = "main_pool_count"
+        case clearedInPassCount = "cleared_in_pass_count"
+        case fullCourseOnlyCount = "full_course_only_count"
+        case uninitialisedCount = "uninitialised_count"
+        case dailyPace = "daily_pace"
+    }
+}
+
+struct VPSDeckCourseRef: Codable, Hashable, Sendable {
+    var id: String
+    var name: String
 }
 
 struct VPSDeckChatEvent: Codable, Hashable, Sendable {
@@ -168,10 +252,32 @@ struct VPSDeckChatRequest: Codable, Hashable, Sendable {
     var cards: [VPSDeckChatCard]
     var upcomingEvents: [VPSDeckChatEvent]
     var today: String
+    /// v0.34: Live Two-Phase Exam Mastery context & sibling courses for cross-course moves.
+    var masteryContext: VPSDeckMasteryContext? = nil
+    var otherCourses: [VPSDeckCourseRef]? = nil
 
     enum CodingKeys: String, CodingKey {
         case messages, cards, today
         case courseName = "course_name", upcomingEvents = "upcoming_events"
+        case masteryContext = "mastery_context", otherCourses = "other_courses"
+    }
+
+    init(
+        courseName: String?,
+        messages: [VPSDeckChatMessage],
+        cards: [VPSDeckChatCard],
+        upcomingEvents: [VPSDeckChatEvent],
+        today: String,
+        masteryContext: VPSDeckMasteryContext? = nil,
+        otherCourses: [VPSDeckCourseRef]? = nil
+    ) {
+        self.courseName = courseName
+        self.messages = messages
+        self.cards = cards
+        self.upcomingEvents = upcomingEvents
+        self.today = today
+        self.masteryContext = masteryContext
+        self.otherCourses = otherCourses
     }
 
     func encode(to encoder: Encoder) throws {
@@ -181,6 +287,8 @@ struct VPSDeckChatRequest: Codable, Hashable, Sendable {
         try c.encode(cards, forKey: .cards)
         try c.encode(upcomingEvents, forKey: .upcomingEvents)
         try c.encode(today, forKey: .today)
+        try c.encodeIfPresent(masteryContext, forKey: .masteryContext)
+        try c.encodeIfPresent(otherCourses, forKey: .otherCourses)
     }
 }
 
@@ -191,16 +299,58 @@ struct VPSProposedNewCard: Codable, Hashable, Sendable {
     var lectureNumber: Int?
     var courseOrder: Int?
     var insertAfterCardID: String?
+    /// v0.34: Extended metadata & placement fields.
+    var kind: String? = nil
+    var sourcePage: Int? = nil
+    var section: String? = nil
+    var sourceDocument: String? = nil
+    var starred: Bool? = nil
+    var poolTier: String? = nil
+    var insertBeforeCardID: String? = nil
+    var targetCourseID: String? = nil
+    var targetCourseName: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case front, back, tags, lectureNumber = "lecture_number"
+        case front, back, tags, kind, section, starred
+        case lectureNumber = "lecture_number"
         case courseOrder = "course_order", insertAfterCardID = "insert_after_card_id"
+        case sourcePage = "source_page", sourceDocument = "source_document"
+        case poolTier = "pool_tier", insertBeforeCardID = "insert_before_card_id"
+        case targetCourseID = "target_course_id", targetCourseName = "target_course_name"
     }
 
-    init(front: String, back: String, tags: [String] = [], lectureNumber: Int? = nil,
-         courseOrder: Int? = nil, insertAfterCardID: String? = nil) {
-        self.front = front; self.back = back; self.tags = tags; self.lectureNumber = lectureNumber
-        self.courseOrder = courseOrder; self.insertAfterCardID = insertAfterCardID
+    init(
+        front: String,
+        back: String,
+        tags: [String] = [],
+        lectureNumber: Int? = nil,
+        courseOrder: Int? = nil,
+        insertAfterCardID: String? = nil,
+        kind: String? = nil,
+        sourcePage: Int? = nil,
+        section: String? = nil,
+        sourceDocument: String? = nil,
+        starred: Bool? = nil,
+        poolTier: String? = nil,
+        insertBeforeCardID: String? = nil,
+        targetCourseID: String? = nil,
+        targetCourseName: String? = nil
+    ) {
+        self.front = front
+        self.back = back
+        self.tags = tags
+        self.lectureNumber = lectureNumber
+        self.courseOrder = courseOrder
+        self.insertAfterCardID = insertAfterCardID
+        self.kind = kind
+        self.sourcePage = sourcePage
+        self.section = section
+        self.sourceDocument = sourceDocument
+        self.starred = starred
+        self.poolTier = poolTier
+        self.insertBeforeCardID = insertBeforeCardID
+        self.targetCourseID = targetCourseID
+        self.targetCourseName = targetCourseName
     }
 
     init(from decoder: Decoder) throws {
@@ -211,30 +361,51 @@ struct VPSProposedNewCard: Codable, Hashable, Sendable {
         lectureNumber = try? c.decodeIfPresent(Int.self, forKey: .lectureNumber)
         courseOrder = try? c.decodeIfPresent(Int.self, forKey: .courseOrder)
         insertAfterCardID = try? c.decodeIfPresent(String.self, forKey: .insertAfterCardID)
+        kind = try? c.decodeIfPresent(String.self, forKey: .kind)
+        sourcePage = try? c.decodeIfPresent(Int.self, forKey: .sourcePage)
+        section = try? c.decodeIfPresent(String.self, forKey: .section)
+        sourceDocument = try? c.decodeIfPresent(String.self, forKey: .sourceDocument)
+        starred = try? c.decodeIfPresent(Bool.self, forKey: .starred)
+        poolTier = try? c.decodeIfPresent(String.self, forKey: .poolTier)
+        insertBeforeCardID = try? c.decodeIfPresent(String.self, forKey: .insertBeforeCardID)
+        targetCourseID = try? c.decodeIfPresent(String.self, forKey: .targetCourseID)
+        targetCourseName = try? c.decodeIfPresent(String.self, forKey: .targetCourseName)
     }
 }
 
-/// v0.31: one "move this card to slot N" instruction.
+/// v0.31/v0.34: one "move this card to slot N / before X / after Y" instruction.
 struct VPSProposedCardMove: Codable, Hashable, Sendable {
     var cardID: String
     var courseOrder: Int
+    var beforeCardID: String? = nil
+    var afterCardID: String? = nil
     var reason: String
 
-    enum CodingKeys: String, CodingKey { case reason, cardID = "card_id", courseOrder = "course_order" }
+    enum CodingKeys: String, CodingKey {
+        case reason
+        case cardID = "card_id", courseOrder = "course_order"
+        case beforeCardID = "before_card_id", afterCardID = "after_card_id"
+    }
 
-    init(cardID: String, courseOrder: Int, reason: String = "") {
-        self.cardID = cardID; self.courseOrder = courseOrder; self.reason = reason
+    init(cardID: String, courseOrder: Int = 0, beforeCardID: String? = nil, afterCardID: String? = nil, reason: String = "") {
+        self.cardID = cardID
+        self.courseOrder = courseOrder
+        self.beforeCardID = beforeCardID
+        self.afterCardID = afterCardID
+        self.reason = reason
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         cardID = try c.decode(String.self, forKey: .cardID)
-        courseOrder = try c.decode(Int.self, forKey: .courseOrder)
+        courseOrder = (try? c.decodeIfPresent(Int.self, forKey: .courseOrder)) ?? 0
+        beforeCardID = try? c.decodeIfPresent(String.self, forKey: .beforeCardID)
+        afterCardID = try? c.decodeIfPresent(String.self, forKey: .afterCardID)
         reason = (try? c.decode(String.self, forKey: .reason)) ?? ""
     }
 }
 
-/// v0.31: `proposed_reorder`. Only ever changes `courseOrder`; never card text or review history.
+/// v0.31/v0.34: `proposed_reorder`. Only ever changes `courseOrder`; never card text or review history.
 struct VPSProposedReorder: Codable, Hashable, Sendable {
     var summary: String
     var moves: [VPSProposedCardMove]
@@ -246,9 +417,9 @@ struct VPSProposedReorder: Codable, Hashable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         summary = (try? c.decode(String.self, forKey: .summary)) ?? ""
-        // Tolerant: skip malformed moves and slots below 1.
+        // Tolerant: skip malformed moves without any valid slot or relative anchor.
         let raw = (try? c.decode([FailableMove].self, forKey: .moves)) ?? []
-        moves = raw.compactMap(\.move).filter { $0.courseOrder >= 1 }
+        moves = raw.compactMap(\.move).filter { $0.courseOrder >= 1 || $0.beforeCardID != nil || $0.afterCardID != nil }
     }
 
     private struct FailableMove: Decodable {
@@ -264,15 +435,76 @@ struct VPSProposedEdit: Codable, Hashable, Sendable {
     var oldBack: String
     var newBack: String
     var reason: String
+    /// v0.34: Metadata, pool tier & cross-course transfer fields (allow metadata-only edits when newFront/newBack are empty).
+    var kind: String? = nil
+    var setTags: [String]? = nil
+    var addTags: [String] = []
+    var removeTags: [String] = []
+    var lectureNumber: Int? = nil
+    var clearLecture: Bool = false
+    var sourcePage: Int? = nil
+    var section: String? = nil
+    var sourceDocument: String? = nil
+    var clearSource: Bool = false
+    var starred: Bool? = nil
+    var flagged: Bool? = nil
+    var poolTier: String? = nil
+    var targetCourseID: String? = nil
+    var targetCourseName: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case reason
+        case reason, kind, section, starred, flagged
         case cardID = "card_id", oldFront = "old_front", newFront = "new_front", oldBack = "old_back", newBack = "new_back"
+        case setTags = "set_tags", addTags = "add_tags", removeTags = "remove_tags"
+        case lectureNumber = "lecture_number", clearLecture = "clear_lecture"
+        case sourcePage = "source_page", sourceDocument = "source_document", clearSource = "clear_source"
+        case poolTier = "pool_tier", targetCourseID = "target_course_id", targetCourseName = "target_course_name"
     }
 
-    init(cardID: String, oldFront: String = "", newFront: String = "", oldBack: String = "", newBack: String = "", reason: String = "") {
-        self.cardID = cardID; self.oldFront = oldFront; self.newFront = newFront
-        self.oldBack = oldBack; self.newBack = newBack; self.reason = reason
+    init(
+        cardID: String,
+        oldFront: String = "",
+        newFront: String = "",
+        oldBack: String = "",
+        newBack: String = "",
+        reason: String = "",
+        kind: String? = nil,
+        setTags: [String]? = nil,
+        addTags: [String] = [],
+        removeTags: [String] = [],
+        lectureNumber: Int? = nil,
+        clearLecture: Bool = false,
+        sourcePage: Int? = nil,
+        section: String? = nil,
+        sourceDocument: String? = nil,
+        clearSource: Bool = false,
+        starred: Bool? = nil,
+        flagged: Bool? = nil,
+        poolTier: String? = nil,
+        targetCourseID: String? = nil,
+        targetCourseName: String? = nil
+    ) {
+        self.cardID = cardID
+        self.oldFront = oldFront
+        self.newFront = newFront
+        self.oldBack = oldBack
+        self.newBack = newBack
+        self.reason = reason
+        self.kind = kind
+        self.setTags = setTags
+        self.addTags = addTags
+        self.removeTags = removeTags
+        self.lectureNumber = lectureNumber
+        self.clearLecture = clearLecture
+        self.sourcePage = sourcePage
+        self.section = section
+        self.sourceDocument = sourceDocument
+        self.clearSource = clearSource
+        self.starred = starred
+        self.flagged = flagged
+        self.poolTier = poolTier
+        self.targetCourseID = targetCourseID
+        self.targetCourseName = targetCourseName
     }
 
     init(from decoder: Decoder) throws {
@@ -283,11 +515,29 @@ struct VPSProposedEdit: Codable, Hashable, Sendable {
         oldBack = (try? c.decode(String.self, forKey: .oldBack)) ?? ""
         newBack = (try? c.decode(String.self, forKey: .newBack)) ?? ""
         reason = (try? c.decode(String.self, forKey: .reason)) ?? ""
+        kind = try? c.decodeIfPresent(String.self, forKey: .kind)
+        setTags = try? c.decodeIfPresent([String].self, forKey: .setTags)
+        addTags = (try? c.decodeIfPresent([String].self, forKey: .addTags)) ?? []
+        removeTags = (try? c.decodeIfPresent([String].self, forKey: .removeTags)) ?? []
+        lectureNumber = try? c.decodeIfPresent(Int.self, forKey: .lectureNumber)
+        clearLecture = (try? c.decodeIfPresent(Bool.self, forKey: .clearLecture)) ?? false
+        sourcePage = try? c.decodeIfPresent(Int.self, forKey: .sourcePage)
+        section = try? c.decodeIfPresent(String.self, forKey: .section)
+        sourceDocument = try? c.decodeIfPresent(String.self, forKey: .sourceDocument)
+        clearSource = (try? c.decodeIfPresent(Bool.self, forKey: .clearSource)) ?? false
+        starred = try? c.decodeIfPresent(Bool.self, forKey: .starred)
+        flagged = try? c.decodeIfPresent(Bool.self, forKey: .flagged)
+        poolTier = try? c.decodeIfPresent(String.self, forKey: .poolTier)
+        targetCourseID = try? c.decodeIfPresent(String.self, forKey: .targetCourseID)
+        targetCourseName = try? c.decodeIfPresent(String.self, forKey: .targetCourseName)
     }
 }
 
 enum VPSScheduleActionKind: String, Codable, Hashable, Sendable {
     case setDue = "set_due", repeatBefore = "repeat_before", pause, resume
+    case fullCourseOnly = "full_course_only", mainPool = "main_pool", uninitialised
+    case clearPass = "clear_pass", unclearPass = "unclear_pass", clearSpotRepeat = "clear_spot_repeat"
+    case star, unstar
 }
 
 struct VPSScheduleAction: Codable, Hashable, Sendable {
@@ -343,12 +593,94 @@ struct VPSProposedSchedule: Codable, Hashable, Sendable {
     private struct AnyDiscard: Decodable { init(from decoder: Decoder) throws {} }
 }
 
+/// v0.34: Soft-delete proposal (`proposed_deletes`).
+struct VPSProposedDelete: Codable, Hashable, Sendable {
+    var cardID: String
+    var reason: String
+
+    enum CodingKeys: String, CodingKey {
+        case cardID = "card_id", reason
+    }
+
+    init(cardID: String, reason: String = "") {
+        self.cardID = cardID
+        self.reason = reason
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        cardID = try c.decode(String.self, forKey: .cardID)
+        reason = (try? c.decode(String.self, forKey: .reason)) ?? ""
+    }
+}
+
+/// v0.34: Deck-level Two-Phase Exam Mastery lifecycle & goal proposal (`proposed_deck_settings`).
+struct VPSProposedDeckSettings: Codable, Hashable, Sendable {
+    var summary: String
+    var courseID: String?
+    var applyGlobally: Bool
+    var markInitialised: Bool?
+    var targetPasses: Int?
+    var targetDate: String?
+    var currentPass: Int?
+    var resetPasses: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case summary
+        case courseID = "course_id"
+        case applyGlobally = "apply_globally"
+        case markInitialised = "mark_initialised"
+        case targetPasses = "target_passes"
+        case targetDate = "target_date"
+        case currentPass = "current_pass"
+        case resetPasses = "reset_passes"
+    }
+
+    init(
+        summary: String = "",
+        courseID: String? = nil,
+        applyGlobally: Bool = false,
+        markInitialised: Bool? = nil,
+        targetPasses: Int? = nil,
+        targetDate: String? = nil,
+        currentPass: Int? = nil,
+        resetPasses: Bool = false
+    ) {
+        self.summary = summary
+        self.courseID = courseID
+        self.applyGlobally = applyGlobally
+        self.markInitialised = markInitialised
+        self.targetPasses = targetPasses
+        self.targetDate = targetDate
+        self.currentPass = currentPass
+        self.resetPasses = resetPasses
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        summary = (try? c.decode(String.self, forKey: .summary)) ?? ""
+        courseID = try? c.decodeIfPresent(String.self, forKey: .courseID)
+        applyGlobally = (try? c.decodeIfPresent(Bool.self, forKey: .applyGlobally)) ?? false
+        markInitialised = try? c.decodeIfPresent(Bool.self, forKey: .markInitialised)
+        targetPasses = try? c.decodeIfPresent(Int.self, forKey: .targetPasses)
+        targetDate = try? c.decodeIfPresent(String.self, forKey: .targetDate)
+        currentPass = try? c.decodeIfPresent(Int.self, forKey: .currentPass)
+        resetPasses = (try? c.decodeIfPresent(Bool.self, forKey: .resetPasses)) ?? false
+    }
+
+    var hasAnySetting: Bool {
+        markInitialised != nil || targetPasses != nil || targetDate != nil || currentPass != nil || resetPasses
+    }
+}
+
 struct VPSDeckChatResponse: Codable, Hashable, Sendable {
     var reply: String
     var proposedNewCards: [VPSProposedNewCard]
     var proposedEdits: [VPSProposedEdit]
     var proposedSchedule: VPSProposedSchedule?
     var proposedReorder: VPSProposedReorder?
+    var proposedDeletes: [VPSProposedDelete]
+    var proposedDeckSettings: VPSProposedDeckSettings?
     var provider: String?
     var model: String?
 
@@ -356,13 +688,16 @@ struct VPSDeckChatResponse: Codable, Hashable, Sendable {
         case reply, provider, model
         case proposedNewCards = "proposed_new_cards", proposedEdits = "proposed_edits", proposedSchedule = "proposed_schedule"
         case proposedReorder = "proposed_reorder"
+        case proposedDeletes = "proposed_deletes", proposedDeckSettings = "proposed_deck_settings"
     }
 
     init(reply: String = "", proposedNewCards: [VPSProposedNewCard] = [], proposedEdits: [VPSProposedEdit] = [],
          proposedSchedule: VPSProposedSchedule? = nil, proposedReorder: VPSProposedReorder? = nil,
+         proposedDeletes: [VPSProposedDelete] = [], proposedDeckSettings: VPSProposedDeckSettings? = nil,
          provider: String? = nil, model: String? = nil) {
         self.reply = reply; self.proposedNewCards = proposedNewCards; self.proposedEdits = proposedEdits
         self.proposedSchedule = proposedSchedule; self.proposedReorder = proposedReorder
+        self.proposedDeletes = proposedDeletes; self.proposedDeckSettings = proposedDeckSettings
         self.provider = provider; self.model = model
     }
 
@@ -376,6 +711,9 @@ struct VPSDeckChatResponse: Codable, Hashable, Sendable {
         proposedSchedule = (schedule?.actions.isEmpty ?? true) ? nil : schedule
         let reorder = try? c.decodeIfPresent(VPSProposedReorder.self, forKey: .proposedReorder)
         proposedReorder = (reorder?.moves.isEmpty ?? true) ? nil : reorder
+        proposedDeletes = (try? c.decode([VPSProposedDelete].self, forKey: .proposedDeletes)) ?? []
+        let deckSettings = try? c.decodeIfPresent(VPSProposedDeckSettings.self, forKey: .proposedDeckSettings)
+        proposedDeckSettings = (deckSettings?.hasAnySetting ?? false) ? deckSettings : nil
         provider = try? c.decodeIfPresent(String.self, forKey: .provider)
         model = try? c.decodeIfPresent(String.self, forKey: .model)
     }
