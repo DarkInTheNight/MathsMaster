@@ -192,6 +192,26 @@ enum DeckAssistant {
                 guard !dates.isEmpty else { out.skipped += 1; continue }
                 edit(card) { $0.repeatDates = dates }
                 out.planned += 1
+            case .fullCourseOnly:
+                edit(card) { $0.setPoolTier(.fullCourseOnly, now: now) }; out.paused += 1
+            case .mainPool:
+                edit(card) { $0.setPoolTier(.mainPool, now: now) }; out.resumed += 1
+            case .uninitialised:
+                edit(card) { $0.setPoolTier(.uninitialised, now: now) }; out.resumed += 1
+            case .clearPass:
+                out.entries.append(ExamMastery.clearPassEntry(cardID: card.id, epoch: 1, pass: 1, ms: 0, session: nil, source: "antigravity", at: now))
+                out.rescheduled += 1
+            case .unclearPass:
+                out.entries.append(ExamMastery.unclearPassEntry(cardID: card.id, epoch: 1, pass: 1, source: "antigravity", at: now))
+                out.rescheduled += 1
+            case .clearSpotRepeat:
+                if card.repeatDates != nil { edit(card) { $0.repeatDates = nil } }
+                out.entries.append(ExamMastery.clearSpotRepeatEntry(cardID: card.id, epoch: 1, source: "antigravity", at: now))
+                out.rescheduled += 1
+            case .star:
+                edit(card) { $0.starred = true }; out.rescheduled += 1
+            case .unstar:
+                edit(card) { $0.starred = false }; out.rescheduled += 1
             }
         }
         out.updatedCards = order.compactMap { working[$0] }

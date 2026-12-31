@@ -948,7 +948,7 @@ enum AIMutationEngine {
             case .delete:
                 guard let cid = m.cardID, let idx = workingCards.firstIndex(where: { $0.id == cid && !$0.isDeleted }) else { continue }
                 let courseID = workingCards[idx].courseID
-                workingCards[idx] = CardTrash.deleted(workingCards[idx], now: context.now)
+                workingCards[idx] = CardTrash.deleted(workingCards[idx], at: context.now)
                 renumberCourse(&workingCards, courseID: courseID)
                 deletedIDs.append(cid)
                 affectedCourses.insert(courseID)
