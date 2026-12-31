@@ -33,12 +33,17 @@ struct DocumentScannerView: UIViewControllerRepresentable {
         }
 
         func documentCameraViewControllerDidCancel(_ controller: VNDocumentCameraViewController) {
-            onCancel()
+            let cancel = onCancel
+            Task { @MainActor in cancel() }
         }
 
         func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFailWithError error: Error) {
-            AppLog.shared.error("Document scanner failed: \(error.localizedDescription)")
-            onCancel()
+            let message = error.localizedDescription
+            let cancel = onCancel
+            Task { @MainActor in
+                AppLog.shared.error("Document scanner failed: \(message)")
+                cancel()
+            }
         }
 
         func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFinishWith scan: VNDocumentCameraScan) {
