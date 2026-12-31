@@ -205,7 +205,10 @@ final class LocalIndexCache: @unchecked Sendable {
         _ = exec("PRAGMA busy_timeout = 3000;")
 
         let currentVersion = readUserVersion()
-        if currentVersion != 0 && currentVersion != Self.schemaVersion {
+        // v1 → v2 is purely additive (`mastery_snapshots` + `pdf_*` via `CREATE TABLE IF NOT EXISTS`),
+        // so upgrade in-place without wiping existing `search_index` / `pdf_pages` rows.
+        // Recreate from scratch only on unknown future versions or invalid negative versions.
+        if currentVersion < 0 || currentVersion > Self.schemaVersion {
             sqlite3_close_v2(handle)
             self.db = nil
             Self.removeDatabaseFiles(at: databaseURL)
