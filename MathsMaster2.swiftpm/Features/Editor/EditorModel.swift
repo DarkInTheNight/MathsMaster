@@ -31,6 +31,11 @@ final class EditorModel {
     // Example sheets (design plan §3.7). `manifest.pages` is always the run being edited: the Print
     // format's continuous run, or the pages of the question being answered. `runs` holds all of them.
     private(set) var questionsPDF: PDFDocument?
+    /// For `isMarkedWorkSheet`: optional parent `.exampleSheet` loaded lazily for 1-tap "Show Question" peek.
+    private(set) var parentSheetPDF: PDFDocument?
+    private(set) var parentSheetManifest: DocumentManifest?
+    /// For `isMarkedWorkSheet`: toggles the cropped printed-question peek from the parent `.exampleSheet`.
+    var showPrintedQuestionPeek = false
     /// Nil until the owner picks one (the chooser is on screen until then).
     private(set) var sheetFormat: AnswerFormat?
     /// The question shown in the header; in the per-question format also the one whose pages are on the canvas.
@@ -159,6 +164,7 @@ final class EditorModel {
     @ObservationIgnored private var runs = SheetRuns()
     @ObservationIgnored private var questionImages: [Int: UIImage] = [:]
     @ObservationIgnored private var questionsPDFData: Data?
+    @ObservationIgnored private var parentSheetDocument: DocumentSummary?
     @ObservationIgnored private var aiDetectTask: Task<Void, Never>?
     @ObservationIgnored private var pendingQuestion: Int?
     /// The question whose pages are on the canvas (per-question format). Differs from `viewedQuestion` for the
@@ -231,6 +237,13 @@ final class EditorModel {
 
     /// True for example sheets and past papers (both share the cropped-question & answer-page workspace).
     var isExampleSheet: Bool { document.kind.isQuestionDocument }
+    /// True for Marked & Corrected scripts / unmarked submissions (`.courseDocument` with `role == .markedWork`):
+    /// full-page PDF directly on `InkCanvasView` + top `QuestionStrip` navigation & live Pencil corrections.
+    var isMarkedWorkSheet: Bool { document.kind == .courseDocument && manifest.supoMeta?.role == .markedWork }
+    /// True for documents with top `QuestionStrip` navigation (`.exampleSheet`, `.pastPaper`, and `.markedWork`).
+    var hasQuestionNavigation: Bool { isExampleSheet || isMarkedWorkSheet }
+    /// True when a marked script has a linked parent `.exampleSheet` PDF available for 1-tap "Show Question" peek.
+    var hasParentSheet: Bool { parentSheetDocument != nil && parentSheetPDF != nil }
     var isPastPaper: Bool { document.kind == .pastPaper }
     var isFullMockMode: Bool { triposContext?.isFullMock ?? false }
     var mockDurationSeconds: Int { triposContext?.mockDurationSeconds ?? (3 * 3600) }
@@ -254,7 +267,7 @@ final class EditorModel {
     }
 
     var isQuestionAIAllowed: Bool {
-        isExampleSheet && examAILockReason == nil
+        hasQuestionNavigation && examAILockReason == nil
     }
 
     /// Resolves the backing `TriposPaper` whether opened with `triposContext` OR via Recents/Search.
@@ -298,7 +311,7 @@ final class EditorModel {
     }
 
     var questionWorkspaceStorage: QuestionWorkspaceStorage? {
-        guard isExampleSheet, let store = library.fileStore else { return nil }
+        guard hasQuestionNavigation, let store = library.fileStore else { return nil }
         return QuestionWorkspaceStorage(store: store, packageURL: document.packageURL, installID: InstallIdentity.id)
     }
 
@@ -374,6 +387,8 @@ final class EditorModel {
             phase = .failed("Couldn't open \(document.title): \(error.localizedDescription)")
             return
         }
+        var initialTopY: Double = 0
+        var initialQuestionCanvasPage: Int? = nil
         if isExampleSheet {
             if isPastPaper && manifest.pastPaperMeta == nil {
                 manifest.pastPaperMeta = PastPaperMeta.parse(fromFilename: document.fileURL.lastPathComponent)
@@ -398,6 +413,16 @@ final class EditorModel {
             if isPastPaper {
                 syncTimerForQuestion(viewedQuestion)
             }
+        } else if isMarkedWorkSheet {
+            if manifest.pages.isEmpty {
+                manifest.insertTemplatePage(at: 0)
+                manifestDirty = true
+            }
+            await loadMarkedWorkQuestions(store: store)
+            if let q = viewedQuestion, initialQuestion != nil, let target = canvasTarget(forMarkedQuestion: q) {
+                initialQuestionCanvasPage = target.pageIndex
+                initialTopY = target.topY
+            }
         } else if manifest.pages.isEmpty {
             manifest.insertTemplatePage(at: 0)
             manifestDirty = true
@@ -421,6 +446,9 @@ final class EditorModel {
         }
 
         let startPage: Int = {
+            if let initialQuestionCanvasPage {
+                return initialQuestionCanvasPage
+            }
             if let initialPageID, let idx = manifest.pages.firstIndex(where: { $0.id == initialPageID }) {
                 return idx
             }
@@ -435,7 +463,7 @@ final class EditorModel {
             }
             return manifest.lastPosition.flatMap { pos in manifest.pages.firstIndex { $0.id == pos.pageID } } ?? 0
         }()
-        let zoom = (initialPageID != nil || initialPageIndex != nil) ? 1 : (manifest.lastPosition.map { CGFloat($0.zoom) } ?? 1)
+        let zoom = (initialPageID != nil || initialPageIndex != nil || initialQuestionCanvasPage != nil) ? 1 : (manifest.lastPosition.map { CGFloat($0.zoom) } ?? 1)
         if let cachedOutline = manifest.outline {
             outlineEntries = cachedOutline
         }
@@ -444,15 +472,17 @@ final class EditorModel {
             await loadDrawingsFromDisk(forPageIDs: initialIDs, mergeOntoCanvas: false)
         }
         currentPageIndex = startPage
-        reloadCanvas(drawings: shownDrawings(), scrollTo: startPage, relativeZoom: zoom)
+        reloadCanvas(drawings: shownDrawings(), scrollTo: startPage, scrollTopY: initialTopY, relativeZoom: zoom)
         updateHasPerQuestionInk()
         phase = .ready
         library.noteOpened(document, pageIndex: startPage)
         if manifestDirty { await saveManifest() }
         startPrewarmDrawings()
-        if isExampleSheet {
+        if hasQuestionNavigation {
             scheduleBackgroundAIDetectionIfEligible()
-            scheduleSolutionsStatusCheck()
+            if isExampleSheet {
+                scheduleSolutionsStatusCheck()
+            }
             Task { [weak self] in
                 await self?.preloadQuestionWorkspaceIndex()
             }
@@ -594,7 +624,7 @@ final class EditorModel {
         })
     }
 
-    private func reloadCanvas(drawings: [UUID: PKDrawing], scrollTo page: Int?, relativeZoom: CGFloat? = nil) {
+    private func reloadCanvas(drawings: [UUID: PKDrawing], scrollTo page: Int?, scrollTopY: Double = 0, relativeZoom: CGFloat? = nil) {
         guard let sources else { return }
         let pageSources = manifest.pages.map { sources.source(for: $0) }
         let dark = !pageSources.isEmpty && pageSources.allSatisfy(\.isDarkPaper)
@@ -603,7 +633,7 @@ final class EditorModel {
         canvasController.configure(pageGap: printing ? PrintGuides.pageGap : PageStackLayout.gap,
                                    printGuides: printing ? .standard : nil)
         canvasController.load(pageIDs: manifest.pages.map(\.id), sources: pageSources, drawings: drawings,
-                              darkPaper: dark, scrollToPage: page, relativeZoom: relativeZoom)
+                              darkPaper: dark, scrollToPage: page, scrollTopY: scrollTopY, relativeZoom: relativeZoom)
         refreshUndoState()
     }
 
@@ -872,9 +902,14 @@ final class EditorModel {
 
     func insertPage(at index: Int, template: PageTemplate? = nil) {
         editPages(scrollTo: { _ in index }) { m, _ in
-            let question = shownQuestion
+            let question = isMarkedWorkSheet ? viewedQuestion : shownQuestion
             m.insertTemplatePage(at: index, template: template, question: question)
         }
+    }
+
+    /// Inserts a blank/template correction page immediately after the current page, tagged with the active question.
+    func insertCorrectionPage() {
+        insertPage(at: currentPageIndex + 1)
     }
 
     /// Adds `count` blank pages after the last one in one go (the "Add pages" menu).
@@ -987,20 +1022,112 @@ final class EditorModel {
         }
     }
 
+    /// Loads the Marked PDF for `QuestionEditorSheet` & AI detection, resolves any linked parent `.exampleSheet`
+    /// for 1-tap "Show Question" peek & ReferencePane, and seeds `viewedQuestion` without touching `manifest.pages`.
+    private func loadMarkedWorkQuestions(store: FileStore) async {
+        do {
+            let data = try await store.readData(at: document.fileURL)
+            if let pdf = PDFDocument(data: data) {
+                questionsPDF = pdf
+                questionsPDFData = data
+                let digest = SHA256.hash(data: data)
+                computedSheetHash = digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+            }
+        } catch {
+            AppLog.shared.error("Couldn't read marked PDF of \(document.title): \(error.localizedDescription)")
+        }
+
+        // Resolve linked parent `.exampleSheet` lazily for printed-question peek and ReferencePane.
+        if let course {
+            let sheets = library.documents(in: course, kind: .exampleSheet)
+            let matchedSheet: DocumentSummary? = {
+                if let parentID = manifest.supoMeta?.parentSheetID,
+                   let direct = sheets.first(where: { $0.id == parentID }) {
+                    return direct
+                }
+                if let key = manifest.supoMeta?.supoKey?.lowercased() {
+                    return sheets.first(where: { SupoDocumentMeta.inferSupoKey(from: $0.title)?.key == key })
+                }
+                return nil
+            }()
+            if let matchedSheet {
+                parentSheetDocument = matchedSheet
+                if let parentManifest = try? await library.loadManifest(for: matchedSheet) {
+                    parentSheetManifest = parentManifest
+                }
+                if let parentData = try? await store.readData(at: matchedSheet.fileURL),
+                   let parentPDF = PDFDocument(data: parentData) {
+                    parentSheetPDF = parentPDF
+                    referencePDF = parentPDF
+                    referenceTitle = matchedSheet.title
+                }
+            }
+        }
+
+        let numbers = manifest.sheet?.questionOrder ?? []
+        if let initialQuestion, numbers.contains(initialQuestion) {
+            viewedQuestion = initialQuestion
+        } else if let last = manifest.sheet?.lastQuestion, numbers.contains(last) {
+            viewedQuestion = last
+        } else {
+            viewedQuestion = numbers.first
+        }
+    }
+
+    /// Resolves the canvas `(pageIndex, topY)` in `manifest.pages` for question `number` on a Marked & Corrected script.
+    private func canvasTarget(forMarkedQuestion number: Int) -> (pageIndex: Int, topY: Double)? {
+        if let start = layout?.start(of: number) {
+            if let idx = manifest.pages.firstIndex(where: {
+                if case .pdf(_, let p) = $0.background { return p == start.page }
+                return false
+            }) {
+                return (idx, start.y)
+            }
+        }
+        if let idx = manifest.pages.firstIndex(where: { $0.question == number }) {
+            return (idx, 0)
+        }
+        return nil
+    }
+
+    /// Expected question hints from the linked parent `.exampleSheet` (for `mode: "handwritten_script"` AI splitting).
+    private var expectedQuestionsHint: [VPSExpectedQuestion]? {
+        guard isMarkedWorkSheet, let qs = parentSheetManifest?.sheet?.questions, !qs.isEmpty else { return nil }
+        return qs.map { VPSExpectedQuestion(number: $0.number, label: $0.label) }
+    }
+
+    /// Builds normalized `SheetPageBand`s for `questionsPDF` when `layout?.pages` is not yet populated.
+    private func normalizedPageBandsForQuestionsPDF() -> [SheetPageBand] {
+        if let existing = manifest.sheet?.layout?.pages, !existing.isEmpty {
+            return existing
+        }
+        guard let pdf = questionsPDF else { return [] }
+        return (0..<pdf.pageCount).map { idx in
+            let raw = pdf.page(at: idx)?.bounds(for: .mediaBox) ?? CGRect(x: 0, y: 0, width: 595.276, height: 841.89)
+            let norm = PageSize.normalizedForCanvas(rawWidth: Double(raw.width), rawHeight: Double(raw.height))
+            return SheetPageBand(width: norm.width, height: norm.height, left: 0, right: norm.width, top: 0, bottom: norm.height)
+        }
+    }
+
     /// Tier 2 background upgrade: if the VPS is configured and the owner hasn't edited this sheet manually
     /// (and hasn't already run AI detection on it), refine the question bands via `/v1/sheets/detect-questions`.
     /// Falls back silently to the local layout if offline, 404, or timed out.
     private func scheduleBackgroundAIDetectionIfEligible() {
         guard VPSConnection.shared.isConfigured,
               let pdfData = questionsPDFData,
-              let layout = manifest.sheet?.layout,
-              !layout.edited,
-              layout.source != .manual,
-              layout.source != .ai,
               let client = try? VPSConnection.shared.makeClient() else { return }
 
+        if let existing = manifest.sheet?.layout {
+            if existing.edited || existing.source == .manual || existing.source == .ai { return }
+        } else if !isMarkedWorkSheet {
+            return
+        }
+
         let filename = document.fileURL.lastPathComponent
-        let pageBands = layout.pages
+        let pageBands = normalizedPageBandsForQuestionsPDF()
+        let mode: String? = isMarkedWorkSheet ? "handwritten_script" : nil
+        let expected = expectedQuestionsHint
+        let timeout: TimeInterval = isMarkedWorkSheet ? 90 : 45
         aiDetectTask?.cancel()
         aiDetectTask = Task { [weak self] in
             guard let self else { return }
@@ -1013,7 +1140,13 @@ final class EditorModel {
             guard !Task.isCancelled, !rendered.isEmpty else { return }
 
             do {
-                let response = try await client.detectSheetQuestions(filename: filename, pages: rendered, timeout: 45)
+                let response = try await client.detectSheetQuestions(
+                    filename: filename,
+                    pages: rendered,
+                    mode: mode,
+                    expectedQuestions: expected,
+                    timeout: timeout
+                )
                 guard !Task.isCancelled else { return }
                 let aiLayout = response.toSheetLayout(pageBands: pageBands)
                 guard !aiLayout.resolvedBands.isEmpty else { return }
@@ -1092,7 +1225,7 @@ final class EditorModel {
     var layout: SheetLayout? { manifest.sheet?.layout }
 
     /// The question being worked on (the header's question).
-    var currentQuestion: Int? { isExampleSheet ? viewedQuestion : nil }
+    var currentQuestion: Int? { hasQuestionNavigation ? viewedQuestion : nil }
 
     func status(of question: Int) -> QuestionStatus {
         manifest.sheet?.status(of: question) ?? .notStarted
@@ -1118,40 +1251,41 @@ final class EditorModel {
 
     /// The whole PDF page(s) the question sits on (the "Show full page" peek), or nil if it has no regions.
     func fullPageQuestionImage(for number: Int) -> UIImage? {
-        guard let questionsPDF, let regions = manifest.sheet?.questions.first(where: { $0.number == number })?.regions,
+        let sourcePDF = isMarkedWorkSheet ? parentSheetPDF : questionsPDF
+        let sourceSheet = isMarkedWorkSheet ? parentSheetManifest?.sheet : manifest.sheet
+        let cacheOwnerID = isMarkedWorkSheet ? (parentSheetDocument?.id ?? document.id) : document.id
+        guard let sourcePDF, let regions = sourceSheet?.questions.first(where: { $0.number == number })?.regions,
               !regions.isEmpty else { return nil }
-        let key = "\(document.id.uuidString)|\(number)|full|\(regions.map(\.page))" as NSString
+        let key = "\(cacheOwnerID.uuidString)|\(number)|full|\(regions.map(\.page))" as NSString
         if let cached = Self.cropCache.object(forKey: key) { return cached }
         let pages = Array(Set(regions.map(\.page))).sorted()
         let full = pages.compactMap { p -> QuestionRegion? in
-            guard let page = questionsPDF.page(at: p) else { return nil }
+            guard let page = sourcePDF.page(at: p) else { return nil }
             let b = page.bounds(for: .mediaBox)
             return QuestionRegion(page: p, rect: Rect(x: 0, y: 0, width: b.width, height: b.height))
         }
-        guard let image = QuestionImageRenderer.render(regions: full, from: questionsPDF) else { return nil }
+        guard let image = QuestionImageRenderer.render(regions: full, from: sourcePDF) else { return nil }
         Self.cropCache.setObject(image, forKey: key)
         return image
     }
 
-    /// The question as an image cropped from the sheet, or nil if the sheet has no rectangle for it.
+    /// The question as an image cropped from the sheet (or from the parent `.exampleSheet` when peeking on a Marked script).
     func questionImage(for number: Int) -> UIImage? {
         _ = layoutRevision
         if let cached = questionImages[number] { return cached }
-        if let regions = manifest.sheet?.questions.first(where: { $0.number == number })?.regions, !regions.isEmpty {
-            let key = "\(document.id.uuidString)|\(number)|crop|\(regions.hashValue)" as NSString
-            if let cached = Self.cropCache.object(forKey: key) {
-                questionImages[number] = cached
-                return cached
-            }
-            if let questionsPDF, let image = QuestionImageRenderer.render(regions: regions, from: questionsPDF) {
-                Self.cropCache.setObject(image, forKey: key)
-                questionImages[number] = image
-                return image
-            }
-            return nil
+        let sourcePDF = isMarkedWorkSheet ? parentSheetPDF : questionsPDF
+        let sourceSheet = isMarkedWorkSheet ? parentSheetManifest?.sheet : manifest.sheet
+        let cacheOwnerID = isMarkedWorkSheet ? (parentSheetDocument?.id ?? document.id) : document.id
+        guard let sourcePDF,
+              let regions = sourceSheet?.questions.first(where: { $0.number == number })?.regions,
+              !regions.isEmpty else { return nil }
+        let key = "\(cacheOwnerID.uuidString)|\(number)|crop|\(regions.hashValue)" as NSString
+        if let cached = Self.cropCache.object(forKey: key) {
+            questionImages[number] = cached
+            return cached
         }
-        guard let questionsPDF, let regions = manifest.sheet?.questions.first(where: { $0.number == number })?.regions,
-              !regions.isEmpty, let image = QuestionImageRenderer.render(regions: regions, from: questionsPDF) else { return nil }
+        guard let image = QuestionImageRenderer.render(regions: regions, from: sourcePDF) else { return nil }
+        Self.cropCache.setObject(image, forKey: key)
         questionImages[number] = image
         return image
     }
@@ -1169,10 +1303,27 @@ final class EditorModel {
         goToQuestion(questions[index + delta].number)
     }
 
-    /// Shows question `number` in the header, and scrolls the reference pane to it. In the per-question format
-    /// the canvas switches to that question's pages (made on first visit); in the Print format the pages stay.
+    /// Shows question `number` in the header, and scrolls the canvas (for Marked scripts) or reference pane to it.
+    /// In the per-question format the canvas switches to that question's pages; in Print format the pages stay.
     func goToQuestion(_ number: Int) {
-        guard isExampleSheet, questions.contains(where: { $0.number == number }) else { return }
+        guard hasQuestionNavigation, questions.contains(where: { $0.number == number }) else { return }
+        if isMarkedWorkSheet {
+            viewedQuestion = number
+            if let target = canvasTarget(forMarkedQuestion: number) {
+                canvasController.scrollTo(pageIndex: target.pageIndex, topY: target.topY, animated: true)
+            }
+            if let parentPDF = parentSheetPDF, referencePDF === parentPDF,
+               let parentStart = parentSheetManifest?.sheet?.layout?.start(of: number) {
+                referenceTarget = ReferenceTarget(pageIndex: parentStart.page, topY: parentStart.y)
+            }
+            workingRevision &+= 1
+            var sheet = manifest.sheet ?? ExampleSheetInfo()
+            sheet.lastQuestion = number
+            manifest.sheet = sheet
+            manifestDirty = true
+            Task { await flush() }
+            return
+        }
         if isPastPaper { syncTimerForQuestion(number) }
         viewedQuestion = number
         if let start = layout?.start(of: number) {
@@ -1318,7 +1469,28 @@ final class EditorModel {
     /// Applies an edit to the sheet's questions (add, move or remove a split, detect again) to the whole document,
     /// then puts the canvas back as it was. Statuses and written answers follow their questions.
     private func applySheetEdit(_ edit: (inout DocumentManifest) -> Void) async {
-        guard isExampleSheet, phase == .ready else { return }
+        guard hasQuestionNavigation, phase == .ready else { return }
+        if isMarkedWorkSheet {
+            await saveInk()
+            var updated = manifest
+            var info = updated.sheet ?? ExampleSheetInfo()
+            info.lastQuestion = viewedQuestion
+            updated.sheet = info
+            edit(&updated)
+            manifest.sheet = updated.sheet
+            // Keep `manifest.pages` intact (full Marked PDF + any inserted correction pages); never run SheetRuns!
+            let order = manifest.sheet?.questionOrder ?? []
+            if let last = manifest.sheet?.lastQuestion, order.contains(last) {
+                viewedQuestion = last
+            } else {
+                viewedQuestion = order.first
+            }
+            questionImages = [:]
+            layoutRevision += 1
+            manifestDirty = true
+            await flush()
+            return
+        }
         await saveInk()
         var disk = manifestForDisk()
         var info = disk.sheet ?? ExampleSheetInfo()
@@ -1399,22 +1571,33 @@ final class EditorModel {
         defer { isDetectingQuestions = false }
 
         let localLayout = SheetQuestionDetector.detect(pages: SheetPDFReader.pageTexts(of: questionsPDF))
-        let pageBands = localLayout.pages.isEmpty ? (layout?.pages ?? []) : localLayout.pages
+        let pageBands = isMarkedWorkSheet
+            ? normalizedPageBandsForQuestionsPDF()
+            : (localLayout.pages.isEmpty ? (layout?.pages ?? []) : localLayout.pages)
 
         if VPSConnection.shared.isConfigured,
            let pdfData = questionsPDFData,
            let client = try? VPSConnection.shared.makeClient() {
             let filename = document.fileURL.lastPathComponent
+            let mode: String? = isMarkedWorkSheet ? "handwritten_script" : nil
+            let expected = expectedQuestionsHint
+            let timeout: TimeInterval = isMarkedWorkSheet ? 90 : 45
             let rendered = await Task.detached(priority: .userInitiated) {
                 QuestionImageRenderer.renderPagesForDetection(pdfData: pdfData)
             }.value
             if !rendered.isEmpty {
                 do {
-                    let response = try await client.detectSheetQuestions(filename: filename, pages: rendered, timeout: 45)
+                    let response = try await client.detectSheetQuestions(
+                        filename: filename,
+                        pages: rendered,
+                        mode: mode,
+                        expectedQuestions: expected,
+                        timeout: timeout
+                    )
                     let aiLayout = response.toSheetLayout(pageBands: pageBands)
                     let aiBands = aiLayout.resolvedBands
                     if !aiBands.isEmpty {
-                        return (aiBands, .ai, "Found \(aiBands.count) question\(aiBands.count == 1 ? "" : "s") with AI.")
+                        return (aiBands, .ai, "Found \(aiBands.count) question\(aiBands.count == 1 ? "" : "s") with Antigravity.")
                     }
                 } catch {
                     AppLog.shared.info("\(document.title): AI auto-detect fell back to local (\(error.localizedDescription))")
@@ -1739,6 +1922,24 @@ final class EditorModel {
     }
 
     private func workingPages(forQuestion questionNumber: Int) -> [Page] {
+        if isMarkedWorkSheet {
+            if let regions = manifest.sheet?.questions.first(where: { $0.number == questionNumber })?.regions, !regions.isEmpty {
+                let pdfPageIndices = Set(regions.map(\.page))
+                let matched = manifest.pages.filter { page in
+                    if case .pdf(_, let p) = page.background, pdfPageIndices.contains(p) { return true }
+                    return page.question == questionNumber
+                }
+                if !matched.isEmpty { return matched }
+            }
+            let tagged = manifest.pages.filter { $0.question == questionNumber }
+            if !tagged.isEmpty { return tagged }
+            if manifest.pages.indices.contains(currentPageIndex) {
+                let lo = max(0, currentPageIndex - 1)
+                let hi = min(manifest.pages.count - 1, currentPageIndex + 1)
+                return Array(manifest.pages[lo...hi])
+            }
+            return manifest.pages
+        }
         if sheetFormat == .perQuestion {
             if canvasQuestion == questionNumber {
                 return manifest.pages
@@ -2008,15 +2209,91 @@ final class EditorModel {
         Task { await flush() }
     }
 
-    // MARK: Reference pane
+    // MARK: Supo Hub Switcher & Reference pane
 
-    /// PDFs in the same course that can be shown beside the canvas.
+    struct SupoFamilyMember: Identifiable {
+        var id: UUID { document.id }
+        let document: DocumentSummary
+        let shortLabel: String
+        let icon: String
+    }
+
+    struct SupoFamilyInfo {
+        let groupTitle: String
+        let currentBadge: String
+        let currentIcon: String
+        let blueprint: SupoGroupBlueprint
+        let members: [SupoFamilyMember]
+        let existingMarkedWork: DocumentSummary?
+    }
+
+    /// Resolves the supervision family (`Sheet ↔ Marked ↔ Supo Notes ↔ Attachments`) for the open document,
+    /// when it is an `.exampleSheet` or a supervision companion `.courseDocument`.
+    var supoFamily: SupoFamilyInfo? {
+        guard let course else { return nil }
+        let isSheet = document.kind == .exampleSheet
+        let isCompanion = document.kind == .courseDocument && document.supoMeta != nil && document.supoMeta?.role != .courseHandout
+        guard isSheet || isCompanion else { return nil }
+
+        let sheets = library.documents(in: course, kind: .exampleSheet)
+        let companions = library.documents(in: course, kind: .courseDocument).filter {
+            guard let role = $0.supoMeta?.role else { return false }
+            return role != .courseHandout
+        }
+        let all = sheets + companions
+        let byID = Dictionary(safePairs: all.map { ($0.id, $0) })
+        let descriptors = all.map { SupoDocDescriptor(id: $0.id, kind: $0.kind, title: $0.title, supoMeta: $0.supoMeta) }
+        let groups = SupoGrouping.buildGroups(from: descriptors)
+        guard let group = groups.first(where: { $0.allDocumentIDs.contains(document.id) }) else { return nil }
+
+        var members: [SupoFamilyMember] = []
+        if let sid = group.primarySheetID, let doc = byID[sid] {
+            let label = group.sheetNumber.map { "Sheet \($0)" } ?? "Sheet"
+            members.append(SupoFamilyMember(document: doc, shortLabel: label, icon: "list.number"))
+        }
+        let markedDoc = group.markedWorkID.flatMap { byID[$0] }
+        if let doc = markedDoc {
+            let isUnmarked = doc.supoMeta?.markedStage == .unmarkedSubmission
+            members.append(SupoFamilyMember(
+                document: doc,
+                shortLabel: isUnmarked ? "Submission" : "Marked",
+                icon: isUnmarked ? "arrow.up.circle" : "checkmark.seal"
+            ))
+        }
+        let notesDocs = group.supoNotesIDs.compactMap { byID[$0] }
+        for (idx, doc) in notesDocs.enumerated() {
+            let label = notesDocs.count > 1 ? "Supo Notes \(idx + 1)" : "Supo Notes"
+            members.append(SupoFamilyMember(document: doc, shortLabel: label, icon: "note.text"))
+        }
+        for aid in group.attachmentIDs {
+            if let doc = byID[aid] {
+                let label = SupoGrouping.trimmedAttachmentLabel(title: doc.title, groupTitle: group.title, courseName: course.name)
+                members.append(SupoFamilyMember(document: doc, shortLabel: label, icon: "paperclip"))
+            }
+        }
+
+        let currentMember = members.first(where: { $0.document.id == document.id })
+        return SupoFamilyInfo(
+            groupTitle: group.title,
+            currentBadge: currentMember?.shortLabel ?? document.title,
+            currentIcon: currentMember?.icon ?? "doc.text",
+            blueprint: group,
+            members: members,
+            existingMarkedWork: markedDoc
+        )
+    }
+
+    /// PDFs in the same course that can be shown beside the canvas (Supo siblings first, then notes/sheets/handouts/papers).
     var referenceCandidates: [DocumentSummary] {
         guard let course else { return [] }
-        return (library.documents(in: course, kind: .lectureNotes)
-                + library.documents(in: course, kind: .exampleSheet)
-                + library.documents(in: course, kind: .pastPaper))
-            .filter { $0.id != document.id || isExampleSheet }
+        let siblingDocs = (supoFamily?.members.map(\.document) ?? []).filter { $0.id != document.id }
+        let siblingIDs = Set(siblingDocs.map(\.id))
+        let rest = (library.documents(in: course, kind: .lectureNotes)
+                    + library.documents(in: course, kind: .exampleSheet)
+                    + library.documents(in: course, kind: .courseDocument)
+                    + library.documents(in: course, kind: .pastPaper))
+            .filter { ($0.id != document.id || isExampleSheet) && !siblingIDs.contains($0.id) }
+        return siblingDocs + rest
     }
 
     func openReference(_ candidate: DocumentSummary) async {
@@ -2040,7 +2317,7 @@ final class EditorModel {
     // MARK: PDF Outline (#7)
 
     var supportsPDFOutline: Bool {
-        document.kind == .lectureNotes || isExampleSheet
+        document.kind == .lectureNotes || isExampleSheet || document.kind == .courseDocument
     }
 
     /// 0-based PDF page index of the currently visible page (if backed by a PDF).

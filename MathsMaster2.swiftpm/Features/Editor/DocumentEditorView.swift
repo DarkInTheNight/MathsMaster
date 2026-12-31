@@ -1,5 +1,6 @@
 import SwiftUI
 import PDFKit
+import UniformTypeIdentifiers
 
 // WORKSTREAM B owns everything in Features/Editor.
 //
@@ -21,21 +22,24 @@ struct DocumentEditorView: View {
     var triposContext: TriposEditorContext? = nil
     var initialPageID: UUID? = nil
     var initialPageIndex: Int? = nil
+    @State private var activeDocument: DocumentSummary?
     @State private var model: EditorModel?
 
     var body: some View {
         Group {
             if let model {
-                EditorScreen(model: model)
+                EditorScreen(model: model, onSwitchDocument: switchToSibling)
+                    .id(model.document.id)
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .background(Theme.background)
-        .navigationTitle(document.title)
+        .navigationTitle((activeDocument ?? document).title)
         .navigationBarTitleDisplayMode(.inline)
         .task {
             guard model == nil else { return }
+            activeDocument = document
             let m = EditorModel(
                 document: document,
                 library: library,
@@ -49,10 +53,30 @@ struct DocumentEditorView: View {
             await m.load()
         }
     }
+
+    private func switchToSibling(_ target: DocumentSummary, preservedQuestion: Int?) {
+        Task {
+            if let current = model {
+                await current.flush(rememberPosition: true)
+                current.cancelBackgroundTasks()
+            }
+            activeDocument = target
+            let next = EditorModel(
+                document: target,
+                library: library,
+                initialQuestion: preservedQuestion,
+                triposContext: nil,
+                triposBank: triposBank
+            )
+            model = next
+            await next.load()
+        }
+    }
 }
 
 private struct EditorScreen: View {
     @Bindable var model: EditorModel
+    var onSwitchDocument: (DocumentSummary, Int?) -> Void = { _, _ in }
     @Environment(CardStore.self) private var cardStore
     @Environment(LibraryStore.self) private var library
     @Environment(\.openRoute) private var openRoute
@@ -76,11 +100,19 @@ private struct EditorScreen: View {
     @State private var sideDragStart: Double?
     @State private var aiSideDragStart: Double?
     @State private var aiBottomDragStart: Double?
+    @State private var showingSupoUploader = false
+    @State private var supoUploadRole: SupoDocumentRole = .markedWork
+    @State private var supoUploadReplaceTarget: DocumentSummary?
 
     var body: some View {
         content
             .toolbar { toolbar }
             .task(id: model.document.id) { await loadLectureBar() }
+            .fileImporter(isPresented: $showingSupoUploader, allowedContentTypes: [.pdf], allowsMultipleSelection: false) { result in
+                if case .success(let urls) = result, let url = urls.first {
+                    handleSupoUpload(url)
+                }
+            }
             .sheet(isPresented: $showingPages, onDismiss: { model.canvasController.activateToolPicker() }) {
                 PagesSheet(model: model)
             }
@@ -175,7 +207,7 @@ private struct EditorScreen: View {
                     Divider()
                 }
                 GeometryReader { geo in
-                    let showAI = model.showQuestionAI && model.isQuestionAIAllowed && model.sheetFormat != nil && model.currentQuestion != nil
+                    let showAI = model.showQuestionAI && model.isQuestionAIAllowed && (model.sheetFormat != nil || model.isMarkedWorkSheet) && model.currentQuestion != nil
                     let layout = QuestionAILayout.solve(
                         QuestionAILayout.Input(
                             totalWidth: Double(geo.size.width),
@@ -250,8 +282,13 @@ private struct EditorScreen: View {
         lectureSections = LectureLogic.normalised(index.sections, totalPages: max(1, model.manifest.pages.count))
     }
 
-    private var showsQuestionPanel: Bool { model.isExampleSheet && model.sheetFormat != nil }
-    private var showsQuestionImage: Bool { showsQuestionPanel && !model.panelCollapsed && model.currentQuestion != nil }
+    private var showsQuestionPanel: Bool { (model.isExampleSheet && model.sheetFormat != nil) || model.isMarkedWorkSheet }
+    private var showsQuestionImage: Bool {
+        if model.isMarkedWorkSheet {
+            return model.showPrintedQuestionPeek && model.hasParentSheet && model.currentQuestion != nil
+        }
+        return showsQuestionPanel && !model.panelCollapsed && model.currentQuestion != nil
+    }
 
     /// Drag the bar under the question image to change how much of the screen it may take.
     private func topGrabber(totalHeight: CGFloat) -> some View {
@@ -418,7 +455,7 @@ private struct EditorScreen: View {
             } else if model.isPastPaper && model.sheetFormat != nil && model.currentQuestion != nil {
                 examTimerPill
             }
-            if model.isQuestionAIAllowed && model.sheetFormat != nil && model.currentQuestion != nil {
+            if model.isQuestionAIAllowed && (model.sheetFormat != nil || model.isMarkedWorkSheet) && model.currentQuestion != nil {
                 Button {
                     withAnimation(.snappy(duration: 0.22)) {
                         model.toggleQuestionAI(tab: .chat)
@@ -428,6 +465,9 @@ private struct EditorScreen: View {
                 }
             }
             if model.isExampleSheet { sheetMenu }
+            if let family = model.supoFamily, model.phase == .ready {
+                supoHubSwitcherMenu(family: family)
+            }
             referenceMenu
             Button { showingPages = true } label: { Label("Pages", systemImage: "square.grid.2x2") }
             shareMenu
@@ -438,6 +478,7 @@ private struct EditorScreen: View {
     private var pageLine: String {
         var line = "p. \(model.currentPageIndex + 1) / \(model.pageCount)"
         if model.isExampleSheet, model.sheetFormat == .perQuestion, let q = model.currentQuestion { line = "Q\(q) · " + line }
+        if model.isMarkedWorkSheet, let q = model.currentQuestion { line = "Q\(q) · " + line }
         if model.isExampleSheet, let format = model.sheetFormat, format == .print { line = "Print · " + line }
         if model.isPastPaper, let badge = model.pastPaperMeta.badgeText { line = badge + " · " + line }
         return line
@@ -666,6 +707,105 @@ private struct EditorScreen: View {
         }
     }
 
+    private func supoHubSwitcherMenu(family: EditorModel.SupoFamilyInfo) -> some View {
+        let otherSiblings = family.members.filter { $0.document.id != model.document.id }
+        return Menu {
+            Section(family.groupTitle) {
+                ForEach(family.members) { member in
+                    if member.document.id == model.document.id {
+                        Label(member.shortLabel, systemImage: "checkmark")
+                    } else {
+                        Button {
+                            let isQuestionJump = (model.isExampleSheet && member.document.supoMeta?.role == .markedWork)
+                                || (model.isMarkedWorkSheet && member.document.kind == .exampleSheet)
+                            let preservedQ = isQuestionJump ? model.currentQuestion : nil
+                            onSwitchDocument(member.document, preservedQ)
+                        } label: {
+                            Label(member.shortLabel, systemImage: member.icon)
+                        }
+                    }
+                }
+            }
+            if !otherSiblings.isEmpty {
+                Section("Open beside canvas") {
+                    ForEach(otherSiblings) { member in
+                        Button {
+                            Task { await model.openReference(member.document) }
+                        } label: {
+                            Label(member.shortLabel, systemImage: "rectangle.split.2x1")
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button {
+                supoUploadRole = .markedWork
+                supoUploadReplaceTarget = family.existingMarkedWork
+                showingSupoUploader = true
+            } label: {
+                Label(family.existingMarkedWork == nil ? "Upload Marked PDF…" : "Replace Marked PDF…", systemImage: "checkmark.seal")
+            }
+            Button {
+                supoUploadRole = .supoNotes
+                supoUploadReplaceTarget = nil
+                showingSupoUploader = true
+            } label: {
+                Label("Upload Supo Notes…", systemImage: "note.text")
+            }
+            Button {
+                supoUploadRole = .sheetAttachment
+                supoUploadReplaceTarget = nil
+                showingSupoUploader = true
+            } label: {
+                Label("Attach Sheet PDF…", systemImage: "paperclip")
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: family.currentIcon)
+                    .font(.caption.weight(.semibold))
+                Text(family.currentBadge)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .foregroundStyle(Theme.ink)
+            .background(Theme.surface2, in: Capsule())
+        }
+        .accessibilityLabel("Supo Hub switcher: \(family.currentBadge)")
+    }
+
+    private func handleSupoUpload(_ url: URL) {
+        guard let course = model.course, let family = model.supoFamily else { return }
+        let role = supoUploadRole
+        let replaceTarget = supoUploadReplaceTarget
+        supoUploadReplaceTarget = nil
+        Task {
+            if let replaceTarget, role == .markedWork {
+                if let updated = await library.replaceSupoDocumentPDF(replaceTarget, with: url, updatingStage: .markedAndCorrected) {
+                    let preservedQ = model.hasQuestionNavigation ? model.currentQuestion : nil
+                    onSwitchDocument(updated, preservedQ)
+                }
+            } else {
+                let meta = SupoDocumentMeta(
+                    role: role,
+                    parentSheetID: family.blueprint.primarySheetID,
+                    supoKey: family.blueprint.supoKey ?? SupoGrouping.slugifySupoKey(from: family.groupTitle),
+                    supoTitle: family.groupTitle,
+                    sheetNumber: family.blueprint.sheetNumber,
+                    markedStage: role == .markedWork ? .markedAndCorrected : nil
+                )
+                if let imported = await library.importSupoDocument(from: url, into: course, meta: meta) {
+                    let preservedQ = (role == .markedWork && model.hasQuestionNavigation) ? model.currentQuestion : nil
+                    onSwitchDocument(imported, preservedQ)
+                }
+            }
+        }
+    }
+
     private var referenceMenu: some View {
         Menu {
             if model.showReference {
@@ -736,6 +876,15 @@ private struct EditorScreen: View {
             }
             TemplateMenu(title: "Paper for all pages", current: model.currentTemplate) { template in
                 model.setTemplate(template, forPageAt: nil)
+            }
+            if model.isMarkedWorkSheet {
+                Divider()
+                Button("Insert correction page", systemImage: "doc.badge.plus") {
+                    model.insertCorrectionPage()
+                }
+                Button("Select or edit questions…", systemImage: "scissors") {
+                    showingQuestionEditor = true
+                }
             }
             if model.isExampleSheet {
                 Divider()
