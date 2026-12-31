@@ -660,6 +660,25 @@ struct QuestionAIPane: View {
             } else {
                 pendingProposalForCoursePick = prop
             }
+        case .applyAll(let messageId):
+            guard let msg = session.state.messages.first(where: { $0.id == messageId }) else { return }
+            let pending = msg.proposals.filter { session.state.decisions[$0.id] == nil }
+            guard !pending.isEmpty else { return }
+            if let course = session.resolvedCourse {
+                Task {
+                    for prop in pending {
+                        _ = await session.addProposalToCourseDeck(prop, targetCourse: course)
+                    }
+                }
+            } else if activeCourses.count == 1, let only = activeCourses.first {
+                Task {
+                    for prop in pending {
+                        _ = await session.addProposalToCourseDeck(prop, targetCourse: only)
+                    }
+                }
+            } else if let first = pending.first {
+                pendingProposalForCoursePick = first
+            }
         case .undoAdded(let id), .undoApplied(let id):
             guard let prop = session.proposal(id: id) else { return }
             Task { await session.undoAddedProposal(prop) }
