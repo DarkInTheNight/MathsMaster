@@ -319,7 +319,27 @@ struct VPSThreadMessage: Codable, Hashable, Sendable {
     var intent: VPSThreadIntent = .chat
     /// The card as the app has it now (send whenever it may differ from the mirror).
     var card: JSONValue?
+    /// v0.34: Compact live deck outline, course mastery state, documents, and sibling courses.
+    var deckContext: JSONValue? = nil
     var attachments: [VPSAttachment] = []
+
+    init(
+        courseId: String,
+        cardId: String? = nil,
+        message: String,
+        intent: VPSThreadIntent = .chat,
+        card: JSONValue? = nil,
+        deckContext: JSONValue? = nil,
+        attachments: [VPSAttachment] = []
+    ) {
+        self.courseId = courseId
+        self.cardId = cardId
+        self.message = message
+        self.intent = intent
+        self.card = card
+        self.deckContext = deckContext
+        self.attachments = attachments
+    }
 }
 
 /// One message of a thread (user or assistant). `proposals` stays JSON until the per-card chat UI decodes it.

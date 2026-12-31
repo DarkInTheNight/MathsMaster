@@ -406,7 +406,7 @@ Mine an example sheet for the few concepts worth knowing cold (equivalent charac
 
 ### `POST /v1/cards/deck-chat`
 
-Antigravity deck & schedule assistant (course or whole deck). Request: `{course_name|null, messages: [{role, content}], cards: [{id, front, back, lecture_number, tags, due_date, suspended, course_order}], upcoming_events: [{title, date, kind}], today}`; the last message must be from the user. Response: `{reply, proposed_new_cards: [{front, back, tags, lecture_number}], proposed_edits: [{card_id, old_front, new_front, old_back, new_back, reason}], proposed_schedule: {summary, actions: [{card_id, action: set_due|repeat_before|pause|resume, due_date, target_date, target_reps, reason}]} | null}`. Nothing is applied server-side; unknown `card_id`s and malformed actions are dropped.
+Antigravity deck & Exam Mastery assistant (course or whole deck). Request: `{course_name|null, messages: [{role, content}], cards: [{id, front, back, lecture_number, tags, due_date, suspended, course_order, pool_tier?, starred?, flagged?, label?, source_page?, section?, cleared_current_pass?, spot_repeat_due?}], upcoming_events: [{title, date, kind}], today, mastery_context?, other_courses?}`; the last message must be from the user. Response: `{reply, proposed_new_cards: [{front, back, tags, lecture_number, kind?, source_page?, section?, source_document?, starred?, pool_tier?, course_order?, insert_after_card_id?, insert_before_card_id?, target_course_id?, target_course_name?}], proposed_edits: [{card_id, old_front, new_front, old_back, new_back, reason, kind?, set_tags?, add_tags?, remove_tags?, lecture_number?, clear_lecture?, source_page?, section?, source_document?, clear_source?, starred?, flagged?, pool_tier?, target_course_id?, target_course_name?}], proposed_reorder: {summary, moves: [{card_id, course_order, before_card_id?, after_card_id?, reason}]} | null, proposed_schedule: {summary, actions: [{card_id, action: set_due|repeat_before|pause|resume|full_course_only|main_pool|uninitialised|clear_pass|unclear_pass|clear_spot_repeat|star|unstar, due_date, target_date, target_reps, reason}]} | null, proposed_deletes?: [{card_id, reason}], proposed_deck_settings?: {summary, course_id?, apply_globally?, mark_initialised?, target_passes?, target_date?, current_pass?, reset_passes?}}`. Nothing is applied server-side; metadata-only edits are preserved, and unknown `card_id`s and malformed actions are dropped.
 
 ### Universal `proposed_cards`
 
@@ -861,7 +861,8 @@ Every card has a thread, and every course has one (`threadId` = the card's id, o
 ```
 
 - `intent`: `chat` (default), `explain` (the *Explain* button) or `check_attempt` (*Check my attempt*: attach the handwriting).
-- `card`: the card as the app has it now; send it whenever it may differ from the mirror. Omit `cardId` for a course thread.
+- `card`: the card as the app has it now (including optional live metadata: `courseId`, `courseName`, `courseOrder`, `label`, `isBookwork`, `isRider`, `lecture`, `sourcePage`, `section`, `sourceDocument`, `tags`, `starred`, `flagged`, `poolTier`, `clearedCurrentPass`, `spotRepeatDue`); send it whenever it may differ from the mirror. Omit `cardId` for a course thread.
+- `deckContext` *(optional)*: compact live deck context (`today`, `course` Exam Mastery summary, `otherCourses`, `documents`, `deckOutline`) so per-card chat can propose ordering, cross-course moves, source linking, pool-tier changes, spot-repeats, pass clearances, deletes, splits, and deck goals without file-tool round-trips.
 - Pencil-written messages and lassoed regions go in `attachments` as images.
 
 The response is `text/event-stream`:

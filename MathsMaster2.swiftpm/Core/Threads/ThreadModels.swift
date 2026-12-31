@@ -1,14 +1,16 @@
 import Foundation
 
-/// A suggested change to a card or a new card to add, from a thread reply (`proposals[]` in server/API.md).
-/// Supports both `"action": "edit"` (modify an existing card) and `"action": "create"` (add a new card with
-/// `front`, `back`, `kind`, `tags`, `reason`), as well as the legacy `cardId == nil` form.
+/// A suggested change to a card, a new card to add, a soft-delete, or a deck-level mastery/goal change,
+/// from a thread reply (`proposals[]` in server/API.md).
+/// Supports `"action": "edit" | "create" | "delete" | "deck"` as well as the legacy `cardId == nil` form.
 /// The server's `checks` and `additionsOnly` are ignored on purpose:
-/// the app recomputes the diff against the card as it is now (see `ProposalPolicy`).
+/// the app recomputes the diff against the card as it is now (see `ProposalPolicy` & `AIMutationEngine`).
 struct CardProposal: Codable, Hashable, Identifiable, Sendable {
     enum Action: String, Codable, Hashable, Sendable {
         case edit
         case create
+        case delete
+        case deck
     }
 
     struct Original: Codable, Hashable, Sendable {
@@ -23,9 +25,9 @@ struct CardProposal: Codable, Hashable, Identifiable, Sendable {
     var back: String?
     /// Legacy label field (or alias of `kind`).
     var label: String?
-    /// Card kind for `create` proposals (`Definition`, `Theorem`, `Practice`, `Synthesis`, `Other`).
+    /// Card kind (`Definition`, `Theorem`, `Practice`, `Synthesis`, `Other`, `Bookwork`, `Rider`).
     var kind: String?
-    /// Tags for `create` (or `edit`) proposals.
+    /// Tags for `create` (or legacy `edit`) proposals.
     var tags: [String] = []
     /// Legacy summary field (or alias of `reason`).
     var summary: String?
@@ -35,6 +37,38 @@ struct CardProposal: Codable, Hashable, Identifiable, Sendable {
     /// What the server claimed (shown nowhere; kept for the log).
     var serverAdditionsOnly: Bool?
     var lint: [String] = []
+
+    // v0.34: Unified card/deck mutation fields (all optional for full backward compatibility).
+    var setTags: [String]? = nil
+    var addTags: [String] = []
+    var removeTags: [String] = []
+    var lecture: Int? = nil
+    var clearLecture: Bool = false
+    var sourcePage: Int? = nil
+    var section: String? = nil
+    var sourceDocument: String? = nil
+    var clearSource: Bool = false
+    var starred: Bool? = nil
+    var flagged: Bool? = nil
+    var poolTier: String? = nil
+    var courseOrder: Int? = nil
+    var insertAfterCardId: String? = nil
+    var insertBeforeCardId: String? = nil
+    var moveBeforeCardId: String? = nil
+    var moveAfterCardId: String? = nil
+    var targetCourseId: String? = nil
+    var targetCourseName: String? = nil
+    var spotRepeatDays: Int? = nil
+    var spotRepeatDate: String? = nil
+    var clearSpotRepeat: Bool = false
+    var passClearance: String? = nil
+    var courseId: String? = nil
+    var applyGlobally: Bool = false
+    var markInitialised: Bool? = nil
+    var targetPasses: Int? = nil
+    var targetDate: String? = nil
+    var currentPass: Int? = nil
+    var resetPasses: Bool = false
 
     init(
         id: String,
@@ -49,11 +83,41 @@ struct CardProposal: Codable, Hashable, Identifiable, Sendable {
         reason: String? = nil,
         original: Original? = nil,
         serverAdditionsOnly: Bool? = nil,
-        lint: [String] = []
+        lint: [String] = [],
+        setTags: [String]? = nil,
+        addTags: [String] = [],
+        removeTags: [String] = [],
+        lecture: Int? = nil,
+        clearLecture: Bool = false,
+        sourcePage: Int? = nil,
+        section: String? = nil,
+        sourceDocument: String? = nil,
+        clearSource: Bool = false,
+        starred: Bool? = nil,
+        flagged: Bool? = nil,
+        poolTier: String? = nil,
+        courseOrder: Int? = nil,
+        insertAfterCardId: String? = nil,
+        insertBeforeCardId: String? = nil,
+        moveBeforeCardId: String? = nil,
+        moveAfterCardId: String? = nil,
+        targetCourseId: String? = nil,
+        targetCourseName: String? = nil,
+        spotRepeatDays: Int? = nil,
+        spotRepeatDate: String? = nil,
+        clearSpotRepeat: Bool = false,
+        passClearance: String? = nil,
+        courseId: String? = nil,
+        applyGlobally: Bool = false,
+        markInitialised: Bool? = nil,
+        targetPasses: Int? = nil,
+        targetDate: String? = nil,
+        currentPass: Int? = nil,
+        resetPasses: Bool = false
     ) {
         self.id = id
         self.action = action
-        self.cardId = action == .create ? nil : cardId
+        self.cardId = (action == .create || action == .deck) ? nil : cardId
         self.front = front
         self.back = back
         self.label = label
@@ -64,10 +128,44 @@ struct CardProposal: Codable, Hashable, Identifiable, Sendable {
         self.original = original
         self.serverAdditionsOnly = serverAdditionsOnly
         self.lint = lint
+        self.setTags = setTags
+        self.addTags = addTags
+        self.removeTags = removeTags
+        self.lecture = lecture
+        self.clearLecture = clearLecture
+        self.sourcePage = sourcePage
+        self.section = section
+        self.sourceDocument = sourceDocument
+        self.clearSource = clearSource
+        self.starred = starred
+        self.flagged = flagged
+        self.poolTier = poolTier
+        self.courseOrder = courseOrder
+        self.insertAfterCardId = insertAfterCardId
+        self.insertBeforeCardId = insertBeforeCardId
+        self.moveBeforeCardId = moveBeforeCardId
+        self.moveAfterCardId = moveAfterCardId
+        self.targetCourseId = targetCourseId
+        self.targetCourseName = targetCourseName
+        self.spotRepeatDays = spotRepeatDays
+        self.spotRepeatDate = spotRepeatDate
+        self.clearSpotRepeat = clearSpotRepeat
+        self.passClearance = passClearance
+        self.courseId = courseId
+        self.applyGlobally = applyGlobally
+        self.markInitialised = markInitialised
+        self.targetPasses = targetPasses
+        self.targetDate = targetDate
+        self.currentPass = currentPass
+        self.resetPasses = resetPasses
     }
 
     enum CodingKeys: String, CodingKey {
         case id, action, cardId, front, back, label, kind, tags, summary, reason, original, serverAdditionsOnly, lint
+        case setTags, addTags, removeTags, lecture, clearLecture, sourcePage, section, sourceDocument, clearSource
+        case starred, flagged, poolTier, courseOrder, insertAfterCardId, insertBeforeCardId, moveBeforeCardId, moveAfterCardId
+        case targetCourseId, targetCourseName, spotRepeatDays, spotRepeatDate, clearSpotRepeat, passClearance
+        case courseId, applyGlobally, markInitialised, targetPasses, targetDate, currentPass, resetPasses
     }
 
     init(from decoder: Decoder) throws {
@@ -79,7 +177,7 @@ struct CardProposal: Codable, Hashable, Identifiable, Sendable {
             action = nil
         }
         let decodedCardId = try? c.decodeIfPresent(String.self, forKey: .cardId)
-        cardId = action == .create ? nil : decodedCardId
+        cardId = (action == .create || action == .deck) ? nil : decodedCardId
         front = try? c.decodeIfPresent(String.self, forKey: .front)
         back = try? c.decodeIfPresent(String.self, forKey: .back)
         label = try? c.decodeIfPresent(String.self, forKey: .label)
@@ -90,10 +188,43 @@ struct CardProposal: Codable, Hashable, Identifiable, Sendable {
         original = try? c.decodeIfPresent(Original.self, forKey: .original)
         serverAdditionsOnly = try? c.decodeIfPresent(Bool.self, forKey: .serverAdditionsOnly)
         lint = (try? c.decodeIfPresent([String].self, forKey: .lint)) ?? []
+        setTags = try? c.decodeIfPresent([String].self, forKey: .setTags)
+        addTags = (try? c.decodeIfPresent([String].self, forKey: .addTags)) ?? []
+        removeTags = (try? c.decodeIfPresent([String].self, forKey: .removeTags)) ?? []
+        lecture = try? c.decodeIfPresent(Int.self, forKey: .lecture)
+        clearLecture = (try? c.decodeIfPresent(Bool.self, forKey: .clearLecture)) ?? false
+        sourcePage = try? c.decodeIfPresent(Int.self, forKey: .sourcePage)
+        section = try? c.decodeIfPresent(String.self, forKey: .section)
+        sourceDocument = try? c.decodeIfPresent(String.self, forKey: .sourceDocument)
+        clearSource = (try? c.decodeIfPresent(Bool.self, forKey: .clearSource)) ?? false
+        starred = try? c.decodeIfPresent(Bool.self, forKey: .starred)
+        flagged = try? c.decodeIfPresent(Bool.self, forKey: .flagged)
+        poolTier = try? c.decodeIfPresent(String.self, forKey: .poolTier)
+        courseOrder = try? c.decodeIfPresent(Int.self, forKey: .courseOrder)
+        insertAfterCardId = try? c.decodeIfPresent(String.self, forKey: .insertAfterCardId)
+        insertBeforeCardId = try? c.decodeIfPresent(String.self, forKey: .insertBeforeCardId)
+        moveBeforeCardId = try? c.decodeIfPresent(String.self, forKey: .moveBeforeCardId)
+        moveAfterCardId = try? c.decodeIfPresent(String.self, forKey: .moveAfterCardId)
+        targetCourseId = try? c.decodeIfPresent(String.self, forKey: .targetCourseId)
+        targetCourseName = try? c.decodeIfPresent(String.self, forKey: .targetCourseName)
+        spotRepeatDays = try? c.decodeIfPresent(Int.self, forKey: .spotRepeatDays)
+        spotRepeatDate = try? c.decodeIfPresent(String.self, forKey: .spotRepeatDate)
+        clearSpotRepeat = (try? c.decodeIfPresent(Bool.self, forKey: .clearSpotRepeat)) ?? false
+        passClearance = try? c.decodeIfPresent(String.self, forKey: .passClearance)
+        courseId = try? c.decodeIfPresent(String.self, forKey: .courseId)
+        applyGlobally = (try? c.decodeIfPresent(Bool.self, forKey: .applyGlobally)) ?? false
+        markInitialised = try? c.decodeIfPresent(Bool.self, forKey: .markInitialised)
+        targetPasses = try? c.decodeIfPresent(Int.self, forKey: .targetPasses)
+        targetDate = try? c.decodeIfPresent(String.self, forKey: .targetDate)
+        currentPass = try? c.decodeIfPresent(Int.self, forKey: .currentPass)
+        resetPasses = (try? c.decodeIfPresent(Bool.self, forKey: .resetPasses)) ?? false
     }
 
     var isNewCard: Bool { action == .create || (action == nil && cardId == nil) }
-    var effectiveAction: Action { isNewCard ? .create : .edit }
+    var effectiveAction: Action {
+        if let action { return action }
+        return cardId == nil ? .create : .edit
+    }
 
     /// Preferred card label/kind string (`kind` if present, otherwise `label`).
     var effectiveLabel: String? {
@@ -118,31 +249,59 @@ struct CardProposal: Codable, Hashable, Identifiable, Sendable {
     /// Decodes the server's proposal object. Tolerant: anything missing is nil.
     static func from(json: JSONValue) -> CardProposal? {
         guard let id = json["id"]?.stringValue else { return nil }
-        func text(_ key: String) -> String? { json[key]?.stringValue }
-        let action: Action? = text("action").flatMap { Action(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
+        func text(_ keys: String...) -> String? {
+            for k in keys {
+                if let s = json[k]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { return s }
+            }
+            return nil
+        }
+        func rawText(_ keys: String...) -> String? {
+            for k in keys {
+                if let s = json[k]?.stringValue { return s }
+            }
+            return nil
+        }
+        func intVal(_ keys: String...) -> Int? {
+            for k in keys {
+                if case .number(let n)? = json[k] { return Int(n) }
+            }
+            return nil
+        }
+        func boolVal(_ keys: String...) -> Bool? {
+            for k in keys {
+                if case .bool(let b)? = json[k] { return b }
+            }
+            return nil
+        }
+        func stringArray(_ keys: String...) -> [String]? {
+            for k in keys {
+                if case .array(let items)? = json[k] {
+                    return items.compactMap { $0.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                }
+            }
+            return nil
+        }
+
+        let action: Action? = text("action").flatMap { Action(rawValue: $0.lowercased()) }
         var original: Original?
         if let o = json["original"], case .object = o { original = Original(front: o["front"]?.stringValue, back: o["back"]?.stringValue) }
-        var serverFlag: Bool?
-        if case .bool(let b)? = json["additionsOnly"] { serverFlag = b }
+        let serverFlag = boolVal("additionsOnly")
         var lint: [String] = []
         if case .array(let items)? = json["lint"] {
             lint = items.compactMap { $0.stringValue ?? $0["message"]?.stringValue ?? $0["text"]?.stringValue }
         }
-        var tags: [String] = []
-        if case .array(let items)? = json["tags"] {
-            tags = items.compactMap { $0.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        }
+        let tags = stringArray("tags") ?? []
         let kind = text("kind")
         let label = text("label")
         let reason = text("reason")
         let summary = text("summary")
-        let rawCardId = text("cardId")
+        let rawCardId = text("cardId", "card_id")
         return CardProposal(
             id: id,
             action: action,
-            cardId: action == .create ? nil : rawCardId,
-            front: text("front"),
-            back: text("back"),
+            cardId: (action == .create || action == .deck) ? nil : rawCardId,
+            front: rawText("front"),
+            back: rawText("back"),
             label: label ?? kind,
             kind: kind ?? label,
             tags: tags,
@@ -150,7 +309,37 @@ struct CardProposal: Codable, Hashable, Identifiable, Sendable {
             reason: reason ?? summary,
             original: original,
             serverAdditionsOnly: serverFlag,
-            lint: lint
+            lint: lint,
+            setTags: stringArray("setTags", "set_tags"),
+            addTags: stringArray("addTags", "add_tags") ?? [],
+            removeTags: stringArray("removeTags", "remove_tags") ?? [],
+            lecture: intVal("lecture", "lecture_number"),
+            clearLecture: boolVal("clearLecture", "clear_lecture") ?? false,
+            sourcePage: intVal("sourcePage", "source_page"),
+            section: text("section"),
+            sourceDocument: text("sourceDocument", "source_document"),
+            clearSource: boolVal("clearSource", "clear_source") ?? false,
+            starred: boolVal("starred"),
+            flagged: boolVal("flagged"),
+            poolTier: text("poolTier", "pool_tier"),
+            courseOrder: intVal("courseOrder", "course_order"),
+            insertAfterCardId: text("insertAfterCardId", "insert_after_card_id"),
+            insertBeforeCardId: text("insertBeforeCardId", "insert_before_card_id"),
+            moveBeforeCardId: text("moveBeforeCardId", "move_before_card_id"),
+            moveAfterCardId: text("moveAfterCardId", "move_after_card_id"),
+            targetCourseId: text("targetCourseId", "target_course_id"),
+            targetCourseName: text("targetCourseName", "target_course_name"),
+            spotRepeatDays: intVal("spotRepeatDays", "spot_repeat_days"),
+            spotRepeatDate: text("spotRepeatDate", "spot_repeat_date"),
+            clearSpotRepeat: boolVal("clearSpotRepeat", "clear_spot_repeat") ?? false,
+            passClearance: text("passClearance", "pass_clearance"),
+            courseId: text("courseId", "course_id"),
+            applyGlobally: boolVal("applyGlobally", "apply_globally") ?? false,
+            markInitialised: boolVal("markInitialised", "mark_initialised"),
+            targetPasses: intVal("targetPasses", "target_passes"),
+            targetDate: text("targetDate", "target_date"),
+            currentPass: intVal("currentPass", "current_pass"),
+            resetPasses: boolVal("resetPasses", "reset_passes") ?? false
         )
     }
 }
@@ -210,12 +399,32 @@ struct ProposalDecision: Codable, Hashable, Sendable {
     var at: Date
     /// When `outcome == .addedAsNew`, the UUID of the newly created card so it can be undone cleanly.
     var createdCardID: UUID?
+    /// v0.34: Complete atomic undo snapshot for 1-tap `undoAIMutations`.
+    var undoSnapshot: AIMutationUndoSnapshot? = nil
 
-    init(proposalId: String, outcome: Outcome, at: Date, createdCardID: UUID? = nil) {
+    init(
+        proposalId: String,
+        outcome: Outcome,
+        at: Date,
+        createdCardID: UUID? = nil,
+        undoSnapshot: AIMutationUndoSnapshot? = nil
+    ) {
         self.proposalId = proposalId
         self.outcome = outcome
         self.at = at
         self.createdCardID = createdCardID
+        self.undoSnapshot = undoSnapshot
+    }
+
+    enum CodingKeys: String, CodingKey { case proposalId, outcome, at, createdCardID, undoSnapshot }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        proposalId = try c.decode(String.self, forKey: .proposalId)
+        outcome = try c.decode(Outcome.self, forKey: .outcome)
+        at = try c.decode(Date.self, forKey: .at)
+        createdCardID = try? c.decodeIfPresent(UUID.self, forKey: .createdCardID)
+        undoSnapshot = try? c.decodeIfPresent(AIMutationUndoSnapshot.self, forKey: .undoSnapshot)
     }
 }
 

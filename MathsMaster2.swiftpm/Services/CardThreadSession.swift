@@ -183,12 +183,16 @@ final class CardThreadSession {
             for name in message.attachments {
                 if let data = await storage?.attachmentData(cardID: threadID, name: name) { attachments.append(.png(data, name: name)) }
             }
+            let now = Date()
+            let enrichedCard = buildEnrichedCardJSON(card, now: now)
+            let deckContext = buildDeckContextJSON(for: card, now: now)
             let body = VPSThreadMessage(
                 courseId: card.courseID.uuidString, cardId: threadID,
                 message: ThreadPrompts.wireText(question: message.text, quote: message.quote,
                                                  hasInk: !attachments.isEmpty && intent != .checkAttempt),
                 intent: intent,
-                card: .object(["id": .string(threadID), "front": .string(card.front), "back": .string(card.back)]),
+                card: enrichedCard,
+                deckContext: deckContext,
                 attachments: attachments)
             try await listen(to: client.sendThreadMessage(threadId: threadID, body), message: message)
         } catch is CancellationError {
@@ -324,46 +328,209 @@ final class CardThreadSession {
         try? await clientProvider().deleteThread(id: threadID)
     }
 
+    // MARK: Live Card & Deck Context (§2.1)
+
+    private func buildEnrichedCardJSON(_ card: Card, now: Date) -> JSONValue {
+        let cfg = cardStore.masteryConfig(for: card.courseID)
+        let ms = cardStore.masteryState(of: card)
+        let fsrsState = cardStore.state(of: card)
+        let spotDue = ms.effectiveSpotDue(for: card, lastReview: fsrsState.lastReview)
+        let courseName = course?.name ?? ""
+        let sourceDocPath: String? = card.source.flatMap { anchor in
+            guard let course else { return nil }
+            let docs = library.documentsByCourse[course.id] ?? []
+            guard let doc = docs.first(where: { $0.id == anchor.documentID }) else { return nil }
+            if let folder = library.courseFolderURL(course), doc.fileURL.path.hasPrefix(folder.path + "/") {
+                return String(doc.fileURL.path.dropFirst(folder.path.count + 1))
+            }
+            return doc.title
+        }
+
+        var obj: [String: JSONValue] = [
+            "id": .string(card.id.uuidString),
+            "courseId": .string(card.courseID.uuidString),
+            "courseName": .string(courseName),
+            "front": .string(card.front),
+            "back": .string(card.back),
+            "label": .string(card.label.rawValue),
+            "isBookwork": .bool(card.isBookwork),
+            "isRider": .bool(card.isRiderOrPractice),
+            "tags": .array(card.tags.map { .string($0) }),
+            "starred": .bool(card.starred),
+            "flagged": .bool(card.flagged),
+            "poolTier": .string(card.effectivePoolTier(courseIsInitialised: cfg.isInitialised).rawValue),
+            "clearedCurrentPass": .bool(ms.clearedThroughPass >= max(1, cfg.currentPass)),
+            "spotRepeatDue": spotDue.map { .string($0.description) } ?? .null
+        ]
+        if let order = card.courseOrder { obj["courseOrder"] = .number(Double(order)) }
+        if let lec = card.lecture { obj["lecture"] = .number(Double(lec)) }
+        if let page = card.sourcePage { obj["sourcePage"] = .number(Double(page)) }
+        if let sec = card.section { obj["section"] = .string(sec) }
+        if let docPath = sourceDocPath { obj["sourceDocument"] = .string(docPath) }
+        return .object(obj)
+    }
+
+    private func buildDeckContextJSON(for card: Card, now: Date) -> JSONValue {
+        let today = StudyDay.day(of: now)
+        let summary = cardStore.courseMasterySummary(for: card.courseID, now: now)
+        let courseName = course?.name ?? ""
+        let courseObj: JSONValue = .object([
+            "id": .string(card.courseID.uuidString),
+            "name": .string(courseName),
+            "phase": .string(summary.isInitialised ? "active" : "initialising"),
+            "currentPass": .number(Double(summary.currentPass)),
+            "targetPasses": .number(Double(summary.targetPasses)),
+            "targetDate": .string(summary.targetDate.description),
+            "mainPoolCount": .number(Double(summary.mainPoolCount)),
+            "clearedInPassCount": .number(Double(summary.clearedInPassCount)),
+            "fullCourseOnlyCount": .number(Double(summary.fullCourseOnlyCount)),
+            "uninitialisedCount": .number(Double(summary.uninitialisedCount)),
+            "dailyPace": .number(Double(summary.dailyPassTarget))
+        ])
+
+        let otherCourses: [JSONValue] = library.manifest.courses
+            .filter { $0.id != card.courseID && !$0.archived }
+            .map { .object(["id": .string($0.id.uuidString), "name": .string($0.name)]) }
+
+        var docPaths: [JSONValue] = []
+        if let course {
+            let folder = library.courseFolderURL(course)
+            for doc in (library.documentsByCourse[course.id] ?? []).prefix(40) {
+                let rel: String
+                if let folder, doc.fileURL.path.hasPrefix(folder.path + "/") {
+                    rel = String(doc.fileURL.path.dropFirst(folder.path.count + 1))
+                } else {
+                    rel = doc.title
+                }
+                docPaths.append(.string(rel))
+            }
+        }
+
+        let isInit = summary.isInitialised
+        let outline: [JSONValue] = CourseOrder.sorted(cardStore.cards(in: card.courseID))
+            .prefix(1200)
+            .map { c in
+                let flatFront = c.front.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+                var item: [String: JSONValue] = [
+                    "id": .string(c.id.uuidString),
+                    "label": .string(c.label.rawValue),
+                    "pool": .string(c.effectivePoolTier(courseIsInitialised: isInit).rawValue),
+                    "starred": .bool(c.starred),
+                    "front": .string(String(flatFront.prefix(110)))
+                ]
+                if let order = c.courseOrder { item["order"] = .number(Double(order)) }
+                if let lec = c.lecture { item["lecture"] = .number(Double(lec)) }
+                return .object(item)
+            }
+
+        return .object([
+            "today": .string(today.description),
+            "course": courseObj,
+            "otherCourses": .array(otherCourses),
+            "documents": .array(docPaths),
+            "deckOutline": .array(outline)
+        ])
+    }
+
     // MARK: Proposals
 
     func decision(for proposal: CardProposal) -> ProposalDecision? { state.decisions[proposal.id] }
 
-    func assessment(of proposal: CardProposal) -> ProposalAssessment {
-        ProposalPolicy.assess(proposal, against: proposal.isNewCard ? nil : card)
+    func message(id: String) -> ThreadMessage? {
+        state.messages.first(where: { $0.id == id })
     }
 
-    /// Applies an edit (never a destructive one unless `confirmed`). Returns false when it was refused.
+    func mutationContext(now: Date = Date()) -> AIMutationContext {
+        cardStore.makeAIMutationContext(library: library, defaultCourseID: card?.courseID, now: now)
+    }
+
+    func report(for proposal: CardProposal) -> AIMutationItemReport {
+        let m = AIMutationEngine.normalize(proposal: proposal, defaultCardID: cardID, defaultCourseID: card?.courseID)
+        return AIMutationEngine.describe(m, context: mutationContext())
+    }
+
+    func assessment(of proposal: CardProposal) -> ProposalAssessment {
+        let target: Card?
+        if proposal.isNewCard || proposal.effectiveAction == .deck {
+            target = nil
+        } else if let cidStr = proposal.cardId, let cid = UUID(uuidString: cidStr) {
+            target = cardStore.card(id: cid) ?? card
+        } else {
+            target = card
+        }
+        return ProposalPolicy.assess(proposal, against: target)
+    }
+
+    /// Applies any proposal (`edit`, `create`, `delete`, `deck`) via `AIMutationEngine`.
+    /// Only refuses when `confirmed == false` AND `CardText.lint` detects format errors.
     @discardableResult
     func apply(_ proposal: CardProposal, confirmed: Bool) async -> Bool {
-        guard let card, var updated = ProposalPolicy.apply(proposal, to: card, confirmed: confirmed) else { return false }
-        if !updated.revisions.isEmpty {
-            updated.revisions[updated.revisions.count - 1].note = ProposalPolicy.revisionNote(for: proposal)
-        }
-        await cardStore.save(updated)
-        await record(.applied, for: proposal)
+        let m = AIMutationEngine.normalize(proposal: proposal, defaultCardID: cardID, defaultCourseID: card?.courseID)
+        let rep = AIMutationEngine.describe(m, context: mutationContext())
+        guard rep.hasEffectiveChanges else { return false }
+        if rep.needsLintConfirmation && !confirmed { return false }
+        let batch = AIMutationBatch(mutations: [m], summary: proposal.effectiveReason, sourceThreadID: threadID)
+        let res = await cardStore.applyAIMutations(batch, library: library, defaultCourseID: card?.courseID)
+        guard res.appliedCount > 0 else { return false }
+        let outcome: ProposalDecision.Outcome = proposal.effectiveAction == .create ? .addedAsNew : .applied
+        await record(outcome, for: proposal, createdCardID: res.createdCardIDs.first, undoSnapshot: res.undoSnapshot)
         return true
     }
 
     func addAsNewCard(_ proposal: CardProposal) async {
-        guard let card, let new = ProposalPolicy.newCard(from: proposal, courseID: card.courseID, threadID: threadID) else { return }
-        await cardStore.save(new)
-        await record(.addedAsNew, for: proposal, createdCardID: new.id)
+        _ = await apply(proposal, confirmed: true)
+    }
+
+    /// Applies all undecided proposals in a single assistant message atomically (1-tap "Apply all N changes").
+    @discardableResult
+    func applyAll(inMessageID messageID: String, confirmed: Bool) async -> Bool {
+        guard let msg = message(id: messageID) else { return false }
+        let undecided = msg.proposals.filter { state.decisions[$0.id] == nil }
+        guard !undecided.isEmpty else { return false }
+        let batch = AIMutationEngine.normalize(proposals: undecided, defaultCardID: cardID, defaultCourseID: card?.courseID, threadID: threadID)
+        let rep = AIMutationEngine.describe(batch, context: mutationContext())
+        guard rep.applicableCount > 0 else { return false }
+        if rep.hasLintProblems && !confirmed { return false }
+        let res = await cardStore.applyAIMutations(batch, library: library, defaultCourseID: card?.courseID)
+        guard res.appliedCount > 0 else { return false }
+        // Attach the full batch undo snapshot to the first proposal and record decisions for all of them.
+        for (i, p) in undecided.enumerated() {
+            let outcome: ProposalDecision.Outcome = p.effectiveAction == .create ? .addedAsNew : .applied
+            await record(
+                outcome,
+                for: p,
+                createdCardID: p.effectiveAction == .create ? res.createdCardIDs.first : nil,
+                undoSnapshot: i == 0 ? res.undoSnapshot : nil
+            )
+        }
+        return true
     }
 
     func dismiss(_ proposal: CardProposal) async {
         await record(.dismissed, for: proposal)
     }
 
-    /// Puts the card back to how it was before Claude's applied change (matching the exact proposal revision).
+    /// Atomically reverses an applied proposal (restoring exact wording, metadata, order, pool, trash, deck config, and review log).
     func undoApplied(_ proposal: CardProposal) async {
+        if let snapshot = state.decisions[proposal.id]?.undoSnapshot, !snapshot.isEmpty {
+            await cardStore.undoAIMutations(snapshot)
+            await record(.dismissed, for: proposal)
+            return
+        }
+        // Fallback for older v0.33 thread logs without a snapshot.
         guard var card, let revision = ProposalPolicy.revision(for: proposal, in: card.revisions) else { return }
         card.edit(front: revision.front, back: revision.back, by: .you, note: "Undid proposal \(proposal.id)")
         await cardStore.save(card)
         await record(.dismissed, for: proposal)
     }
 
-    /// Undoes an added new card (soft-deletes it from the deck and marks the proposal dismissed).
+    /// Undoes an added new card (atomically via snapshot or soft-delete fallback).
     func undoAddedCard(_ proposal: CardProposal) async {
+        if let snapshot = state.decisions[proposal.id]?.undoSnapshot, !snapshot.isEmpty {
+            await cardStore.undoAIMutations(snapshot)
+            await record(.dismissed, for: proposal)
+            return
+        }
         if let createdID = state.decisions[proposal.id]?.createdCardID,
            let created = cardStore.card(id: createdID) {
             await cardStore.delete(created)
@@ -371,8 +538,19 @@ final class CardThreadSession {
         await record(.dismissed, for: proposal)
     }
 
-    private func record(_ outcome: ProposalDecision.Outcome, for proposal: CardProposal, createdCardID: UUID? = nil) async {
-        let decision = ProposalDecision(proposalId: proposal.id, outcome: outcome, at: Date(), createdCardID: createdCardID)
+    private func record(
+        _ outcome: ProposalDecision.Outcome,
+        for proposal: CardProposal,
+        createdCardID: UUID? = nil,
+        undoSnapshot: AIMutationUndoSnapshot? = nil
+    ) async {
+        let decision = ProposalDecision(
+            proposalId: proposal.id,
+            outcome: outcome,
+            at: Date(),
+            createdCardID: createdCardID,
+            undoSnapshot: undoSnapshot
+        )
         state.decisions[proposal.id] = decision
         await storage?.append(.decision(decision), cardID: threadID)
     }

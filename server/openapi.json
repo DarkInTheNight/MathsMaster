@@ -1221,7 +1221,7 @@
     "tags": [
      "study"
     ],
-    "summary": "Antigravity deck & schedule assistant: reply plus proposed new cards, edits and schedule changes (never applied server-side)",
+    "summary": "Antigravity deck & schedule assistant: reply plus proposed new cards, edits, reorders, deletes, deck goals and schedule changes (never applied server-side)",
     "operationId": "cards_deck_chat_v1_cards_deck_chat_post",
     "parameters": [
      {
@@ -2984,6 +2984,98 @@
        }
       ],
       "title": "Course Order"
+     },
+     "pool_tier": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 40
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Pool Tier"
+     },
+     "starred": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Starred"
+     },
+     "flagged": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Flagged"
+     },
+     "label": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 40
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Label"
+     },
+     "source_page": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Source Page"
+     },
+     "section": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 200
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Section"
+     },
+     "cleared_current_pass": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Cleared Current Pass"
+     },
+     "spot_repeat_due": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 40
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Spot Repeat Due"
      }
     },
     "type": "object",
@@ -3036,6 +3128,31 @@
       "maxLength": 40,
       "title": "Today",
       "description": "ISO date YYYY-MM-DD"
+     },
+     "mastery_context": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/DeckMasteryContextIn"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "other_courses": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/DeckCourseRefIn"
+        },
+        "type": "array",
+        "maxItems": 60
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Other Courses"
      }
     },
     "type": "object",
@@ -3044,6 +3161,28 @@
      "today"
     ],
     "title": "DeckChatIn"
+   },
+   "DeckCourseRefIn": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Id"
+     },
+     "name": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Name"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "name"
+    ],
+    "title": "DeckCourseRefIn"
    },
    "DeckEventIn": {
     "properties": {
@@ -3070,6 +3209,67 @@
      "date"
     ],
     "title": "DeckEventIn"
+   },
+   "DeckMasteryContextIn": {
+    "properties": {
+     "phase": {
+      "type": "string",
+      "maxLength": 40,
+      "title": "Phase",
+      "default": "initialising"
+     },
+     "current_pass": {
+      "type": "integer",
+      "minimum": 1.0,
+      "title": "Current Pass",
+      "default": 1
+     },
+     "target_passes": {
+      "type": "integer",
+      "maximum": 20.0,
+      "minimum": 1.0,
+      "title": "Target Passes",
+      "default": 3
+     },
+     "target_date": {
+      "type": "string",
+      "maxLength": 40,
+      "title": "Target Date",
+      "default": ""
+     },
+     "main_pool_count": {
+      "type": "integer",
+      "minimum": 0.0,
+      "title": "Main Pool Count",
+      "default": 0
+     },
+     "cleared_in_pass_count": {
+      "type": "integer",
+      "minimum": 0.0,
+      "title": "Cleared In Pass Count",
+      "default": 0
+     },
+     "full_course_only_count": {
+      "type": "integer",
+      "minimum": 0.0,
+      "title": "Full Course Only Count",
+      "default": 0
+     },
+     "uninitialised_count": {
+      "type": "integer",
+      "minimum": 0.0,
+      "title": "Uninitialised Count",
+      "default": 0
+     },
+     "daily_pace": {
+      "type": "integer",
+      "minimum": 0.0,
+      "title": "Daily Pace",
+      "default": 0
+     }
+    },
+    "type": "object",
+    "title": "DeckMasteryContextIn"
    },
    "DeckMessageIn": {
     "properties": {
@@ -4242,6 +4442,19 @@
         "type": "null"
        }
       ]
+     },
+     "deckContext": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Deckcontext",
+      "description": "Optional compact live deck context (today, course mastery summary, otherCourses, documents, deckOutline)"
      },
      "attachments": {
       "items": {

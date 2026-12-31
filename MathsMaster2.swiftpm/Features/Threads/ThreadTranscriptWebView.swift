@@ -7,6 +7,7 @@ import WebKit
 struct ThreadTranscriptWebView: UIViewRepresentable {
     enum Action: Equatable {
         case apply(proposalId: String)
+        case applyAll(messageId: String)
         case addCard(proposalId: String)
         case dismiss(proposalId: String)
         case undoApplied(proposalId: String)
@@ -109,8 +110,10 @@ struct ThreadTranscriptWebView: UIViewRepresentable {
                   let dict = message.body as? [String: Any],
                   let type = dict["type"] as? String else { return }
             let proposalId = dict["proposalId"] as? String ?? ""
+            let messageId = dict["messageId"] as? String ?? ""
             switch type {
             case "apply": onAction(.apply(proposalId: proposalId))
+            case "applyAll": onAction(.applyAll(messageId: messageId))
             case "addCard": onAction(.addCard(proposalId: proposalId))
             case "dismiss": onAction(.dismiss(proposalId: proposalId))
             case "undoApplied": onAction(.undoApplied(proposalId: proposalId))

@@ -13,14 +13,16 @@ struct ProposalView: View {
     @State private var refused = false
 
     var body: some View {
+        let report = session.report(for: proposal)
         let assessment = session.assessment(of: proposal)
         let decision = session.decision(for: proposal)
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Label(assessment.isNewCard ? "Suggested new card" : "Suggested change", systemImage: "pencil.and.outline")
+                Label(report.header, systemImage: proposal.effectiveAction == .delete ? "trash" : "pencil.and.outline")
                     .font(.subheadline.weight(.semibold))
+                    .lineLimit(2)
                 Spacer()
-                badge(assessment)
+                badge(assessment, report: report)
             }
             if let summary = proposal.effectiveReason {
                 if RichMathHTML.containsRichContent(summary) {
@@ -29,61 +31,50 @@ struct ProposalView: View {
                     Text(summary).font(.callout)
                 }
             }
-            if !proposal.tags.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(proposal.tags, id: \.self) { tag in
-                            Text("#\(tag)")
+            if !report.fieldChanges.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(report.fieldChanges.enumerated()), id: \.offset) { _, ch in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(ch.field).font(.caption.weight(.semibold)).foregroundStyle(Theme.ink2).frame(width: 96, alignment: .leading)
+                            Text("\(ch.before) → \(ch.after)")
                                 .font(.caption)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Theme.surface2, in: Capsule())
-                                .foregroundStyle(Theme.ink2)
+                                .foregroundStyle(ch.tone == .destructive ? Theme.again : Theme.ink)
                         }
                     }
                 }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.surface2, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
-            if assessment.cardChangedSinceProposal && decision == nil {
+            if report.cardChangedSinceProposal && decision == nil {
                 note("You edited this card after Antigravity looked at it, so the diff below is against your current text.", systemImage: "info.circle", colour: Theme.hard)
             }
-            ForEach(assessment.lintProblems, id: \.self) { note("Format: \($0)", systemImage: "exclamationmark.triangle", colour: Theme.hard) }
+            ForEach(report.lintProblems, id: \.self) { note("Format: \($0)", systemImage: "exclamationmark.triangle", colour: Theme.hard) }
             ForEach(proposal.lint, id: \.self) { note("Antigravity's own check: \($0)", systemImage: "exclamationmark.triangle", colour: Theme.hard) }
             if assessment.isNewCard { newCardBody } else { diffBody(assessment) }
-            if let decision { decided(decision) } else { actions(assessment) }
+            if let decision { decided(decision) } else { actions(assessment, report: report) }
         }
         .padding(14)
         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(borderColour(assessment, decision), lineWidth: 1.5))
-        .confirmationDialog(confirmTitle(assessment), isPresented: $confirming, titleVisibility: .visible) {
-            Button(assessment.isDestructive ? "Replace my wording" : "Apply anyway", role: assessment.isDestructive ? .destructive : nil) {
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(borderColour(report, decision), lineWidth: 1.5))
+        .confirmationDialog("Apply a change that has format warnings?", isPresented: $confirming, titleVisibility: .visible) {
+            Button("Apply anyway") {
                 Task { await session.apply(proposal, confirmed: true) }
             }
             Button("Keep talking", role: .cancel) { onKeepTalking() }
         } message: {
-            Text(assessment.isDestructive
-                 ? "This removes or rewrites \(assessment.removedCount) characters of what's on the card now. The old wording is kept in the card's revisions."
-                 : "The new text doesn't follow the card format (see the warnings). The old wording is kept in the card's revisions.")
+            Text("The new text doesn't follow the card format (see the warnings). You can Undo with 1 tap.")
         }
     }
 
     // MARK: Pieces
 
-    private func badge(_ a: ProposalAssessment) -> some View {
-        Group {
-            if a.isNewCard {
-                let kindLabel = proposal.effectiveLabel.flatMap { CardLabel(rawValue: $0.lowercased())?.displayName } ?? "New card"
-                Label(kindLabel, systemImage: "plus.circle").foregroundStyle(Theme.accent)
-            } else if !a.hasChanges {
-                Label("No change", systemImage: "equal.circle").foregroundStyle(Theme.ink2)
-            } else if a.isAdditionsOnly {
-                Label("Additions only", systemImage: "checkmark.seal.fill").foregroundStyle(Theme.good)
-            } else {
-                Label("Rewrites your wording", systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.hard)
-            }
-        }
-        .font(.caption.weight(.semibold))
-        .padding(.horizontal, 8).padding(.vertical, 4)
-        .background(Theme.surface2, in: Capsule())
+    private func badge(_ a: ProposalAssessment, report: AIMutationItemReport) -> some View {
+        Text(report.actionBadge)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(proposal.effectiveAction == .delete ? Theme.again : (report.needsLintConfirmation ? Theme.hard : Theme.accent))
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(Theme.surface2, in: Capsule())
     }
 
     private func note(_ text: String, systemImage: String, colour: Color) -> some View {
@@ -144,17 +135,22 @@ struct ProposalView: View {
     }
 
     @ViewBuilder
-    private func actions(_ a: ProposalAssessment) -> some View {
+    private func actions(_ a: ProposalAssessment, report: AIMutationItemReport) -> some View {
         HStack(spacing: 10) {
-            if a.isNewCard {
-                Button { Task { await session.addAsNewCard(proposal) } } label: { Label("Add card", systemImage: "plus") }
-                    .buttonStyle(.borderedProminent)
-            } else if a.hasChanges {
+            if proposal.effectiveAction == .create {
                 Button {
-                    if a.needsConfirmation { confirming = true } else { Task { refused = !(await session.apply(proposal, confirmed: false)) } }
-                } label: { Label(a.needsConfirmation ? "Apply…" : "Apply", systemImage: "checkmark") }
+                    if report.needsLintConfirmation { confirming = true } else { Task { await session.addAsNewCard(proposal) } }
+                } label: { Label("Add card", systemImage: "plus") }
                     .buttonStyle(.borderedProminent)
-                    .tint(a.needsConfirmation ? Theme.hard : Theme.accent)
+            } else if report.hasEffectiveChanges {
+                Button {
+                    if report.needsLintConfirmation { confirming = true } else { Task { refused = !(await session.apply(proposal, confirmed: false)) } }
+                } label: {
+                    Label(proposal.effectiveAction == .delete ? "Move to Trash" : (report.needsLintConfirmation ? "Apply…" : "Apply"),
+                          systemImage: proposal.effectiveAction == .delete ? "trash" : "checkmark")
+                }
+                    .buttonStyle(.borderedProminent)
+                    .tint(proposal.effectiveAction == .delete ? Theme.again : (report.needsLintConfirmation ? Theme.hard : Theme.accent))
             }
             Button("Keep talking") { onKeepTalking() }.buttonStyle(.bordered)
             Spacer()
@@ -168,13 +164,13 @@ struct ProposalView: View {
         HStack {
             switch d.outcome {
             case .applied:
-                Label("Applied to the card", systemImage: "checkmark.circle.fill").foregroundStyle(Theme.good)
+                Label("Applied", systemImage: "checkmark.circle.fill").foregroundStyle(Theme.good)
                 Spacer()
                 Button("Undo") { Task { await session.undoApplied(proposal) } }.buttonStyle(.bordered)
             case .addedAsNew:
                 Label("Added to your cards", systemImage: "checkmark.circle.fill").foregroundStyle(Theme.good)
                 Spacer()
-                if d.createdCardID != nil {
+                if d.createdCardID != nil || d.undoSnapshot != nil {
                     Button("Undo") { Task { await session.undoAddedCard(proposal) } }.buttonStyle(.bordered)
                 }
             case .dismissed:
@@ -185,12 +181,9 @@ struct ProposalView: View {
         .font(.subheadline)
     }
 
-    private func confirmTitle(_ a: ProposalAssessment) -> String {
-        a.isDestructive ? "This replaces wording on your card" : "Apply a change that breaks the card format?"
-    }
-
-    private func borderColour(_ a: ProposalAssessment, _ d: ProposalDecision?) -> Color {
+    private func borderColour(_ report: AIMutationItemReport, _ d: ProposalDecision?) -> Color {
         if d != nil { return Theme.line }
-        return a.needsConfirmation ? Theme.hard.opacity(0.7) : Theme.accent.opacity(0.5)
+        if proposal.effectiveAction == .delete { return Theme.again.opacity(0.65) }
+        return report.needsLintConfirmation ? Theme.hard.opacity(0.7) : Theme.accent.opacity(0.5)
     }
 }

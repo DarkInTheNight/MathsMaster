@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// Course-level (or global, `course == nil`) "Chat with Antigravity": a deck manager and natural-language scheduler.
-/// Antigravity can only PROPOSE: new cards, edits to existing cards and schedule changes come back as previews that
-/// need a tap to apply, and nothing ever deletes a card or rewrites review history.
+/// Course-level (or global, `course == nil`) "Chat with Antigravity": unified AI deck manager & Exam Mastery scheduler.
+/// Every proposed change (content, metadata, tags, lecture/source, star, create/split, delete/trash, cross-course move,
+/// reorder, pool tier, spot-repeat/pass clearance, and deck goals) is normalized into `AIMutationBatch`, displayed with
+/// deterministic field-by-field `Before → After` summaries, applied in 1 tap, and 100% reversible with 1-tap `Undo`.
 struct DeckChatSheet: View {
     let course: Course?
 
@@ -24,10 +25,10 @@ struct DeckChatSheet: View {
     @State private var errorMessage: String?
 
     private let suggestions = [
-        "Schedule the cards from Lectures 13–14 twice before my next supervision",
-        "Pause all cards from last term",
-        "Add a card for the most important theorem we haven't covered",
-        "Tidy up cards with unclear fronts",
+        "Initialise this deck: keep starred & riders in Main Pool, move #1–#15 to Full-course only",
+        "Set target to 3 passes by April 15",
+        "Spot-repeat the cards from Lectures 13–14 tomorrow",
+        "Split any overly dense card into two and tidy up unclear fronts",
     ]
 
     private var title: String { course.map { "\($0.name) · Antigravity" } ?? "Chat with Antigravity" }
@@ -72,7 +73,7 @@ struct DeckChatSheet: View {
     private var intro: some View {
         Panel {
             VStack(alignment: .leading, spacing: 10) {
-                Label("Ask Antigravity to add cards, tidy existing ones, or plan your revision. Every change is shown as a preview first; nothing happens until you tap Apply.", systemImage: "sparkles")
+                Label("Ask Antigravity to edit cards, split or reorder them, manage Main Pool vs Full-course only, schedule spot-repeats, or configure Exam Mastery goals. Every change is shown Before → After and is 1-tap reversible.", systemImage: "sparkles")
                     .font(.subheadline).foregroundStyle(Theme.ink2)
                 ForEach(suggestions, id: \.self) { s in
                     Button { input = s } label: {
@@ -127,21 +128,9 @@ struct DeckChatSheet: View {
                     }
                 }
                 if let r = turn.response {
-                    if !r.proposedNewCards.isEmpty {
-                        ProposedCardsPanel(
-                            proposals: r.proposedNewCards.map { VPSProposedCard(front: $0.front, back: $0.back, tags: $0.tags, courseOrder: $0.courseOrder, insertAfterCardID: $0.insertAfterCardID) },
-                            defaultCourseID: course?.id, sourceTag: nil,
-                            lectures: r.proposedNewCards.map { $0.lectureNumber }, countedButton: true
-                        )
-                    }
-                    if !r.proposedEdits.isEmpty {
-                        EditsProposalView(edits: r.proposedEdits)
-                    }
-                    if let reorder = r.proposedReorder {
-                        ReorderProposalView(reorder: reorder)
-                    }
-                    if let schedule = r.proposedSchedule {
-                        ScheduleProposalView(schedule: schedule)
+                    let batch = AIMutationEngine.normalize(deckResponse: r, defaultCourseID: course?.id)
+                    if !batch.isEmpty {
+                        UnifiedDeckProposalView(batch: batch, defaultCourseID: course?.id)
                     }
                 }
             }
@@ -163,12 +152,25 @@ struct DeckChatSheet: View {
             let now = Date()
             let scoped = store.cards(in: course?.id)
             let events = scheduleStore.events.filter { course == nil || $0.courseID == nil || $0.courseID == course?.id }
+            var configs: [UUID: CourseMasteryConfig] = [:]
+            for c in library.manifest.courses {
+                configs[c.id] = store.masteryConfig(for: c.id)
+            }
+            let masteryCtx: VPSDeckMasteryContext? = course.map {
+                DeckAssistant.masteryContext(from: store.courseMasterySummary(for: $0.id, now: now))
+            }
+            let otherCourses: [VPSDeckCourseRef] = library.manifest.courses
+                .filter { $0.id != course?.id && !$0.archived }
+                .map { VPSDeckCourseRef(id: $0.id.uuidString, name: $0.name) }
+
             let request = VPSDeckChatRequest(
                 courseName: course?.name,
                 messages: turns.suffix(20).map { VPSDeckChatMessage(role: $0.role, content: $0.content) },
-                cards: DeckAssistant.chatCards(scoped, states: store.states),
+                cards: DeckAssistant.chatCards(scoped, states: store.states, masteryStates: store.masteryStates, masteryConfigs: configs),
                 upcomingEvents: DeckAssistant.chatEvents(events, from: now),
-                today: CalendarDate(now).description
+                today: StudyDay.day(of: now).description,
+                masteryContext: masteryCtx,
+                otherCourses: otherCourses.isEmpty ? nil : otherCourses
             )
             let response = try await client.deckChat(request)
             turns.append(Turn(role: "assistant", content: response.reply, response: response))
@@ -178,249 +180,224 @@ struct DeckChatSheet: View {
     }
 }
 
-// MARK: Edits preview
+// MARK: Unified Deck Proposal Preview (1-tap Apply all + 1-tap Undo)
 
-private struct EditsProposalView: View {
-    let edits: [VPSProposedEdit]
+private struct UnifiedDeckProposalView: View {
+    let batch: AIMutationBatch
+    let defaultCourseID: UUID?
+
     @Environment(CardStore.self) private var store
-    @State private var skipped: Set<Int> = []
-    @State private var expanded: Set<Int> = []
-    @State private var applied: Int?
+    @Environment(LibraryStore.self) private var library
+
+    @State private var skippedIDs: Set<String> = []
+    @State private var expandedIDs: Set<String> = []
+    @State private var appliedCount: Int?
+    @State private var undoSnapshot: AIMutationUndoSnapshot?
+    @State private var undone = false
     @State private var isApplying = false
+    @State private var confirmingLint = false
 
-    private var chosen: [VPSProposedEdit] { edits.enumerated().filter { !skipped.contains($0.offset) }.map(\.element) }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("Edit \(edits.count) existing card\(edits.count == 1 ? "" : "s")", systemImage: "pencil.and.list.clipboard")
-                .font(.subheadline.weight(.semibold))
-            Text("Review history is kept; the old wording is saved as a revision.").font(.caption).foregroundStyle(Theme.ink2)
-            ForEach(Array(edits.enumerated()), id: \.offset) { i, edit in
-                HStack(alignment: .top, spacing: 10) {
-                    Button {
-                        if skipped.contains(i) { skipped.remove(i) } else { skipped.insert(i) }
-                    } label: {
-                        Image(systemName: skipped.contains(i) ? "circle" : "checkmark.circle.fill")
-                            .font(.title3).foregroundStyle(skipped.contains(i) ? Theme.ink2 : Theme.accent)
-                    }
-                    .buttonStyle(.plain)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Button {
-                            if expanded.contains(i) { expanded.remove(i) } else { expanded.insert(i) }
-                        } label: {
-                            HStack {
-                                Text(edit.reason.isEmpty ? "Edit" : edit.reason).font(.subheadline).multilineTextAlignment(.leading)
-                                Spacer()
-                                Image(systemName: expanded.contains(i) ? "chevron.up" : "chevron.down").font(.caption)
-                            }
-                            .foregroundStyle(Theme.ink)
-                        }
-                        .buttonStyle(.plain)
-                        if expanded.contains(i) {
-                            RichMathView(content: Self.combinedDiffHTML(edit), mode: .cardHTML, style: .chat, fontSize: 14, minHeight: 40)
-                                .padding(10)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Theme.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        }
-                    }
-                    .opacity(skipped.contains(i) ? 0.5 : 1)
-                }
-            }
-            if let applied {
-                Label("Applied \(applied) edit\(applied == 1 ? "" : "s")", systemImage: "checkmark.seal.fill")
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.good)
-            } else {
-                Button {
-                    guard !isApplying else { return }
-                    isApplying = true
-                    let toApply = chosen
-                    Task {
-                        defer { isApplying = false }
-                        applied = await store.applyDeckEdits(toApply)
-                    }
-                } label: {
-                    Label("Apply \(chosen.count) Edit\(chosen.count == 1 ? "" : "s")", systemImage: "checkmark.circle.fill").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(chosen.isEmpty || isApplying)
-            }
-        }
-        .padding(14)
-        .background(Theme.accentSoft.opacity(0.6), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    private var report: AIMutationReport {
+        store.describeAIMutations(batch, library: library, defaultCourseID: defaultCourseID)
     }
 
-    /// Combines Before + After (front & back) into a single `WKWebView` instead of spawning 4 separate WebViews per edit.
-    private static func combinedDiffHTML(_ edit: VPSProposedEdit) -> String {
-        func section(_ title: String, color: String, front: String, back: String) -> String {
-            var parts: [String] = ["<div style=\"font-size:11px;font-weight:700;letter-spacing:0.04em;color:\(color);margin-bottom:4px;\">\(title)</div>"]
-            if !front.isEmpty { parts.append("<div><b>\(front)</b></div>") }
-            if !back.isEmpty { parts.append("<div style=\"margin-top:4px;font-size:0.93em;\">\(back)</div>") }
-            return "<div>\(parts.joined())</div>"
-        }
-        return section("BEFORE", color: "#CC3D3D", front: edit.oldFront, back: edit.oldBack)
-            + "<hr>"
-            + section("AFTER", color: "#2E8B57", front: edit.newFront, back: edit.newBack)
+    private var selectedItems: [AIMutationItemReport] {
+        report.items.filter { $0.hasEffectiveChanges && !skippedIDs.contains($0.id) }
     }
-}
 
-// MARK: Reorder preview (v0.31)
-
-private struct ReorderProposalView: View {
-    let reorder: VPSProposedReorder
-    @Environment(CardStore.self) private var store
-    @State private var skipped: Set<Int> = []
-    @State private var outcome: String?
-    @State private var isApplying = false
-
-    private func card(_ id: String) -> Card? {
-        store.cards(in: nil).first { $0.id.uuidString.lowercased() == id.lowercased() }
-    }
-    /// Only moves that point at a real card are shown and applied.
-    private var rows: [(index: Int, move: VPSProposedCardMove, card: Card)] {
-        reorder.moves.enumerated().compactMap { i, m in card(m.cardID).map { (i, m, $0) } }
-    }
-    private var chosen: [VPSProposedCardMove] { rows.filter { !skipped.contains($0.index) }.map(\.move) }
-
-    private static func preview(_ front: String) -> String {
-        let flat = front.replacingOccurrences(of: "\n", with: " ")
-        return flat.count > 70 ? String(flat.prefix(70)) + "…" : flat
+    private var selectedBatch: AIMutationBatch {
+        AIMutationBatch(mutations: selectedItems.map(\.mutation), summary: batch.summary, sourceThreadID: batch.sourceThreadID)
     }
 
     var body: some View {
+        let rep = report
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: "arrow.up.arrow.down.circle").foregroundStyle(Theme.accent)
-                Text(reorder.summary.isEmpty ? "Reorder cards" : reorder.summary).font(.subheadline.weight(.semibold))
+                Image(systemName: "wand.and.stars").foregroundStyle(Theme.accent)
+                Text(batch.summary ?? "Proposed changes (\(rep.items.count))")
+                    .font(.subheadline.weight(.semibold))
                 Spacer()
-                Button(skipped.isEmpty ? "Deselect all" : "Select all") {
-                    skipped = skipped.isEmpty ? Set(rows.map(\.index)) : []
-                }
-                .font(.caption.weight(.semibold))
-            }
-            ForEach(rows, id: \.index) { row in
-                HStack(alignment: .top, spacing: 10) {
-                    Button {
-                        if skipped.contains(row.index) { skipped.remove(row.index) } else { skipped.insert(row.index) }
-                    } label: {
-                        Image(systemName: skipped.contains(row.index) ? "circle" : "checkmark.circle.fill")
-                            .foregroundStyle(skipped.contains(row.index) ? Theme.ink2 : Theme.accent)
+                if rep.items.count > 1 && appliedCount == nil {
+                    Button(skippedIDs.isEmpty ? "Deselect all" : "Select all") {
+                        skippedIDs = skippedIDs.isEmpty ? Set(rep.items.map(\.id)) : []
                     }
-                    .buttonStyle(.plain)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(row.card.courseOrder.map { "#\($0)" } ?? "—") → #\(row.move.courseOrder) · \(Self.preview(row.card.front))")
-                            .font(.caption.weight(.semibold)).lineLimit(2)
-                        if !row.move.reason.isEmpty {
-                            Text(row.move.reason).font(.caption2).foregroundStyle(Theme.ink2)
+                    .font(.caption.weight(.semibold))
+                }
+            }
+
+            ForEach(rep.items) { item in
+                itemRow(item)
+            }
+
+            if let count = appliedCount {
+                HStack {
+                    if undone {
+                        Label("Undone — deck restored to prior state", systemImage: "arrow.uturn.backward.circle.fill")
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink2)
+                    } else {
+                        Label("Applied \(count) change\(count == 1 ? "" : "s")", systemImage: "checkmark.seal.fill")
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.good)
+                        Spacer()
+                        if let snap = undoSnapshot, !snap.isEmpty {
+                            Button("Undo") {
+                                guard !isApplying else { return }
+                                isApplying = true
+                                Task {
+                                    defer { isApplying = false }
+                                    await store.undoAIMutations(snap)
+                                    undone = true
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(isApplying)
                         }
                     }
-                    Spacer(minLength: 0)
                 }
-                .padding(8)
-                .background(Theme.background, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .opacity(skipped.contains(row.index) ? 0.5 : 1)
-            }
-            Text("Only card numbers change; wording and review history stay exactly as they are. The rest of the deck renumbers 1…N.")
-                .font(.caption).foregroundStyle(Theme.ink2)
-            if let outcome {
-                Label(outcome, systemImage: "checkmark.seal.fill").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.good)
             } else {
+                let n = selectedItems.count
                 Button {
-                    guard !isApplying else { return }
-                    isApplying = true
-                    let moves = chosen
-                    Task {
-                        defer { isApplying = false }
-                        let n = await store.applyDeckReorder(VPSProposedReorder(summary: reorder.summary, moves: moves))
-                        outcome = n == 0 ? "Nothing to change." : "Reordered: \(n) card number\(n == 1 ? "" : "s") updated."
+                    guard !isApplying, n > 0 else { return }
+                    if selectedItems.contains(where: \.needsLintConfirmation) {
+                        confirmingLint = true
+                    } else {
+                        applySelected()
                     }
                 } label: {
-                    Label("Apply Order", systemImage: "checkmark.circle.fill").frame(maxWidth: .infinity)
+                    Label(n == 1 ? "Apply 1 Change" : "Apply All \(n) Changes", systemImage: "checkmark.circle.fill")
+                        .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(chosen.isEmpty || isApplying)
+                .disabled(n == 0 || isApplying)
             }
         }
         .padding(14)
-        .background(Theme.accentSoft.opacity(0.6), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-}
-
-// MARK: Schedule preview
-
-private struct ScheduleProposalView: View {
-    let schedule: VPSProposedSchedule
-    @Environment(CardStore.self) private var store
-    @State private var outcome: String?
-    @State private var isApplying = false
-
-    private var samples: [Card] {
-        let ids = Set(schedule.actions.prefix(40).map { $0.cardID.lowercased() })
-        return Array(store.cards(in: nil).filter { ids.contains($0.id.uuidString.lowercased()) }.prefix(4))
+        .background(Theme.accentSoft.opacity(0.55), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .confirmationDialog("Apply changes with format warnings?", isPresented: $confirmingLint, titleVisibility: .visible) {
+            Button("Apply anyway") { applySelected() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("One or more proposed cards have MathJax/HTML format warnings. You can Undo with 1 tap.")
+        }
     }
 
-    private var breakdown: String {
-        var counts: [VPSScheduleActionKind: Int] = [:]
-        for a in schedule.actions { counts[a.action, default: 0] += 1 }
+    private func applySelected() {
+        isApplying = true
+        let toApply = selectedBatch
+        Task {
+            defer { isApplying = false }
+            let result = await store.applyAIMutations(toApply, library: library, defaultCourseID: defaultCourseID)
+            appliedCount = result.appliedCount
+            undoSnapshot = result.undoSnapshot
+            undone = false
+        }
+    }
+
+    private func itemRow(_ item: AIMutationItemReport) -> some View {
+        let isSkipped = skippedIDs.contains(item.id)
+        let isDelete = item.mutation.action == .delete
+        let hasPreview = item.proposedFront != nil || item.proposedBack != nil
+        return HStack(alignment: .top, spacing: 10) {
+            if appliedCount == nil {
+                Button {
+                    if isSkipped { skippedIDs.remove(item.id) } else { skippedIDs.insert(item.id) }
+                } label: {
+                    Image(systemName: isSkipped ? "circle" : "checkmark.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(isSkipped ? Theme.ink2 : (isDelete ? Theme.again : Theme.accent))
+                }
+                .buttonStyle(.plain)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(item.header)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(isDelete ? Theme.again : Theme.ink)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                    Text(item.actionBadge)
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background((isDelete ? Theme.again.opacity(0.16) : Theme.surface2), in: Capsule())
+                        .foregroundStyle(isDelete ? Theme.again : Theme.ink2)
+                }
+
+                if let reason = item.reason, !reason.isEmpty {
+                    Text(reason).font(.caption).foregroundStyle(Theme.ink2)
+                }
+
+                if !item.fieldChanges.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(Array(item.fieldChanges.enumerated()), id: \.offset) { _, ch in
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text(ch.field)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Theme.ink2)
+                                    .frame(width: 92, alignment: .leading)
+                                Text("\(ch.before) → \(ch.after)")
+                                    .font(.caption2)
+                                    .foregroundStyle(ch.tone == .destructive ? Theme.again : Theme.ink)
+                            }
+                        }
+                    }
+                }
+
+                ForEach(item.lintProblems, id: \.self) { problem in
+                    Label("Format: \(problem)", systemImage: "exclamationmark.triangle")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.hard)
+                }
+
+                if hasPreview {
+                    Button {
+                        if expandedIDs.contains(item.id) { expandedIDs.remove(item.id) } else { expandedIDs.insert(item.id) }
+                    } label: {
+                        Label(expandedIDs.contains(item.id) ? "Hide card preview" : "Preview card content",
+                              systemImage: expandedIDs.contains(item.id) ? "chevron.up" : "chevron.down")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .buttonStyle(.borderless)
+
+                    if expandedIDs.contains(item.id) {
+                        RichMathView(content: Self.previewHTML(item), mode: .cardHTML, style: .chat, fontSize: 14, minHeight: 40)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                }
+            }
+            .opacity(isSkipped ? 0.45 : 1)
+        }
+        .padding(10)
+        .background(isDelete ? Theme.again.opacity(0.08) : Theme.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(isDelete ? Theme.again.opacity(0.45) : Theme.line.opacity(0.5), lineWidth: 1)
+        )
+    }
+
+    private static func previewHTML(_ item: AIMutationItemReport) -> String {
         var parts: [String] = []
-        if let n = counts[.pause] { parts.append("pause \(n)") }
-        if let n = counts[.resume] { parts.append("resume \(n)") }
-        if let n = counts[.setDue] { parts.append("move \(n) due date\(n == 1 ? "" : "s")") }
-        if let n = counts[.repeatBefore] { parts.append("extra reviews for \(n)") }
-        return parts.joined(separator: " · ")
-    }
-
-    private static func shortFront(_ front: String) -> String {
-        let flat = front.replacingOccurrences(of: "\n", with: " ")
-        return flat.count > 110 ? String(flat.prefix(110)) + "…" : flat
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "calendar.badge.clock").foregroundStyle(Theme.accent)
-                Text(schedule.summary.isEmpty ? "Schedule change" : schedule.summary).font(.subheadline.weight(.semibold))
-            }
-            Text("\(schedule.actions.count) card\(schedule.actions.count == 1 ? "" : "s"): \(breakdown). Memory strength is never altered, and paused cards can be resumed any time.")
-                .font(.caption).foregroundStyle(Theme.ink2)
-            ForEach(samples) { card in
-                Text(Self.shortFront(card.front))
-                    .font(.caption).lineLimit(2)
-                    .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.background, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
-            if let outcome {
-                Label(outcome, systemImage: "checkmark.seal.fill").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.good)
-            } else {
-                Button {
-                    guard !isApplying else { return }
-                    isApplying = true
-                    Task {
-                        defer { isApplying = false }
-                        outcome = await store.applyDeckSchedule(schedule.actions).message
-                    }
-                } label: {
-                    Label("Apply Schedule", systemImage: "checkmark.circle.fill").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(schedule.actions.isEmpty || isApplying)
-            }
+        if let f = item.proposedFront {
+            parts.append("<div style=\"font-size:11px;font-weight:700;color:#6B6862;margin-bottom:3px;\">FRONT</div><div><b>\(f)</b></div>")
         }
-        .padding(14)
-        .background(Theme.accentSoft.opacity(0.6), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        if let b = item.proposedBack {
+            if !parts.isEmpty { parts.append("<hr>") }
+            parts.append("<div style=\"font-size:11px;font-weight:700;color:#6B6862;margin-bottom:3px;\">BACK</div><div>\(b)</div>")
+        }
+        return parts.joined()
     }
 }
 
 // MARK: Entry points
 
-/// "Chat with Antigravity" + "Mine example sheets" + the paused-cards chip, for a course deck (or the whole Cards hub).
+/// "Chat with Antigravity" + "Mine example sheets" for a course deck (or the whole Cards hub).
 struct DeckAntigravityBar: View {
     let course: Course?
-    @Environment(CardStore.self) private var store
     @State private var showingChat = false
     @State private var showingMine = false
 
     var body: some View {
-        let paused = DeckAssistant.pausedCards(store.cards(in: course?.id)).count
         VStack(alignment: .leading, spacing: 8) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -433,15 +410,6 @@ struct DeckAntigravityBar: View {
                             Label("Mine example sheets (Antigravity)", systemImage: "list.number")
                         }
                         .buttonStyle(.bordered)
-                    }
-                    if paused > 0 {
-                        Button {
-                            Task { await store.resumePausedCards(in: course?.id) }
-                        } label: {
-                            Label("\(paused) paused · Resume", systemImage: "play.circle")
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(Theme.hard)
                     }
                 }
             }
