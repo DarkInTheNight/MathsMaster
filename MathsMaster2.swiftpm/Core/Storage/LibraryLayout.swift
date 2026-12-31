@@ -33,6 +33,7 @@ enum LibraryLayout {
     static let cardsMediaDir = "cards-media"
     static let threadsDir = "threads"
     static let attemptsDir = "attempts"
+    static let questionTheoryDir = "theory"
     static let aiInstructionsFile = "ai-instructions.md"
 
     // Documents

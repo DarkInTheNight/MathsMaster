@@ -141,6 +141,7 @@ struct VPSSheetTheoryRequest: Codable, Hashable, Sendable {
     var cards: [VPSStudyCardSummary]
     var sheetHash: String?
     var courseId: String?
+    var generateMissingCards: Bool?
 
     init(
         filename: String,
@@ -149,7 +150,8 @@ struct VPSSheetTheoryRequest: Codable, Hashable, Sendable {
         pages: [VPSSheetTheoryPage],
         cards: [VPSStudyCardSummary],
         sheetHash: String? = nil,
-        courseId: String? = nil
+        courseId: String? = nil,
+        generateMissingCards: Bool? = nil
     ) {
         self.filename = filename
         self.questionNumber = questionNumber
@@ -158,6 +160,7 @@ struct VPSSheetTheoryRequest: Codable, Hashable, Sendable {
         self.cards = cards
         self.sheetHash = sheetHash
         self.courseId = courseId
+        self.generateMissingCards = generateMissingCards
     }
 }
 
@@ -170,14 +173,15 @@ struct VPSStudyCardsResponse: Codable, Hashable, Sendable {
     var summary: String
     var missingConcepts: [String]
     var usedCachedSolutions: Bool?
+    var generatedCards: [VPSGeneratedTheoryCard]?
 
     enum CodingKeys: String, CodingKey {
-        case provider, model, durationMs, cardIds, summary, missingConcepts, usedCachedSolutions
+        case provider, model, durationMs, cardIds, summary, missingConcepts, usedCachedSolutions, generatedCards
     }
 
     init(provider: String? = nil, model: String? = nil, durationMs: Int? = nil,
          cardIds: [String], summary: String, missingConcepts: [String] = [],
-         usedCachedSolutions: Bool? = nil) {
+         usedCachedSolutions: Bool? = nil, generatedCards: [VPSGeneratedTheoryCard]? = nil) {
         self.provider = provider
         self.model = model
         self.durationMs = durationMs
@@ -185,6 +189,7 @@ struct VPSStudyCardsResponse: Codable, Hashable, Sendable {
         self.summary = summary
         self.missingConcepts = missingConcepts
         self.usedCachedSolutions = usedCachedSolutions
+        self.generatedCards = generatedCards
     }
 
     init(from decoder: Decoder) throws {
@@ -196,6 +201,7 @@ struct VPSStudyCardsResponse: Codable, Hashable, Sendable {
         summary = (try? c.decode(String.self, forKey: .summary)) ?? ""
         missingConcepts = (try? c.decode([String].self, forKey: .missingConcepts)) ?? []
         usedCachedSolutions = try c.decodeIfPresent(Bool.self, forKey: .usedCachedSolutions)
+        generatedCards = try? c.decodeIfPresent([VPSGeneratedTheoryCard].self, forKey: .generatedCards)
     }
 }
 

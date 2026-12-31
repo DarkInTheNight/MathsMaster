@@ -30,7 +30,7 @@ from pathlib import Path
 from ..util import BadPath, read_json, resolve_under, valid_id
 
 GUIDELINES_REL = "AI/card-guidelines.md"
-SKIP_DIRS = {"attempts", "threads", ".trash"}
+SKIP_DIRS = {"attempts", "threads", "theory", ".trash"}
 SKIP_SUFFIXES = {".drawing"}
 # Read-only binary assets (especially large scanned PDFs) are hardlinked into workspaces so they
 # cost 0 extra disk bytes; text/JSON files are atomically copied so stray edits never touch mirror/.

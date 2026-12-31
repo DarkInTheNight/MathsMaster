@@ -42,6 +42,7 @@ from .outline import (
 )
 from .schedule import ScheduleAssistant, ScheduleError, SupervisionsStore, fetch_ical_url
 from .lectures import LectureDetectError, LectureDetector, LectureJobs
+from .question_chat import QuestionChatManager
 from .sheets import SheetDetectError, SheetDetector
 from .solutions import SolutionsError, SolutionsStore, normalize_sheet_hash
 from .study import StudyAssistant, StudyError
@@ -263,6 +264,37 @@ class SheetTheoryIn(BaseModel):
     cards: list[CardSummaryIn] = Field(default_factory=list, max_length=1000, description="Compact card summaries (up to 1,000)")
     sheetHash: Optional[str] = Field(None, max_length=64, description="Optional stable sheet hash for cached solutions.json lookup")
     courseId: Optional[str] = Field(None, max_length=128, description="Optional course id for cached solutions.json lookup")
+    generateMissingCards: bool = Field(False, description="When true, synthesize standalone Anki-HTML+MathJax gap theory flashcards for required concepts not yet in `cardIds`")
+
+
+class QuestionWorkingImageIn(BaseModel):
+    name: Optional[str] = Field(None, max_length=120, description="Working snapshot filename (e.g. w-4f9a1c2b.jpg)")
+    mediaType: str = Field("image/jpeg", description="image/jpeg, image/png, or image/webp")
+    data: str = Field(..., description="Base64-encoded handwritten working snapshot")
+    strokeCount: Optional[int] = Field(None, ge=0, description="Stroke count across inked pages")
+    pageCount: Optional[int] = Field(None, ge=0, description="Number of inked pages captured")
+
+
+class QuestionChatMessageIn(BaseModel):
+    courseId: Optional[str] = Field(None, max_length=128, description="Optional course UUID (null or unassigned sentinel for standalone Tripos papers)")
+    courseName: Optional[str] = Field(None, max_length=200, description="Resolved course name for this question")
+    documentKind: Literal["exampleSheet", "pastPaper"] = Field("exampleSheet", description="Question document kind")
+    documentTitle: Optional[str] = Field(None, max_length=300, description="Human-readable sheet or paper title")
+    filename: str = Field("sheet.pdf", min_length=1, max_length=255, description="Source PDF filename")
+    sheetHash: Optional[str] = Field(None, max_length=64, description="Optional stable sheet hash for cached solutions.json lookup")
+    questionNumber: int = Field(1, ge=1, description="1-based question number")
+    questionLabel: Optional[str] = Field(None, max_length=40, description="Display label (e.g. Q4, Q11E)")
+    triposQuestionId: Optional[str] = Field(None, max_length=80, description="Optional Tripos Bank question ID (e.g. IB-2024-P1-Q11E)")
+    examCitation: Optional[str] = Field(None, max_length=300, description="Optional exam citation string")
+    selfGrade: Optional[str] = Field(None, max_length=40, description="Optional student self-grade (alpha, beta, partial, stuck)")
+    isPostMockReview: bool = Field(False, description="True when reviewing a finished/submitted Full Mock")
+    answerFormat: Optional[Literal["perQuestion", "print"]] = Field(None, description="Current answer format")
+    message: str = Field("", max_length=16000, description="Student message")
+    questionText: Optional[str] = Field(None, max_length=20000, description="Optional extracted question text")
+    questionPages: list[SheetTheoryPageIn] = Field(default_factory=list, max_length=8, description="Optional cropped question page image(s)")
+    workingStatus: Literal["updated", "unchanged", "blank", "omitted"] = Field("blank", description="Status of handwritten canvas working")
+    workingImage: Optional[QuestionWorkingImageIn] = Field(None, description="Optional live canvas working snapshot when workingStatus == updated")
+    noteAttachments: list[Attachment] = Field(default_factory=list, max_length=4, description="Optional composer Pencil sketches")
 
 
 class WeaknessIn(BaseModel):
@@ -537,6 +569,7 @@ def create_app(
     imports = ImportManager(settings.data_dir, settings.mirror_dir, settings.max_upload_bytes, settings.trash_days)
     jobs = JobManager(settings, workspaces, router, pdf_tools, solutions=solutions)
     threads = ThreadManager(settings, workspaces, router)
+    question_chat = QuestionChatManager(settings, workspaces, router, solutions=solutions)
     sheets = SheetDetector(settings, router)
     lectures = LectureDetector(settings, router, jobs.pdf_tools)
     lecture_jobs = LectureJobs(lectures)
@@ -575,6 +608,7 @@ def create_app(
             hk.cancel()
             await jobs.stop()
             await threads.stop()
+            await question_chat.stop()
             await lecture_jobs.stop()
             await imports.stop()
             await router.evict_warm()
@@ -590,6 +624,7 @@ def create_app(
     app.state.mirror = mirror
     app.state.jobs = jobs
     app.state.threads = threads
+    app.state.question_chat = question_chat
     app.state.lecture_jobs = lecture_jobs
     app.state.sheets = sheets
     app.state.study = study
@@ -854,7 +889,38 @@ def create_app(
             [c.model_dump() for c in body.cards],
             sheet_hash=body.sheetHash,
             course_id=body.courseId,
+            generate_missing_cards=body.generateMissingCards,
         )
+
+    @app.post("/v1/sheets/question-chat/{thread_id}", tags=["sheets"],
+              summary="Stream a side-by-side Antigravity supervisor reply for an example sheet or untimed exam question (SSE)",
+              responses={200: {"content": {"text/event-stream": {}}, "description": "Events: run, status, delta, done | error"}})
+    async def post_question_chat(thread_id: str, body: QuestionChatMessageIn, dev: Device = Depends(device)):
+        run = await question_chat.start(thread_id, payload=body.model_dump(), device=dev.name)
+        return sse(run, -1)
+
+    @app.get("/v1/sheets/question-chat/{thread_id}", tags=["sheets"],
+             summary="Fetch the server's persisted copy of a per-question AI chat thread")
+    async def get_question_chat(thread_id: str, dev: Device = Depends(device)):
+        state = question_chat.load(thread_id) if valid_id(thread_id) else None
+        if not state:
+            raise ApiError(404, "not_found", "no such question chat thread")
+        return question_chat.public(state)
+
+    @app.get("/v1/sheets/question-chat/{thread_id}/runs/{run_id}/events", tags=["sheets"],
+             summary="Re-attach to a question-chat reply's SSE event stream from event `after`+1")
+    async def question_chat_run_events(thread_id: str, run_id: str, after: int = -1, dev: Device = Depends(device)):
+        run = question_chat.runs.get(run_id)
+        if not run or run.thread_id != thread_id:
+            raise ApiError(404, "not_found", "no such run (finished runs are kept for an hour)")
+        return sse(run, after)
+
+    @app.delete("/v1/sheets/question-chat/{thread_id}", tags=["sheets"],
+                summary="Reset a question-chat thread's server-side AI session (next message starts fresh)")
+    async def delete_question_chat(thread_id: str, dev: Device = Depends(device)):
+        if not valid_id(thread_id) or not question_chat.forget(thread_id):
+            raise ApiError(404, "not_found", "no such question chat thread")
+        return {"deleted": thread_id}
 
     @app.post("/v1/sheets/prepare-solutions", tags=["sheets"], status_code=202,
               summary="Queue a background prepare_solutions job to solve a sheet once and cache hidden solutions.json")

@@ -77,7 +77,7 @@ struct QuestionStrip: View {
     let model: EditorModel
     let onEdit: () -> Void
     var onTheory: (SheetTheoryTarget) -> Void = { _ in }
-    var onHint: (Int) -> Void = { _ in }
+    var onOpenAI: (EditorModel.QuestionAITab) -> Void = { _ in }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -105,8 +105,10 @@ struct QuestionStrip: View {
                     triposGradeMenu(q)
                 }
                 statusMenu(q)
-                hintButton(q)
-                theoryMenu(q)
+                if model.isQuestionAIAllowed {
+                    aiChatButton(q)
+                    theoryButton(q)
+                }
             }
             solutionsStatusBadge
             Button {
@@ -240,19 +242,51 @@ struct QuestionStrip: View {
         .accessibilityLabel(current.map { "Tripos grade \($0.displayName)" } ?? "Set Tripos grade")
     }
 
-    private func hintButton(_ q: Int) -> some View {
-        Button {
-            onHint(q)
+    private func aiChatButton(_ q: Int) -> some View {
+        let isActive = model.showQuestionAI && model.questionAITab == .chat
+        let hasChat = model.hasSavedChat(forQuestion: q)
+        return Button {
+            onOpenAI(.chat)
         } label: {
-            Label("Hint", systemImage: "lightbulb")
+            Label("Antigravity", systemImage: hasChat ? "bubble.left.and.bubble.right.fill" : "sparkles")
                 .font(.subheadline.weight(.semibold))
                 .padding(.horizontal, 10)
                 .frame(height: 30)
-                .foregroundStyle(Theme.hard)
-                .background(Theme.hard.opacity(0.14), in: Capsule())
+                .foregroundStyle(isActive ? Color.white : Theme.accent)
+                .background(isActive ? Theme.accent : Theme.accentSoft, in: Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Socratic hint for question \(q)")
+        .accessibilityLabel("Antigravity chat for question \(q)")
+    }
+
+    private func theoryButton(_ q: Int) -> some View {
+        let isActive = model.showQuestionAI && model.questionAITab == .theory
+        let count = model.savedTheoryCardCount(forQuestion: q)
+        let noun = model.isPastPaper ? "paper" : "sheet"
+        return Button {
+            onOpenAI(.theory)
+        } label: {
+            Label(count > 0 ? "Theory · \(count)" : "Theory", systemImage: "sparkles")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .foregroundStyle(isActive ? Color.white : Theme.accent)
+                .background(isActive ? Theme.accent : Theme.accentSoft, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button {
+                onOpenAI(.theory)
+            } label: {
+                Label("Theory Cards for Q\(q)", systemImage: "sparkles")
+            }
+            Button {
+                onTheory(.wholeSheet)
+            } label: {
+                Label("Theory for whole \(noun)…", systemImage: "rectangle.stack")
+            }
+        }
+        .accessibilityLabel("Theory cards for question \(q)")
     }
 
     @ViewBuilder
@@ -279,30 +313,6 @@ struct QuestionStrip: View {
         case .unknown, .missing, .failed:
             EmptyView()
         }
-    }
-
-    private func theoryMenu(_ q: Int) -> some View {
-        let noun = model.isPastPaper ? "paper" : "sheet"
-        return Menu {
-            Button {
-                onTheory(.question(q))
-            } label: {
-                Label("For Q\(q)", systemImage: "sparkles")
-            }
-            Button {
-                onTheory(.wholeSheet)
-            } label: {
-                Label("For whole \(noun)", systemImage: "rectangle.stack")
-            }
-        } label: {
-            Label("Theory", systemImage: "sparkles")
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 10)
-                .frame(height: 30)
-                .foregroundStyle(Theme.accent)
-                .background(Theme.accentSoft, in: Capsule())
-        }
-        .accessibilityLabel("Theory flashcards for question \(q) or whole \(noun)")
     }
 
     private var optionsMenu: some View {
