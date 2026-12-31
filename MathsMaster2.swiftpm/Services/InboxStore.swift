@@ -323,8 +323,12 @@ final class InboxStore {
     }
 
     /// The deck card an accepted proposal becomes (also what the editor starts from).
+    /// v0.34: Batch lecture cards accepted from Inbox start as `.uninitialised` so Phase 2 courses
+    /// surface a compact "Initialise N new cards" strip without disturbing earlier pass progress.
     func deckCard(for card: InboxCard, in job: InboxJobFile) async -> Card {
-        InboxLogic.makeDeckCard(card, job: job, anchor: await anchor(for: card, in: job))
+        var deckCard = InboxLogic.makeDeckCard(card, job: job, anchor: await anchor(for: card, in: job))
+        deckCard.poolTier = .uninitialised
+        return deckCard
     }
 
     private func record(_ new: [TriageDecision]) async {
