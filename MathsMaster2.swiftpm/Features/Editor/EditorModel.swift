@@ -403,7 +403,7 @@ final class EditorModel {
             manifestDirty = true
         }
 
-        let sources = PDFSourceCache(store: store, fallbackPDF: document.kind == .lectureNotes ? document.fileURL : nil)
+        let sources = PDFSourceCache(store: store, fallbackPDF: (document.kind == .lectureNotes || document.kind == .courseDocument) ? document.fileURL : nil)
         self.sources = sources
         await sources.load(paths: pdfPaths())
 

@@ -23,7 +23,7 @@ enum PDFPageIndexer {
     static func jobs(from documents: [DocumentSummary]) -> [Job] {
         documents.compactMap { doc in
             switch doc.kind {
-            case .lectureNotes, .exampleSheet, .pastPaper:
+            case .lectureNotes, .exampleSheet, .pastPaper, .courseDocument:
                 return Job(documentID: doc.id, courseID: doc.courseID, fileURL: doc.fileURL)
             case .notebook:
                 return nil

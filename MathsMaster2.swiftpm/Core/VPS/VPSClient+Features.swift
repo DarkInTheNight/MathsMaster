@@ -6,8 +6,19 @@ extension VPSClient {
     // MARK: Example sheets
 
     /// `POST /v1/sheets/detect-questions`: fast vision-based question bounding-box detection (45 s timeout, matching server `sheets_timeout_s`).
-    func detectSheetQuestions(filename: String, pages: [VPSSheetPageImage], timeout: TimeInterval = 45) async throws -> VPSSheetDetectResponse {
-        let payload = VPSSheetDetectRequest(filename: filename, pages: pages)
+    func detectSheetQuestions(
+        filename: String,
+        pages: [VPSSheetPageImage],
+        mode: String? = nil,
+        expectedQuestions: [VPSExpectedQuestion]? = nil,
+        timeout: TimeInterval = 45
+    ) async throws -> VPSSheetDetectResponse {
+        let payload = VPSSheetDetectRequest(
+            filename: filename,
+            pages: pages,
+            mode: mode,
+            expectedQuestions: expectedQuestions
+        )
         return try await json(
             VPSSheetDetectResponse.self, "POST", "/v1/sheets/detect-questions",
             body: .data(try JSONCoding.encode(payload, pretty: false)),

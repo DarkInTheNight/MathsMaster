@@ -1,7 +1,7 @@
 import Foundation
 
 enum DocumentKind: String, Codable, CaseIterable, Hashable, Sendable {
-    case lectureNotes, exampleSheet, pastPaper, notebook
+    case lectureNotes, exampleSheet, pastPaper, notebook, courseDocument
 
     var displayName: String {
         switch self {
@@ -9,13 +9,109 @@ enum DocumentKind: String, Codable, CaseIterable, Hashable, Sendable {
         case .exampleSheet: return "Example sheet"
         case .pastPaper: return "Past paper"
         case .notebook: return "Notebook"
+        case .courseDocument: return "Course document"
         }
     }
 
-    /// True for documents backed by a question PDF with cropped question panels and answer pages
-    /// (example sheets and past papers).
+    /// True ONLY for documents with a separate read-only question PDF + blank answer-page runs
+    /// (example sheets and past papers). Note: `.courseDocument` with `role == .markedWork` puts
+    /// its PDF pages directly on the main canvas.
     var isQuestionDocument: Bool {
         self == .exampleSheet || self == .pastPaper
+    }
+}
+
+enum SupoDocumentRole: String, Codable, CaseIterable, Hashable, Sendable {
+    case markedWork       // Marked & Corrected script (or unmarked submission awaiting marking); smart-split into Q1..Qn
+    case supoNotes        // Supervisor's handwritten/typed notes written during the supervision
+    case sheetAttachment  // Extra doc tied to an Example Sheet (e.g. supervisor notes, solutions, extension problems)
+    case courseHandout    // Course-level misc doc not tied to a single sheet (e.g. practice sheet, syllabus, formula sheet)
+
+    var displayName: String {
+        switch self {
+        case .markedWork: return "Marked & Corrected"
+        case .supoNotes: return "Supo Notes"
+        case .sheetAttachment: return "Sheet Attachment"
+        case .courseHandout: return "Handout"
+        }
+    }
+}
+
+enum MarkedWorkStage: String, Codable, Hashable, Sendable {
+    case unmarkedSubmission
+    case markedAndCorrected
+}
+
+struct SupoDocumentMeta: Codable, Hashable, Sendable {
+    var role: SupoDocumentRole
+    /// UUID of the parent `.exampleSheet` DocumentManifest when linked to an uploaded Example Sheet.
+    var parentSheetID: UUID? = nil
+    /// Canonical lower-case sheet/supo key ("es0", "es1", ..., "es4", "revision", or slug) so companion docs
+    /// group into a standalone SupoGroup even before a blank Example Sheet PDF is uploaded.
+    var supoKey: String? = nil
+    /// Display title when rendered as a standalone/sheetless SupoGroup (e.g. "Revision Supo", "Example Sheet 2").
+    var supoTitle: String? = nil
+    /// Numeric sort key (0 = ES0, 1..10 = ES1..ES10, 90 = Revision Supo).
+    var sheetNumber: Int? = nil
+    /// For `.markedWork`: `.markedAndCorrected` (default) or `.unmarkedSubmission`.
+    var markedStage: MarkedWorkStage? = nil
+
+    /// Extracts canonical `(supoKey, supoTitle, sheetNumber)` from a filename or title (e.g. `"Analysis ES1 Marked.pdf"` → `("es1", "Example Sheet 1", 1)`).
+    static func inferSupoKey(from filenameOrTitle: String) -> (key: String, title: String, number: Int)? {
+        let stem = LibraryLayout.stripExtension(filenameOrTitle)
+        let lower = stem.lowercased()
+        if lower.contains("revision") {
+            return ("revision", "Revision Supo", 90)
+        }
+        let patterns = [
+            #"(?:^|[^a-z0-9])es\s*(\d+)(?:[^a-z0-9]|$)"#,
+            #"(?:^|[^a-z0-9])example\s*sheet\s*(\d+)(?:[^a-z0-9]|$)"#,
+            #"(?:^|[^a-z0-9])sheet\s*(\d+)(?:[^a-z0-9]|$)"#,
+        ]
+        let ns = lower as NSString
+        let full = NSRange(location: 0, length: ns.length)
+        for pattern in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern, options: []),
+               let match = regex.firstMatch(in: lower, options: [], range: full),
+               match.numberOfRanges >= 2,
+               let n = Int(ns.substring(with: match.range(at: 1))) {
+                return ("es\(n)", "Example Sheet \(n)", n)
+            }
+        }
+        return nil
+    }
+
+    /// Infers `SupoDocumentMeta` from a filename when a PDF is dropped directly via Files.app.
+    static func infer(fromFilename filename: String, inSupoDocsDir: Bool) -> SupoDocumentMeta {
+        guard inSupoDocsDir else {
+            return SupoDocumentMeta(role: .courseHandout)
+        }
+        let lower = LibraryLayout.stripExtension(filename).lowercased()
+        let keyInfo = inferSupoKey(from: filename)
+        let role: SupoDocumentRole
+        let stage: MarkedWorkStage?
+        if lower.contains("unmarked") || lower.contains("submission") {
+            role = .markedWork
+            stage = .unmarkedSubmission
+        } else if lower.contains("marked") {
+            role = .markedWork
+            stage = .markedAndCorrected
+        } else if lower.contains("supo notes") || lower.contains("supo_notes") || lower.contains("supo-notes")
+                    || (lower.contains("revision") && lower.contains("notes")) {
+            role = .supoNotes
+            stage = nil
+        } else {
+            role = .sheetAttachment
+            stage = nil
+        }
+        return SupoDocumentMeta(
+            role: role,
+            parentSheetID: nil,
+            supoKey: keyInfo?.key,
+            supoTitle: keyInfo?.title,
+            sheetNumber: keyInfo?.number,
+            markedStage: stage
+        )
     }
 }
 
@@ -44,6 +140,8 @@ struct DocumentManifest: Codable, Hashable, Identifiable, Sendable {
     var sheet: ExampleSheetInfo?
     /// Past papers only (exam year, paper, section, timed practice, Tripos α/β grading).
     var pastPaperMeta: PastPaperMeta? = nil
+    /// Supervision companion & course handout metadata (`.courseDocument`).
+    var supoMeta: SupoDocumentMeta? = nil
     /// Cached PDF lecture/chapter/section outline (#7), extracted once locally or via `/v1/docs/extract-outline`.
     var outline: [DocumentOutlineEntry]? = nil
     var createdAt: Date
@@ -61,6 +159,7 @@ struct DocumentManifest: Codable, Hashable, Identifiable, Sendable {
         lastPosition: PagePosition? = nil,
         sheet: ExampleSheetInfo? = nil,
         pastPaperMeta: PastPaperMeta? = nil,
+        supoMeta: SupoDocumentMeta? = nil,
         outline: [DocumentOutlineEntry]? = nil,
         createdAt: Date,
         updatedAt: Date
@@ -76,6 +175,7 @@ struct DocumentManifest: Codable, Hashable, Identifiable, Sendable {
         self.lastPosition = lastPosition
         self.sheet = sheet
         self.pastPaperMeta = pastPaperMeta
+        self.supoMeta = supoMeta
         self.outline = outline
         self.createdAt = createdAt
         self.updatedAt = updatedAt
@@ -83,15 +183,15 @@ struct DocumentManifest: Codable, Hashable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion, id, kind, title, sourcePDF, pages, bookmarks, tags
-        case lastPosition, sheet, pastPaperMeta, outline, createdAt, updatedAt
+        case lastPosition, sheet, pastPaperMeta, supoMeta, outline, createdAt, updatedAt
     }
 
-    /// Backward-compatible decoding so manifests written before `outline` / `pastPaperMeta` load cleanly.
+    /// Backward-compatible decoding so manifests written before `outline` / `pastPaperMeta` / `supoMeta` load cleanly.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? DocumentManifest.currentSchema
         id = try c.decode(UUID.self, forKey: .id)
-        kind = try c.decode(DocumentKind.self, forKey: .kind)
+        kind = (try? c.decode(DocumentKind.self, forKey: .kind)) ?? .lectureNotes
         title = try c.decode(String.self, forKey: .title)
         sourcePDF = try c.decodeIfPresent(String.self, forKey: .sourcePDF)
         pages = try c.decodeIfPresent([Page].self, forKey: .pages) ?? []
@@ -100,6 +200,7 @@ struct DocumentManifest: Codable, Hashable, Identifiable, Sendable {
         lastPosition = try c.decodeIfPresent(PagePosition.self, forKey: .lastPosition)
         sheet = try c.decodeIfPresent(ExampleSheetInfo.self, forKey: .sheet)
         pastPaperMeta = try c.decodeIfPresent(PastPaperMeta.self, forKey: .pastPaperMeta)
+        supoMeta = try c.decodeIfPresent(SupoDocumentMeta.self, forKey: .supoMeta)
         outline = try c.decodeIfPresent([DocumentOutlineEntry].self, forKey: .outline)
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date(timeIntervalSince1970: 0)
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? createdAt
@@ -128,6 +229,24 @@ struct PageSize: Codable, Hashable, Sendable {
     /// A4 portrait in points (1 pt = 1/72 in).
     static let a4Portrait = PageSize(width: 595.276, height: 841.89)
     static let a4Landscape = PageSize(width: 841.89, height: 595.276)
+
+    /// Normalizes oversized raw-pixel Quartz scans (`min(rawWidth, rawHeight) > 900 pt`, e.g. `1750 × 2558 pt`)
+    /// to standard A4 short-edge (`595.276 pt`) while preserving exact aspect ratio so PencilKit stroke widths
+    /// and newly inserted A4 correction pages match naturally.
+    static func normalizedForCanvas(rawWidth: Double, rawHeight: Double) -> PageSize {
+        guard rawWidth > 0, rawHeight > 0 else { return .a4Portrait }
+        if min(rawWidth, rawHeight) > 900 {
+            let targetShort = PageSize.a4Portrait.width
+            if rawWidth <= rawHeight {
+                let scale = targetShort / rawWidth
+                return PageSize(width: targetShort, height: (rawHeight * scale * 10).rounded() / 10)
+            } else {
+                let scale = targetShort / rawHeight
+                return PageSize(width: (rawWidth * scale * 10).rounded() / 10, height: targetShort)
+            }
+        }
+        return PageSize(width: rawWidth, height: rawHeight)
+    }
 }
 
 enum PageBackground: Codable, Hashable, Sendable {
@@ -290,7 +409,17 @@ struct SheetQuestion: Codable, Hashable, Identifiable, Sendable {
 
     var displayTitle: String {
         if let label, !label.isEmpty {
-            return label.lowercased().hasPrefix("q") ? label : "Q\(label)"
+            let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                let lower = trimmed.lowercased()
+                if lower.hasPrefix("q") || trimmed.contains(" ") || lower.hasPrefix("p") {
+                    return trimmed
+                }
+                if trimmed.count >= 4, trimmed.prefix(4).allSatisfy(\.isNumber) {
+                    return trimmed
+                }
+                return "Q\(trimmed)"
+            }
         }
         return "Q\(number)"
     }

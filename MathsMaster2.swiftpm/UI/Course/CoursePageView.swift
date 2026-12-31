@@ -631,6 +631,7 @@ struct CoursePageView: View {
         case .exampleSheet: return "Example sheets"
         case .pastPaper: return "Past papers"
         case .notebook: return "Notebooks"
+        case .courseDocument: return "Other documents"
         }
     }
 

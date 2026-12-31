@@ -16,6 +16,7 @@ struct CachedDocumentRecord: Hashable, Sendable {
     var updatedAt: Date
     var sheet: ExampleSheetInfo?
     var pastPaperMeta: PastPaperMeta?
+    var supoMeta: SupoDocumentMeta? = nil
     /// File modification timestamp of `document.json` when this row was cached (seconds since 1970).
     var manifestMtime: Double
     /// File size in bytes of `document.json` when this row was cached.
@@ -102,7 +103,7 @@ enum LocalIndexCacheError: Error, LocalizedError {
 /// 2. Card FSRS scheduling snapshots (watermarked by all `Reviews/**/*.jsonl` mtime/size + scheduler params + timezone)
 /// 3. Full-text `search_index` FTS5 virtual table (ready for Phase 3 Unified Instant Search)
 final class LocalIndexCache: @unchecked Sendable {
-    static let schemaVersion: Int32 = 2
+    static let schemaVersion: Int32 = 3
 
     let databaseURL: URL
     private let queue = DispatchQueue(label: "com.darkinthenight.mathsmaster.indexcache", qos: .userInitiated)
@@ -225,6 +226,11 @@ final class LocalIndexCache: @unchecked Sendable {
         }
 
         try createSchema()
+        // v2 → v3 additive migration: add `supo_meta_json` column in-place without dropping
+        // existing `search_index`, `pdf_pages`, or `mastery_snapshots` rows.
+        if currentVersion > 0 && currentVersion < 3 {
+            _ = exec("ALTER TABLE documents ADD COLUMN supo_meta_json BLOB;")
+        }
         _ = exec("PRAGMA user_version = \(Self.schemaVersion);")
     }
 
@@ -272,6 +278,7 @@ final class LocalIndexCache: @unchecked Sendable {
                 updated_at REAL NOT NULL,
                 sheet_json BLOB,
                 past_paper_json BLOB,
+                supo_meta_json BLOB,
                 manifest_mtime REAL NOT NULL,
                 manifest_size INTEGER NOT NULL
             );
@@ -481,8 +488,8 @@ final class LocalIndexCache: @unchecked Sendable {
     private func upsertDocumentLocked(_ doc: CachedDocumentRecord) {
         let sql = """
             INSERT OR REPLACE INTO documents
-            (id, course_id, kind, title, file_rel_path, manifest_rel_path, page_count, updated_at, sheet_json, past_paper_json, manifest_mtime, manifest_size)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            (id, course_id, kind, title, file_rel_path, manifest_rel_path, page_count, updated_at, sheet_json, past_paper_json, supo_meta_json, manifest_mtime, manifest_size)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
         var stmt: OpaquePointer?
         if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
@@ -497,8 +504,9 @@ final class LocalIndexCache: @unchecked Sendable {
             bindDouble(stmt, 8, doc.updatedAt.timeIntervalSince1970)
             bindBlob(stmt, 9, doc.sheet.flatMap { try? JSONCoding.encode($0, pretty: false) })
             bindBlob(stmt, 10, doc.pastPaperMeta.flatMap { try? JSONCoding.encode($0, pretty: false) })
-            bindDouble(stmt, 11, doc.manifestMtime)
-            bindInt64(stmt, 12, doc.manifestSize)
+            bindBlob(stmt, 11, doc.supoMeta.flatMap { try? JSONCoding.encode($0, pretty: false) })
+            bindDouble(stmt, 12, doc.manifestMtime)
+            bindInt64(stmt, 13, doc.manifestSize)
             _ = sqlite3_step(stmt)
         }
 
@@ -506,6 +514,8 @@ final class LocalIndexCache: @unchecked Sendable {
         let extraBody = [
             doc.kind.displayName,
             doc.pastPaperMeta?.badgeText ?? "",
+            doc.supoMeta?.role.displayName ?? "",
+            doc.supoMeta?.supoTitle ?? "",
         ].filter { !$0.isEmpty }.joined(separator: " ")
         insertSearchItemLocked(SearchIndexItem(
             entityID: doc.id,
@@ -534,12 +544,12 @@ final class LocalIndexCache: @unchecked Sendable {
         let sql: String
         if courseID != nil {
             sql = """
-                SELECT id, course_id, kind, title, file_rel_path, manifest_rel_path, page_count, updated_at, sheet_json, past_paper_json, manifest_mtime, manifest_size
+                SELECT id, course_id, kind, title, file_rel_path, manifest_rel_path, page_count, updated_at, sheet_json, past_paper_json, supo_meta_json, manifest_mtime, manifest_size
                 FROM documents WHERE course_id = ?;
             """
         } else {
             sql = """
-                SELECT id, course_id, kind, title, file_rel_path, manifest_rel_path, page_count, updated_at, sheet_json, past_paper_json, manifest_mtime, manifest_size
+                SELECT id, course_id, kind, title, file_rel_path, manifest_rel_path, page_count, updated_at, sheet_json, past_paper_json, supo_meta_json, manifest_mtime, manifest_size
                 FROM documents;
             """
         }
@@ -559,10 +569,11 @@ final class LocalIndexCache: @unchecked Sendable {
                   let manifestRel = colString(stmt, 5),
                   let pageCount = colInt64(stmt, 6),
                   let updatedAt = colDouble(stmt, 7),
-                  let mtime = colDouble(stmt, 10),
-                  let size = colInt64(stmt, 11) else { continue }
+                  let mtime = colDouble(stmt, 11),
+                  let size = colInt64(stmt, 12) else { continue }
             let sheet = colData(stmt, 8).flatMap { try? JSONCoding.decode(ExampleSheetInfo.self, from: $0) }
             let pastPaper = colData(stmt, 9).flatMap { try? JSONCoding.decode(PastPaperMeta.self, from: $0) }
+            let supoMeta = colData(stmt, 10).flatMap { try? JSONCoding.decode(SupoDocumentMeta.self, from: $0) }
             result.append(CachedDocumentRecord(
                 id: id,
                 courseID: cID,
@@ -574,6 +585,7 @@ final class LocalIndexCache: @unchecked Sendable {
                 updatedAt: Date(timeIntervalSince1970: updatedAt),
                 sheet: sheet,
                 pastPaperMeta: pastPaper,
+                supoMeta: supoMeta,
                 manifestMtime: mtime,
                 manifestSize: size
             ))

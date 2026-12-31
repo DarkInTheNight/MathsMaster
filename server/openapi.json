@@ -804,7 +804,7 @@
     "tags": [
      "sheets"
     ],
-    "summary": "Detect numbered question bounding boxes on rendered example-sheet pages",
+    "summary": "Detect numbered question bounding boxes on rendered example-sheet or handwritten-script pages",
     "operationId": "detect_sheet_questions_v1_sheets_detect_questions_post",
     "parameters": [
      {
@@ -830,6 +830,63 @@
       "application/json": {
        "schema": {
         "$ref": "#/components/schemas/SheetDetectIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/sheets/detect-questions-pdf": {
+   "post": {
+    "tags": [
+     "sheets"
+    ],
+    "summary": "Detect numbered question bounding boxes directly from an uploaded PDF (renders /Annots via pdftoppm)",
+    "operationId": "detect_sheet_questions_pdf_v1_sheets_detect_questions_pdf_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "multipart/form-data": {
+       "schema": {
+        "$ref": "#/components/schemas/Body_detect_sheet_questions_pdf_v1_sheets_detect_questions_pdf_post"
        }
       }
      }
@@ -3064,6 +3121,35 @@
     ],
     "title": "Body_detect_lectures_v1_notes_detect_lectures_post"
    },
+   "Body_detect_sheet_questions_pdf_v1_sheets_detect_questions_pdf_post": {
+    "properties": {
+     "file": {
+      "type": "string",
+      "contentMediaType": "application/octet-stream",
+      "title": "File",
+      "description": "Example sheet or handwritten/marked PDF (max 40 pages, ≤ 80 MB)"
+     },
+     "mode": {
+      "type": "string",
+      "enum": [
+       "printed_sheet",
+       "handwritten_script"
+      ],
+      "title": "Mode",
+      "default": "handwritten_script"
+     },
+     "expected_questions_json": {
+      "type": "string",
+      "title": "Expected Questions Json",
+      "default": ""
+     }
+    },
+    "type": "object",
+    "required": [
+     "file"
+    ],
+    "title": "Body_detect_sheet_questions_pdf_v1_sheets_detect_questions_pdf_post"
+   },
    "CardSnapshot": {
     "properties": {
      "id": {
@@ -4322,17 +4408,43 @@
       "maxLength": 255,
       "minLength": 1,
       "title": "Filename",
-      "description": "Example sheet file name"
+      "description": "Example sheet or script file name"
      },
      "pages": {
       "items": {
        "$ref": "#/components/schemas/SheetPageImageIn"
       },
       "type": "array",
-      "maxItems": 12,
+      "maxItems": 40,
       "minItems": 1,
       "title": "Pages",
-      "description": "Rendered sheet pages (max 12, ≤ 15 MB total)"
+      "description": "Rendered sheet pages (max 40, ≤ 35 MB total)"
+     },
+     "mode": {
+      "type": "string",
+      "enum": [
+       "printed_sheet",
+       "handwritten_script"
+      ],
+      "title": "Mode",
+      "description": "Detection mode: printed_sheet (tight question boxes) or handwritten_script (full-width margin-safe script splitting)",
+      "default": "printed_sheet"
+     },
+     "expectedQuestions": {
+      "anyOf": [
+       {
+        "items": {
+         "additionalProperties": true,
+         "type": "object"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Expectedquestions",
+      "description": "Optional parent example-sheet question list (e.g. [{'number': 1, 'label': '1.'}]) used as a disambiguation hint"
      }
     },
     "type": "object",

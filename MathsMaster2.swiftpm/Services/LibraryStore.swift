@@ -15,6 +15,7 @@ struct DocumentSummary: Identifiable, Hashable {
     let updatedAt: Date
     let sheet: ExampleSheetInfo?
     let pastPaperMeta: PastPaperMeta?
+    var supoMeta: SupoDocumentMeta? = nil
 
     /// The sidecar/package folder; page ink lives in `pages/<pageID>.drawing` inside it.
     var packageURL: URL { manifestURL.deletingLastPathComponent() }
@@ -260,6 +261,10 @@ final class LibraryStore {
         courseFolderURL(course)?.appendingPathComponent(LibraryLayout.Shelf(kind: kind).rawValue)
     }
 
+    func supoDocsURL(_ course: Course) -> URL? {
+        courseFolderURL(course)?.appendingPathComponent(LibraryLayout.supoDocsSubdir)
+    }
+
     /// `Courses/<course>/cards.json` (workstream C).
     func deckURL(_ course: Course) -> URL? {
         courseFolderURL(course)?.appendingPathComponent(LibraryLayout.deckFile)
@@ -387,9 +392,9 @@ final class LibraryStore {
             let dir = folder.appendingPathComponent(shelf.rawValue)
             let items = (try? await store.listDirectory(dir)) ?? []
             switch shelf.kind {
-            case .lectureNotes, .exampleSheet, .pastPaper:
+            case .lectureNotes, .exampleSheet, .pastPaper, .courseDocument:
                 for pdf in items where pdf.pathExtension.lowercased() == "pdf" {
-                    if let (doc, rec) = await summaryForPDF(pdf, kind: shelf.kind, course: course, store: store, cachedByManifest: cachedByManifest) {
+                    if let (doc, rec) = await summaryForPDF(pdf, kind: shelf.kind, course: course, store: store, cachedByManifest: cachedByManifest, inSupoDocsDir: false) {
                         found.append(doc)
                         if let rec { cacheRecords.append(rec) }
                     }
@@ -427,6 +432,44 @@ final class LibraryStore {
                 }
             }
         }
+        // Scan `Example sheets/Supo docs/` for supervision companion PDFs (Marked & Corrected, Supo Notes, Attachments).
+        let supoDir = folder.appendingPathComponent(LibraryLayout.supoDocsSubdir)
+        let supoItems = (try? await store.listDirectory(supoDir)) ?? []
+        for pdf in supoItems where pdf.pathExtension.lowercased() == "pdf" {
+            if let (doc, rec) = await summaryForPDF(pdf, kind: .courseDocument, course: course, store: store, cachedByManifest: cachedByManifest, inSupoDocsDir: true) {
+                found.append(doc)
+                if let rec { cacheRecords.append(rec) }
+            }
+        }
+
+        // Auto-link rule: whenever a course has both an `.exampleSheet` with inferred `supoKey`
+        // and a companion `.courseDocument` with matching `supoKey` and `parentSheetID == nil`,
+        // link `parentSheetID = sheet.id` in memory and in cacheRecords.
+        var sheetIDByKey: [String: UUID] = [:]
+        for doc in found where doc.kind == .exampleSheet {
+            if let key = SupoDocumentMeta.inferSupoKey(from: doc.fileURL.lastPathComponent)?.key
+                ?? SupoDocumentMeta.inferSupoKey(from: doc.title)?.key {
+                if sheetIDByKey[key] == nil {
+                    sheetIDByKey[key] = doc.id
+                }
+            }
+        }
+        if !sheetIDByKey.isEmpty {
+            for i in found.indices where found[i].kind == .courseDocument {
+                if var meta = found[i].supoMeta, meta.parentSheetID == nil {
+                    let key = meta.supoKey ?? SupoDocumentMeta.inferSupoKey(from: found[i].fileURL.lastPathComponent)?.key
+                    if let key, let sheetID = sheetIDByKey[key] {
+                        meta.parentSheetID = sheetID
+                        meta.supoKey = key
+                        found[i].supoMeta = meta
+                        if let ci = cacheRecords.firstIndex(where: { $0.id == found[i].id }) {
+                            cacheRecords[ci].supoMeta = meta
+                        }
+                    }
+                }
+            }
+        }
+
         documentsByCourse[course.id] = found.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         indexCache?.replaceDocuments(cacheRecords, forCourse: course.id)
         schedulePDFIndexing()
@@ -437,7 +480,8 @@ final class LibraryStore {
         kind: DocumentKind,
         course: Course,
         store: FileStore,
-        cachedByManifest: [String: CachedDocumentRecord]
+        cachedByManifest: [String: CachedDocumentRecord],
+        inSupoDocsDir: Bool = false
     ) async -> (DocumentSummary, CachedDocumentRecord?)? {
         let folderName = LibraryLayout.manifestFolderName(kind: kind, fileName: pdf.lastPathComponent)
         let packageURL = pdf.deletingLastPathComponent().appendingPathComponent(folderName)
@@ -474,7 +518,7 @@ final class LibraryStore {
             }
         }
         do {
-            let m = try await makeManifest(forPDF: pdf, kind: kind, store: store)
+            let m = try await makeManifest(forPDF: pdf, kind: kind, store: store, inSupoDocsDir: inSupoDocsDir)
             let resolved = try await store.writeDocumentManifest(m, to: manifestURL, knownDiskModifiedAt: nil)
             documentDiskMtimes[manifestURL] = resolved.diskModifiedAt
             let doc = summary(resolved.value, course: course, fileURL: pdf, manifestURL: manifestURL)
@@ -485,7 +529,13 @@ final class LibraryStore {
         }
     }
 
-    private func makeManifest(forPDF pdf: URL, kind: DocumentKind, store: FileStore) async throws -> DocumentManifest {
+    private func makeManifest(
+        forPDF pdf: URL,
+        kind: DocumentKind,
+        store: FileStore,
+        inSupoDocsDir: Bool = false,
+        supoMetaOverride: SupoDocumentMeta? = nil
+    ) async throws -> DocumentManifest {
         let now = Date()
         let title = LibraryLayout.stripExtension(pdf.lastPathComponent)
         switch kind {
@@ -503,6 +553,18 @@ final class LibraryStore {
                 AppLog.shared.info("\(title): found \(manifest.sheet?.layout?.starts.count ?? 0) questions")
             }
             return manifest
+        case .courseDocument:
+            let sizes = try await store.pdfPageSizes(pdf)
+            let relative = store.relativePath(of: pdf)
+            let pages = sizes.enumerated().map { index, size in
+                Page(size: size, background: .pdf(path: relative, pageIndex: index))
+            }
+            let meta = supoMetaOverride ?? SupoDocumentMeta.infer(fromFilename: pdf.lastPathComponent, inSupoDocsDir: inSupoDocsDir)
+            let sheetInfo: ExampleSheetInfo? = meta.role == .markedWork ? ExampleSheetInfo() : nil
+            return DocumentManifest(
+                id: UUID(), kind: .courseDocument, title: title, sourcePDF: pdf.lastPathComponent,
+                pages: pages, sheet: sheetInfo, supoMeta: meta, createdAt: now, updatedAt: now
+            )
         case .lectureNotes, .notebook:
             let sizes = try await store.pdfPageSizes(pdf)
             let relative = store.relativePath(of: pdf)
@@ -523,7 +585,7 @@ final class LibraryStore {
         }
         return DocumentSummary(id: m.id, courseID: course.id, kind: m.kind, title: m.title, fileURL: fileURL,
                                manifestURL: manifestURL, pageCount: m.pages.count, updatedAt: m.updatedAt,
-                               sheet: m.sheet, pastPaperMeta: m.pastPaperMeta)
+                               sheet: m.sheet, pastPaperMeta: m.pastPaperMeta, supoMeta: m.supoMeta)
     }
 
     /// Synchronous 1-based page number lookup if this document's page IDs are already cached in memory.
@@ -557,7 +619,8 @@ final class LibraryStore {
             pageCount: record.pageCount,
             updatedAt: record.updatedAt,
             sheet: record.sheet,
-            pastPaperMeta: record.pastPaperMeta
+            pastPaperMeta: record.pastPaperMeta,
+            supoMeta: record.supoMeta
         )
     }
 
@@ -574,6 +637,7 @@ final class LibraryStore {
             updatedAt: doc.updatedAt,
             sheet: doc.sheet,
             pastPaperMeta: doc.pastPaperMeta,
+            supoMeta: doc.supoMeta,
             manifestMtime: stamp.mtime.timeIntervalSince1970,
             manifestSize: stamp.size
         )
@@ -645,6 +709,137 @@ final class LibraryStore {
         await rescan(course)
     }
 
+    /// Imports a PDF as a supervision companion (`Example sheets/Supo docs/`) or course handout (`Other documents/`),
+    /// pre-populating its `SupoDocumentMeta` before rescanning.
+    @discardableResult
+    func importSupoDocument(
+        from url: URL,
+        into course: Course,
+        meta: SupoDocumentMeta,
+        preferredName: String? = nil
+    ) async -> DocumentSummary? {
+        let targetDir = meta.role == .courseHandout ? shelfURL(course, kind: .courseDocument) : supoDocsURL(course)
+        guard let store = fileStore, let dir = targetDir else { return nil }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let destination = try await store.importFile(from: url, into: dir, preferredName: preferredName)
+            let manifest = try await makeManifest(
+                forPDF: destination,
+                kind: .courseDocument,
+                store: store,
+                inSupoDocsDir: meta.role != .courseHandout,
+                supoMetaOverride: meta
+            )
+            let folderName = LibraryLayout.manifestFolderName(kind: .courseDocument, fileName: destination.lastPathComponent)
+            let manifestURL = dir.appendingPathComponent(folderName).appendingPathComponent(LibraryLayout.documentManifestFile)
+            _ = try await store.writeDocumentManifest(manifest, to: manifestURL, knownDiskModifiedAt: nil)
+            AppLog.shared.info("Imported \(destination.lastPathComponent) (\(meta.role.displayName)) into \(course.name)")
+            await rescan(course)
+            return document(manifest.id)
+        } catch {
+            AppLog.shared.error("Import of \(url.lastPathComponent) failed: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    /// Saves in-memory PDF `Data` (e.g. from the iPad document scanner or combined Supo Notes PDFs) into
+    /// `Example sheets/Supo docs/` or `Other documents/` with `meta`.
+    @discardableResult
+    func importSupoPDFData(
+        _ data: Data,
+        fileName: String,
+        into course: Course,
+        meta: SupoDocumentMeta
+    ) async -> DocumentSummary? {
+        let targetDir = meta.role == .courseHandout ? shelfURL(course, kind: .courseDocument) : supoDocsURL(course)
+        guard let store = fileStore, let dir = targetDir else { return nil }
+        let safeBase = LibraryLayout.safeFileName(LibraryLayout.stripExtension(fileName))
+        let pdfName = safeBase + ".pdf"
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)-\(pdfName)")
+        do {
+            try data.write(to: tempURL, options: .atomic)
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            let destination = try await store.importFile(from: tempURL, into: dir, preferredName: pdfName)
+            let manifest = try await makeManifest(
+                forPDF: destination,
+                kind: .courseDocument,
+                store: store,
+                inSupoDocsDir: meta.role != .courseHandout,
+                supoMetaOverride: meta
+            )
+            let folderName = LibraryLayout.manifestFolderName(kind: .courseDocument, fileName: destination.lastPathComponent)
+            let manifestURL = dir.appendingPathComponent(folderName).appendingPathComponent(LibraryLayout.documentManifestFile)
+            _ = try await store.writeDocumentManifest(manifest, to: manifestURL, knownDiskModifiedAt: nil)
+            AppLog.shared.info("Saved \(destination.lastPathComponent) (\(meta.role.displayName)) into \(course.name)")
+            await rescan(course)
+            return document(manifest.id)
+        } catch {
+            AppLog.shared.error("Saving \(pdfName) failed: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    /// Replaces the backing PDF of an existing supervision companion (e.g. upgrading an unmarked submission
+    /// to a marked & corrected PDF in place): moves the old PDF to Recently Deleted, keeps existing
+    /// inserted correction pages, sheet metadata, and question statuses, and refreshes PDF pages.
+    @discardableResult
+    func replaceSupoDocumentPDF(
+        _ existing: DocumentSummary,
+        with sourceURL: URL,
+        updatingStage newStage: MarkedWorkStage? = nil
+    ) async -> DocumentSummary? {
+        guard let store = fileStore, let course = manifest.course(existing.courseID) else { return nil }
+        let scoped = sourceURL.startAccessingSecurityScopedResource()
+        defer { if scoped { sourceURL.stopAccessingSecurityScopedResource() } }
+        do {
+            var current = try await loadManifest(for: existing)
+            let oldRelPath = store.relativePath(of: existing.fileURL)
+            let dir = existing.fileURL.deletingLastPathComponent()
+            let preferredName = existing.fileURL.lastPathComponent
+            // Move old PDF to Recently Deleted before writing the replacement at the same path so the sidecar stays aligned.
+            if await store.exists(existing.fileURL) {
+                try await store.trashEntry(
+                    kind: .document,
+                    title: "\(existing.title) (previous PDF)",
+                    detail: "Replaced PDF in \(course.name)",
+                    relativePaths: [oldRelPath],
+                    courseID: course.id,
+                    courseName: course.name
+                )
+            }
+            let destination = try await store.importFile(from: sourceURL, into: dir, preferredName: preferredName)
+            let newRelPath = store.relativePath(of: destination)
+            let newSizes = try await store.pdfPageSizes(destination)
+            let existingTemplatePages = current.pages.filter {
+                if case .template = $0.background { return true }
+                return false
+            }
+            var rebuiltPages = newSizes.enumerated().map { index, size in
+                Page(size: size, background: .pdf(path: newRelPath, pageIndex: index))
+            }
+            rebuiltPages.append(contentsOf: existingTemplatePages)
+            current.sourcePDF = destination.lastPathComponent
+            current.pages = rebuiltPages
+            if let newStage {
+                var meta = current.supoMeta ?? SupoDocumentMeta(role: .markedWork)
+                meta.markedStage = newStage
+                current.supoMeta = meta
+            }
+            // Clear stale question layout bounds so the replaced PDF can be re-detected cleanly.
+            if var sheet = current.sheet {
+                sheet.layout = nil
+                current.sheet = sheet
+            }
+            try await saveManifest(current, for: existing)
+            await rescan(course)
+            return document(current.id)
+        } catch {
+            AppLog.shared.error("Replacing PDF for \(existing.title) failed: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
     @discardableResult
     func createNotebook(in course: Course, title: String, template: PageTemplate = .default) async -> DocumentSummary? {
         guard let store = fileStore, let shelf = shelfURL(course, kind: .notebook) else { return nil }
@@ -677,6 +872,7 @@ final class LibraryStore {
                               exampleSheets: docs.filter { $0.kind == .exampleSheet }.count,
                               pastPapers: docs.filter { $0.kind == .pastPaper }.count,
                               notebooks: docs.filter { $0.kind == .notebook }.count,
+                              courseDocuments: docs.filter { $0.kind == .courseDocument }.count,
                               cards: cards)
     }
 

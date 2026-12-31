@@ -5,6 +5,8 @@ import Foundation
 extension DocumentManifest {
     /// The template a new page inserted at `index` should get: the nearest template page's
     /// (so a notebook keeps its paper), else the answer sheet for example sheets, else the default.
+    /// In a PDF-backed document without existing template pages, inherits the adjacent PDF page's
+    /// normalized width and A4 proportion cleanly.
     func templateForNewPage(near index: Int) -> (PageTemplate, PageSize) {
         let order = pages.indices.sorted { abs($0 - index) < abs($1 - index) }
         for i in order {
@@ -12,7 +14,25 @@ extension DocumentManifest {
                 return (template, pages[i].size)
             }
         }
-        return (kind.isQuestionDocument ? .answerSheet : .default, .a4Portrait)
+        let defaultTemplate: PageTemplate = kind.isQuestionDocument ? .answerSheet : .default
+        if let nearestIndex = order.first {
+            let raw = pages[nearestIndex].size
+            let normalized = PageSize.normalizedForCanvas(rawWidth: raw.width, rawHeight: raw.height)
+            let isLandscape = normalized.width > normalized.height
+            let a4Ratio = PageSize.a4Portrait.height / PageSize.a4Portrait.width
+            let size: PageSize
+            if !isLandscape && abs(normalized.width - PageSize.a4Portrait.width) < 0.5 {
+                size = .a4Portrait
+            } else if isLandscape && abs(normalized.width - PageSize.a4Landscape.width) < 0.5 {
+                size = .a4Landscape
+            } else if isLandscape {
+                size = PageSize(width: normalized.width, height: (normalized.width / a4Ratio * 10).rounded() / 10)
+            } else {
+                size = PageSize(width: normalized.width, height: (normalized.width * a4Ratio * 10).rounded() / 10)
+            }
+            return (defaultTemplate, size)
+        }
+        return (defaultTemplate, .a4Portrait)
     }
 
     /// Inserts a template page at `index` (clamped). Returns the new page.
