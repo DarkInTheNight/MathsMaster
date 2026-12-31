@@ -23,6 +23,26 @@ enum ReviewKind: String, Codable, Hashable, Sendable {
     case undo
     /// A cram review that must not change the schedule.
     case cram
+    /// v0.34: Two-Phase Exam Mastery event (pass clearance, unclear, spot-repeat, or initialisation).
+    case mastery
+}
+
+/// Action recorded by a `.mastery` review log entry (v0.34).
+enum MasteryAction: String, Codable, Hashable, Sendable {
+    case initialised = "initialised"
+    case clearPass = "clear_pass"
+    case unclearPass = "unclear_pass"
+    case spotRepeat = "spot_repeat"
+    case clearSpotRepeat = "clear_spot"
+}
+
+/// Payload for `ReviewEntry.mastery` (append-only `Reviews/<installID>/<yyyy-MM>.jsonl`).
+struct MasteryReviewInfo: Codable, Hashable, Sendable {
+    var action: MasteryAction
+    var epoch: Int? = nil
+    var pass: Int? = nil
+    var dueDay: CalendarDate? = nil
+    var intervalDays: Int? = nil
 }
 
 /// Anki's own numbers for an imported review (only what the app reads).
@@ -53,10 +73,12 @@ struct ReviewEntry: Codable, Hashable, Identifiable, Sendable {
     /// How many times the card was flipped back to the front ("Flip back & try again") before it was graded.
     /// Informational only (never affects scheduling); nil = `0` and is omitted from the log line.
     var reflips: Int?
+    /// v0.34: Two-Phase Exam Mastery event payload (omitted for legacy FSRS-only log lines).
+    var mastery: MasteryReviewInfo?
 
     init(id: UUID = UUID(), card: UUID, t: Date, rating: Rating?, ms: Int, session: UUID? = nil,
          kind: ReviewKind? = nil, source: String? = nil, undoes: UUID? = nil, anki: AnkiRevlogInfo? = nil,
-         reflips: Int? = nil) {
+         reflips: Int? = nil, mastery: MasteryReviewInfo? = nil) {
         self.id = id
         self.card = card
         self.t = t
@@ -68,6 +90,7 @@ struct ReviewEntry: Codable, Hashable, Identifiable, Sendable {
         self.undoes = undoes
         self.anki = anki
         self.reflips = (reflips ?? 0) > 0 ? reflips : nil
+        self.mastery = mastery
     }
 
     static func undo(of entry: ReviewEntry, at date: Date = Date()) -> ReviewEntry {
@@ -75,7 +98,7 @@ struct ReviewEntry: Codable, Hashable, Identifiable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, card, t, rating, ms, session, kind, source, undoes, anki, reflips
+        case id, card, t, rating, ms, session, kind, source, undoes, anki, reflips, mastery
     }
 
     init(from decoder: Decoder) throws {
@@ -92,6 +115,7 @@ struct ReviewEntry: Codable, Hashable, Identifiable, Sendable {
         undoes = try? c.decodeIfPresent(UUID.self, forKey: .undoes)
         anki = try? c.decodeIfPresent(AnkiRevlogInfo.self, forKey: .anki)
         reflips = try? c.decodeIfPresent(Int.self, forKey: .reflips)
+        mastery = try? c.decodeIfPresent(MasteryReviewInfo.self, forKey: .mastery)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -107,5 +131,6 @@ struct ReviewEntry: Codable, Hashable, Identifiable, Sendable {
         try c.encodeIfPresent(undoes, forKey: .undoes)
         try c.encodeIfPresent(anki, forKey: .anki)
         try c.encodeIfPresent(reflips, forKey: .reflips)
+        try c.encodeIfPresent(mastery, forKey: .mastery)
     }
 }

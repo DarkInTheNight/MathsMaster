@@ -276,6 +276,31 @@ actor FileStore {
         }
     }
 
+    func readLibrarySettings() async throws -> ConflictResolution<LibrarySettings> {
+        let r = resolver
+        let settingsURL = url(LibraryLayout.settingsFile)
+        return try await runIO {
+            try r.readMerging(LibrarySettings.self, at: settingsURL) { a, b, aMod, bMod in
+                LibrarySettings.merge(a, b, aModified: aMod, bModified: bMod)
+            }
+        }
+    }
+
+    func writeLibrarySettings(_ settings: LibrarySettings) async throws -> ConflictResolution<LibrarySettings> {
+        let r = resolver
+        let settingsURL = url(LibraryLayout.settingsFile)
+        return try await runIO {
+            try r.writeMerging(
+                settings,
+                to: settingsURL,
+                knownDiskModifiedAt: nil,
+                mergeWithExistingCanonical: false
+            ) { a, b, aMod, bMod in
+                LibrarySettings.merge(a, b, aModified: aMod, bModified: bMod)
+            }
+        }
+    }
+
     // MARK: Writing
 
     func ensureDirectory(_ url: URL) async throws {

@@ -37,28 +37,29 @@ struct FlexibleReviewTests {
         var states: [UUID: CardSchedule] = [:]
         states[c2.id] = CardSchedule(phase: .review, stability: 4, difficulty: 8.2, reps: 5, lapses: 2)
 
-        // All studyable in course A (excludes suspended & deleted)
+        // Full Course (All) in course A includes all live cards (including legacy suspended / full-course-only), excludes deleted
         let allA = FreeStudyBuilder.build(cards: cards, states: states, scope: .course(courseA), filter: .all)
-        #expect(allA.map(\.id) == [c1.id, c2.id])
+        #expect(allA.map(\.id) == [c1.id, c2.id, cSuspended.id])
 
-        // Starred across all courses
+        // Starred across all courses includes starred cards across all pool tiers (orthogonal ★)
         let starredAll = FreeStudyBuilder.build(cards: cards, states: states, scope: .all, filter: .starred)
-        #expect(Set(starredAll.map(\.id)) == Set([c1.id, c3.id]))
+        #expect(Set(starredAll.map(\.id)) == Set([c1.id, c3.id, cSuspended.id]))
 
         // Struggling cards (lapses > 0 or difficulty >= 7)
         let struggling = FreeStudyBuilder.build(cards: cards, states: states, scope: .all, filter: .struggling)
         #expect(struggling.map(\.id) == [c2.id])
 
-        // Tag filter
+        // Tag filter excludes full-course-only / legacy suspended cards by default
         let cosets = FreeStudyBuilder.build(cards: cards, states: states, scope: .all, filter: .tag("COSETS"))
         #expect(cosets.map(\.id) == [c2.id])
 
-        // Custom AI list preserves exact order, deduplicates IDs, and excludes deleted cards
+        // Custom AI list preserves exact order when `inOrder: false`, deduplicates IDs, and excludes deleted cards
         let custom = FreeStudyBuilder.build(
             cards: cards,
             states: states,
             scope: .all,
-            filter: .custom([c3.id, c1.id, c3.id, cDeleted.id])
+            filter: .custom([c3.id, c1.id, c3.id, cDeleted.id]),
+            inOrder: false
         )
         #expect(custom.map(\.id) == [c3.id, c1.id])
     }

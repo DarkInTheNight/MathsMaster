@@ -44,7 +44,8 @@ struct ReviewSessionRequest: Hashable, Sendable {
     var filter: FreeStudyFilter = .all
     var shuffled: Bool = false
     /// "In Course Order": sort by `Card.courseOrder` (#1 onwards) instead of FSRS/shuffle/relevance order.
-    var inOrder: Bool = false
+    /// Defaults to `true` across all single-course and subset practice (v0.34 §5.1).
+    var inOrder: Bool = true
     var title: String? = nil
 
     static func scheduled(_ scope: ReviewScope) -> ReviewSessionRequest {
@@ -52,13 +53,15 @@ struct ReviewSessionRequest: Hashable, Sendable {
     }
 
     static func freeStudy(_ scope: ReviewScope, filter: FreeStudyFilter = .all,
-                          shuffled: Bool = false, inOrder: Bool = false, title: String? = nil) -> ReviewSessionRequest {
-        ReviewSessionRequest(scope: scope, mode: .freeStudy, filter: filter, shuffled: shuffled, inOrder: inOrder, title: title)
+                          shuffled: Bool = false, inOrder: Bool? = nil, title: String? = nil) -> ReviewSessionRequest {
+        let resolvedInOrder = inOrder ?? !shuffled
+        return ReviewSessionRequest(scope: scope, mode: .freeStudy, filter: filter, shuffled: shuffled, inOrder: resolvedInOrder, title: title)
     }
 
     static func customCards(_ cardIDs: [UUID], scope: ReviewScope = .all,
-                            title: String, shuffled: Bool = false, inOrder: Bool = false) -> ReviewSessionRequest {
-        ReviewSessionRequest(scope: scope, mode: .freeStudy, filter: .custom(cardIDs), shuffled: shuffled, inOrder: inOrder, title: title)
+                            title: String, shuffled: Bool = false, inOrder: Bool? = nil) -> ReviewSessionRequest {
+        let resolvedInOrder = inOrder ?? !shuffled
+        return ReviewSessionRequest(scope: scope, mode: .freeStudy, filter: .custom(cardIDs), shuffled: shuffled, inOrder: resolvedInOrder, title: title)
     }
 }
 
@@ -157,10 +160,11 @@ enum FreeStudyBuilder {
         scope: ReviewScope,
         filter: FreeStudyFilter,
         shuffled: Bool = false,
-        inOrder: Bool = false,
+        inOrder: Bool? = nil,
         seed: UInt64? = nil
     ) -> [Card] {
         var result: [Card]
+        let effectiveInOrder = inOrder ?? !shuffled
 
         switch filter {
         case .custom(let ids):
@@ -171,21 +175,34 @@ enum FreeStudyBuilder {
                 return byID[id]
             }
 
-        case .all, .starred, .struggling, .bookwork, .riders, .tag:
-            let scoped = cards.filter { card in
-                guard ReviewQueue.isStudyable(card) else { return false }
+        case .all, .starred:
+            // Full Course (All) and Starred (★) include 100% of live cards across all pool tiers (v0.34 §5.1).
+            let liveScoped = cards.filter { card in
+                guard !card.isDeleted else { return false }
                 if case .course(let id) = scope { return card.courseID == id }
                 return true
             }
             switch filter {
             case .all:
-                result = scoped.sorted { ($0.lecture ?? Int.max, $0.createdAt) < ($1.lecture ?? Int.max, $1.createdAt) }
+                result = liveScoped.sorted { ($0.lecture ?? Int.max, $0.createdAt) < ($1.lecture ?? Int.max, $1.createdAt) }
             case .starred:
-                result = scoped
+                result = liveScoped
                     .filter(\.starred)
                     .sorted { ($0.lecture ?? Int.max, $0.updatedAt) < ($1.lecture ?? Int.max, $1.updatedAt) }
+            default:
+                result = []
+            }
+
+        case .struggling, .bookwork, .riders, .tag:
+            // Active subset drills exclude `.fullCourseOnly` (and legacy `suspended`) cards by default (v0.34 §5.1).
+            let activeScoped = cards.filter { card in
+                guard !card.isDeleted && !card.isFullCourseOnly else { return false }
+                if case .course(let id) = scope { return card.courseID == id }
+                return true
+            }
+            switch filter {
             case .struggling:
-                result = scoped
+                result = activeScoped
                     .filter { isStruggling(states[$0.id] ?? .new) }
                     .sorted { a, b in
                         let sa = states[a.id] ?? .new
@@ -194,25 +211,25 @@ enum FreeStudyBuilder {
                         return (sa.difficulty ?? 0) > (sb.difficulty ?? 0)
                     }
             case .bookwork:
-                result = scoped
+                result = activeScoped
                     .filter(\.isBookwork)
                     .sorted { ($0.lecture ?? Int.max, $0.createdAt) < ($1.lecture ?? Int.max, $1.createdAt) }
             case .riders:
-                result = scoped
+                result = activeScoped
                     .filter(\.isRiderOrPractice)
                     .sorted { ($0.lecture ?? Int.max, $0.createdAt) < ($1.lecture ?? Int.max, $1.createdAt) }
             case .tag(let tag):
                 let needle = tag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                result = scoped.filter { card in
+                result = activeScoped.filter { card in
                     card.tags.contains { $0.lowercased() == needle || $0.lowercased().contains(needle) }
                 }
                 .sorted { ($0.lecture ?? Int.max, $0.createdAt) < ($1.lecture ?? Int.max, $1.createdAt) }
-            case .custom:
+            default:
                 result = []
             }
         }
 
-        if inOrder {
+        if effectiveInOrder {
             return CourseOrder.sorted(result)
         }
         if shuffled, result.count > 1 {
