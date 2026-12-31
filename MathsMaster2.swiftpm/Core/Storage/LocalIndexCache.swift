@@ -29,10 +29,11 @@ struct ReviewFileStamp: Hashable, Sendable {
     var mtimeMillis: Int64
 }
 
-/// Cached FSRS scheduling state across all cards, invalidated whenever the review-log watermark changes.
+/// Cached FSRS + Two-Phase Exam Mastery scheduling state across all cards, invalidated whenever the review-log watermark changes.
 struct CachedFSRSSnapshot: Equatable, Sendable {
     var watermark: String
     var states: [UUID: CardSchedule]
+    var masteryStates: [UUID: CardMasterySchedule] = [:]
     var reviewedStudyDays: Set<CalendarDate>
     var latestEffectiveTime: Date
     var entryCount: Int
@@ -101,7 +102,7 @@ enum LocalIndexCacheError: Error, LocalizedError {
 /// 2. Card FSRS scheduling snapshots (watermarked by all `Reviews/**/*.jsonl` mtime/size + scheduler params + timezone)
 /// 3. Full-text `search_index` FTS5 virtual table (ready for Phase 3 Unified Instant Search)
 final class LocalIndexCache: @unchecked Sendable {
-    static let schemaVersion: Int32 = 1
+    static let schemaVersion: Int32 = 2
 
     let databaseURL: URL
     private let queue = DispatchQueue(label: "com.darkinthenight.mathsmaster.indexcache", qos: .userInitiated)
@@ -180,6 +181,7 @@ final class LocalIndexCache: @unchecked Sendable {
             _ = exec("DELETE FROM courses;")
             _ = exec("DELETE FROM documents;")
             _ = exec("DELETE FROM fsrs_snapshots;")
+            _ = exec("DELETE FROM mastery_snapshots;")
             _ = exec("DELETE FROM search_index;")
             _ = exec("DELETE FROM pdf_pages;")
             _ = exec("DELETE FROM pdf_index_meta;")
@@ -203,7 +205,10 @@ final class LocalIndexCache: @unchecked Sendable {
         _ = exec("PRAGMA busy_timeout = 3000;")
 
         let currentVersion = readUserVersion()
-        if currentVersion != 0 && currentVersion != Self.schemaVersion {
+        // v1 → v2 is purely additive (`mastery_snapshots` + `pdf_*` via `CREATE TABLE IF NOT EXISTS`),
+        // so upgrade in-place without wiping existing `search_index` / `pdf_pages` rows.
+        // Recreate from scratch only on unknown future versions or invalid negative versions.
+        if currentVersion < 0 || currentVersion > Self.schemaVersion {
             sqlite3_close_v2(handle)
             self.db = nil
             Self.removeDatabaseFiles(at: databaseURL)
@@ -287,6 +292,17 @@ final class LocalIndexCache: @unchecked Sendable {
                 lapses INTEGER NOT NULL,
                 first_review REAL,
                 total_ms INTEGER NOT NULL
+            );
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS mastery_snapshots (
+                card_id TEXT PRIMARY KEY,
+                cleared_through_pass INTEGER NOT NULL,
+                last_cleared_day TEXT,
+                spot_repeat_due_day TEXT,
+                spot_repeat_origin_pass INTEGER,
+                spot_repeat_scheduled_day TEXT,
+                last_action_at REAL
             );
             """,
             """
@@ -568,19 +584,23 @@ final class LocalIndexCache: @unchecked Sendable {
     // MARK: FSRS Snapshots (Watermarked by Review Log mtime/size)
 
     /// Computes a deterministic watermark covering every review `.jsonl` file's path, size, and mtime,
-    /// plus scheduler settings and local timezone (since B4 uses local 4 AM study days).
+    /// plus scheduler settings, per-course mastery epochs, and local timezone (since B4 uses local 4 AM study days).
     static func computeReviewWatermark(
         files: [ReviewFileStamp],
         desiredRetention: Double,
         schedulers: [UUID: DeckScheduler],
+        courseEpochs: [UUID: Int] = [:],
         timeZoneID: String = TimeZone.current.identifier
     ) -> String {
         var parts: [String] = []
-        parts.append("v1|tz=\(timeZoneID)|ret=\(String(format: "%.4f", desiredRetention))")
+        parts.append("v2|tz=\(timeZoneID)|ret=\(String(format: "%.4f", desiredRetention))")
         for (courseID, sched) in schedulers.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
             let weights = sched.fsrsParams?.map { String(format: "%.6f", $0) }.joined(separator: ",") ?? ""
             let r = sched.desiredRetention.map { String(format: "%.4f", $0) } ?? ""
             parts.append("s:\(courseID.uuidString)=\(weights):\(r)")
+        }
+        for (courseID, epoch) in courseEpochs.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
+            parts.append("e:\(courseID.uuidString)=\(max(1, epoch))")
         }
         for file in files.sorted(by: { $0.relativePath < $1.relativePath }) {
             parts.append("f:\(file.relativePath)=\(file.size):\(file.mtimeMillis)")
@@ -627,9 +647,33 @@ final class LocalIndexCache: @unchecked Sendable {
                 states[cardID] = schedule
             }
 
+            var masteryStates: [UUID: CardMasterySchedule] = [:]
+            let masterySQL = """
+                SELECT card_id, cleared_through_pass, last_cleared_day, spot_repeat_due_day,
+                       spot_repeat_origin_pass, spot_repeat_scheduled_day, last_action_at
+                FROM mastery_snapshots;
+            """
+            var mStmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, masterySQL, -1, &mStmt, nil) == SQLITE_OK {
+                defer { sqlite3_finalize(mStmt) }
+                while sqlite3_step(mStmt) == SQLITE_ROW {
+                    guard let idStr = colString(mStmt, 0), let cardID = UUID(uuidString: idStr) else { continue }
+                    let schedule = CardMasterySchedule(
+                        clearedThroughPass: Int(colInt64(mStmt, 1) ?? 0),
+                        lastClearedDay: colString(mStmt, 2).flatMap { CalendarDate(string: $0) },
+                        spotRepeatDueDay: colString(mStmt, 3).flatMap { CalendarDate(string: $0) },
+                        spotRepeatOriginPass: colInt64(mStmt, 4).map(Int.init),
+                        spotRepeatScheduledDay: colString(mStmt, 5).flatMap { CalendarDate(string: $0) },
+                        lastActionAt: colDouble(mStmt, 6).map { Date(timeIntervalSince1970: $0) }
+                    )
+                    masteryStates[cardID] = schedule
+                }
+            }
+
             return CachedFSRSSnapshot(
                 watermark: watermark,
                 states: states,
+                masteryStates: masteryStates,
                 reviewedStudyDays: reviewedDays,
                 latestEffectiveTime: Date(timeIntervalSince1970: latestEpoch),
                 entryCount: entryCount
@@ -642,6 +686,7 @@ final class LocalIndexCache: @unchecked Sendable {
             guard db != nil else { return }
             guard exec("BEGIN IMMEDIATE;") else { return }
             _ = exec("DELETE FROM fsrs_snapshots;")
+            _ = exec("DELETE FROM mastery_snapshots;")
 
             let sql = """
                 INSERT OR REPLACE INTO fsrs_snapshots
@@ -659,6 +704,23 @@ final class LocalIndexCache: @unchecked Sendable {
                 }
             }
 
+            let masterySQL = """
+                INSERT OR REPLACE INTO mastery_snapshots
+                (card_id, cleared_through_pass, last_cleared_day, spot_repeat_due_day,
+                 spot_repeat_origin_pass, spot_repeat_scheduled_day, last_action_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?);
+            """
+            var mStmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, masterySQL, -1, &mStmt, nil) == SQLITE_OK {
+                defer { sqlite3_finalize(mStmt) }
+                for (cardID, m) in snapshot.masteryStates {
+                    sqlite3_reset(mStmt)
+                    sqlite3_clear_bindings(mStmt)
+                    bindMasterySchedule(mStmt, cardID: cardID, schedule: m)
+                    _ = sqlite3_step(mStmt)
+                }
+            }
+
             let dayStrings = snapshot.reviewedStudyDays.map(\.description).sorted()
             let daysJSON = (try? JSONCoding.encode(dayStrings, pretty: false)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
             writeMetaLocked("fsrs_watermark", snapshot.watermark)
@@ -669,10 +731,11 @@ final class LocalIndexCache: @unchecked Sendable {
         }
     }
 
-    /// Incrementally updates a single graded card's FSRS row and refreshes the watermark in O(1).
+    /// Incrementally updates a single graded card's FSRS row (and optional Two-Phase mastery row) and refreshes the watermark in O(1).
     func updateFSRSCard(
         _ cardID: UUID,
         schedule: CardSchedule,
+        mastery: CardMasterySchedule? = nil,
         reviewedStudyDays: Set<CalendarDate>,
         latestEffectiveTime: Date,
         entryCount: Int,
@@ -692,6 +755,20 @@ final class LocalIndexCache: @unchecked Sendable {
                 bindFSRSSchedule(stmt, cardID: cardID, schedule: schedule)
                 _ = sqlite3_step(stmt)
             }
+            if let mastery {
+                let masterySQL = """
+                    INSERT OR REPLACE INTO mastery_snapshots
+                    (card_id, cleared_through_pass, last_cleared_day, spot_repeat_due_day,
+                     spot_repeat_origin_pass, spot_repeat_scheduled_day, last_action_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?);
+                """
+                var mStmt: OpaquePointer?
+                if sqlite3_prepare_v2(db, masterySQL, -1, &mStmt, nil) == SQLITE_OK {
+                    defer { sqlite3_finalize(mStmt) }
+                    bindMasterySchedule(mStmt, cardID: cardID, schedule: mastery)
+                    _ = sqlite3_step(mStmt)
+                }
+            }
             let dayStrings = reviewedStudyDays.map(\.description).sorted()
             let daysJSON = (try? JSONCoding.encode(dayStrings, pretty: false)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
             writeMetaLocked("fsrs_watermark", watermark)
@@ -700,6 +777,16 @@ final class LocalIndexCache: @unchecked Sendable {
             writeMetaLocked("fsrs_entry_count", String(entryCount))
             _ = exec("COMMIT;")
         }
+    }
+
+    private func bindMasterySchedule(_ stmt: OpaquePointer?, cardID: UUID, schedule m: CardMasterySchedule) {
+        bindText(stmt, 1, cardID.uuidString)
+        bindInt64(stmt, 2, Int64(m.clearedThroughPass))
+        bindText(stmt, 3, m.lastClearedDay?.description)
+        bindText(stmt, 4, m.spotRepeatDueDay?.description)
+        bindInt64(stmt, 5, m.spotRepeatOriginPass.map(Int64.init))
+        bindText(stmt, 6, m.spotRepeatScheduledDay?.description)
+        bindDouble(stmt, 7, m.lastActionAt?.timeIntervalSince1970)
     }
 
     private func bindFSRSSchedule(_ stmt: OpaquePointer?, cardID: UUID, schedule s: CardSchedule) {

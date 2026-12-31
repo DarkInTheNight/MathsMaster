@@ -23,6 +23,7 @@ enum DeckMerge {
         var result = a
         result.cards = merge(a.cards, b.cards)
         result.scheduler = a.scheduler ?? b.scheduler
+        result.mastery = CourseMasteryConfig.merge(a.mastery, b.mastery)
         result.schemaVersion = max(a.schemaVersion, b.schemaVersion)
         return result
     }

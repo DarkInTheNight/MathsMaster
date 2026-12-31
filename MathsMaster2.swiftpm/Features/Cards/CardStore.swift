@@ -11,6 +11,12 @@ final class CardStore {
 
     private(set) var cards: [Card] = []
     private(set) var states: [UUID: CardSchedule] = [:]
+    /// v0.34: Per-card Two-Phase Exam Mastery derived state (replayed from append-only review logs).
+    private(set) var masteryStates: [UUID: CardMasterySchedule] = [:]
+    /// v0.34: Monotonically incremented on every card/deck/mastery mutation so open `ReviewSessionView`s sync live.
+    private(set) var mutationGeneration: Int = 0
+    /// v0.34: Card IDs created by the most recent AI mutation batch (for live splicing into `ReviewSessionView`).
+    private(set) var lastAICreatedCardIDs: [UUID] = []
     private(set) var entries: [ReviewEntry] = []
     /// Cached graded reviews that count (no undone, cram or non-review lines), updated on change rather than in `View.body`.
     private(set) var effectiveReviews: [ReviewEntry] = []
@@ -21,6 +27,9 @@ final class CardStore {
     private(set) var loaded = false
     private(set) var newPerDay = 15
     private(set) var desiredRetention = 0.9
+    /// v0.34: Global default Exam Mastery target passes and exam readiness target date (from `settings.json`).
+    private(set) var defaultTargetPasses = 3
+    private(set) var examTargetDate: CalendarDate? = nil
     /// Number of review `.jsonl` files that could not be read (e.g. evicted/offline in iCloud) during the last load.
     private(set) var unreadableReviewFileCount = 0
     @ObservationIgnored private var schedulers: [UUID: DeckScheduler] = [:]
@@ -72,9 +81,12 @@ final class CardStore {
         hydrateReviewsTask = nil
         reviewsHydrated = false
         guard let store = library.fileStore else { return }
-        if let settings = try? await store.readJSON(LibrarySettings.self, at: store.url(LibraryLayout.settingsFile)) {
+        if let resolvedSettings = try? await store.readLibrarySettings() {
+            let settings = resolvedSettings.value
             newPerDay = settings.newCardsPerDay
             desiredRetention = settings.desiredRetention
+            defaultTargetPasses = settings.defaultTargetPasses
+            examTargetDate = settings.examTargetDate
         }
         var all: [Card] = []
         var needsOrderWrite: [UUID] = []
@@ -126,6 +138,7 @@ final class CardStore {
         if let watermark, let cache = library.indexCache, let snapshot = cache.loadFSRSSnapshot(matchingWatermark: watermark) {
             // Instant cache hit: schedules & streak are ready in <10ms without reading every .jsonl log.
             states = snapshot.states
+            masteryStates = snapshot.masteryStates
             reviewedStudyDays = snapshot.reviewedStudyDays
             latestEffectiveTime = snapshot.latestEffectiveTime
             cachedEntryCount = snapshot.entryCount
@@ -251,10 +264,12 @@ final class CardStore {
                 ))
             }
         }
+        let courseEpochs: [UUID: Int] = deckFiles.mapValues { max(1, $0.mastery?.epoch ?? 1) }
         return LocalIndexCache.computeReviewWatermark(
             files: stamps,
             desiredRetention: desiredRetention,
-            schedulers: schedulers
+            schedulers: schedulers,
+            courseEpochs: courseEpochs
         )
     }
 
@@ -269,6 +284,7 @@ final class CardStore {
         cache.saveFSRSSnapshot(CachedFSRSSnapshot(
             watermark: watermark,
             states: states,
+            masteryStates: masteryStates,
             reviewedStudyDays: reviewedStudyDays,
             latestEffectiveTime: latestEffectiveTime,
             entryCount: entries.count
@@ -280,6 +296,7 @@ final class CardStore {
         let base = fsrs
         let deckParams = schedulers
         let retention = desiredRetention
+        let epochs = deckFiles.mapValues { max(1, $0.mastery?.epoch ?? 1) }
         let allEffective = FSRS.effective(entries)
         let graded = allEffective.filter { $0.rating != nil && $0.kind != .cram }
         effectiveReviews = graded
@@ -291,6 +308,10 @@ final class CardStore {
         states = base.replay(entries, parameters: { cardID in
             guard let course = courseOf[cardID], let s = deckParams[course], let w = s.fsrsParams else { return nil }
             return FSRSParameters(weights: w, desiredRetention: s.desiredRetention ?? retention)
+        })
+        masteryStates = ExamMastery.replay(entries, courseEpochOfCard: { cardID in
+            guard let course = courseOf[cardID] else { return 1 }
+            return epochs[course] ?? 1
         })
     }
 
@@ -308,7 +329,7 @@ final class CardStore {
 
     func starredCount(scope: ReviewScope) -> Int {
         cards.filter { card in
-            guard ReviewQueue.isStudyable(card), card.starred else { return false }
+            guard !card.isDeleted, card.starred else { return false }
             if case .course(let id) = scope { return card.courseID == id }
             return true
         }.count
@@ -316,7 +337,7 @@ final class CardStore {
 
     func strugglingCount(scope: ReviewScope) -> Int {
         cards.filter { card in
-            guard ReviewQueue.isStudyable(card) else { return false }
+            guard !card.isDeleted && !card.isFullCourseOnly else { return false }
             if case .course(let id) = scope, card.courseID != id { return false }
             return FreeStudyBuilder.isStruggling(states[card.id] ?? .new)
         }.count
@@ -324,7 +345,7 @@ final class CardStore {
 
     func bookworkCount(scope: ReviewScope) -> Int {
         cards.filter { card in
-            guard ReviewQueue.isStudyable(card), card.isBookwork else { return false }
+            guard !card.isDeleted && !card.isFullCourseOnly, card.isBookwork else { return false }
             if case .course(let id) = scope { return card.courseID == id }
             return true
         }.count
@@ -332,13 +353,22 @@ final class CardStore {
 
     func ridersCount(scope: ReviewScope) -> Int {
         cards.filter { card in
-            guard ReviewQueue.isStudyable(card), card.isRiderOrPractice else { return false }
+            guard !card.isDeleted && !card.isFullCourseOnly, card.isRiderOrPractice else { return false }
             if case .course(let id) = scope { return card.courseID == id }
             return true
         }.count
     }
 
-    // MARK: Settings (A23)
+    // MARK: Settings (A23 & v0.34 Exam Mastery Goals)
+
+    func currentSettings() -> LibrarySettings {
+        LibrarySettings(
+            newCardsPerDay: newPerDay,
+            desiredRetention: desiredRetention,
+            defaultTargetPasses: defaultTargetPasses,
+            examTargetDate: examTargetDate
+        )
+    }
 
     func updateSettings(newCardsPerDay: Int, desiredRetention: Double) async {
         let clampedNew = min(max(newCardsPerDay, 0), 200)
@@ -355,14 +385,348 @@ final class CardStore {
             }
         }
         guard let library, let store = library.fileStore else { return }
-        let url = store.url(LibraryLayout.settingsFile)
-        var settings = (try? await store.readJSON(LibrarySettings.self, at: url)) ?? LibrarySettings()
+        var settings = (try? await store.readLibrarySettings().value) ?? LibrarySettings()
         settings.newCardsPerDay = clampedNew
         settings.desiredRetention = clampedRetention
+        settings.updatedAt = Date()
         do {
-            try await store.writeJSON(settings, to: url)
+            _ = try await store.writeLibrarySettings(settings)
         } catch {
             AppLog.shared.error("Saving flashcard settings failed: \(error)")
+        }
+    }
+
+    func updateGlobalExamGoal(defaultTargetPasses: Int, examTargetDate: CalendarDate?, now: Date = Date()) async {
+        let clampedPasses = min(max(defaultTargetPasses, 1), 20)
+        self.defaultTargetPasses = clampedPasses
+        self.examTargetDate = examTargetDate
+        bumpMutationGeneration()
+        guard let library, let store = library.fileStore else { return }
+        var settings = (try? await store.readLibrarySettings().value) ?? LibrarySettings()
+        settings.defaultTargetPasses = clampedPasses
+        settings.examTargetDate = examTargetDate
+        settings.updatedAt = now
+        do {
+            _ = try await store.writeLibrarySettings(settings)
+        } catch {
+            AppLog.shared.error("Saving global exam mastery settings failed: \(error)")
+        }
+    }
+
+    // MARK: Mutation Tracking (v0.34 Live Review Sync)
+
+    func bumpMutationGeneration(createdCardIDs: [UUID]? = nil) {
+        if let createdCardIDs {
+            lastAICreatedCardIDs = createdCardIDs
+        }
+        mutationGeneration += 1
+    }
+
+    func recordAICreatedCardIDs(_ ids: [UUID]) {
+        lastAICreatedCardIDs = ids
+    }
+
+    // MARK: Two-Phase Exam Mastery (v0.34)
+
+    func masteryConfig(for courseID: UUID) -> CourseMasteryConfig {
+        deckFiles[courseID]?.mastery ?? CourseMasteryConfig()
+    }
+
+    func masteryState(of card: Card) -> CardMasterySchedule {
+        masteryStates[card.id] ?? .empty
+    }
+
+    func courseMasterySummary(for courseID: UUID, now: Date = Date()) -> CourseMasterySummary {
+        let config = masteryConfig(for: courseID)
+        let courseExamDate = library?.manifest.course(courseID)?.examDate
+        return ExamMastery.evaluate(
+            courseID: courseID,
+            cards: cards,
+            masteryStates: masteryStates,
+            fsrsStates: states,
+            config: config,
+            courseExamDate: courseExamDate,
+            settings: currentSettings(),
+            buried: buriedTodayIDs(at: now),
+            now: now
+        )
+    }
+
+    func allCoursesMasterySummaries(now: Date = Date()) -> [CourseMasterySummary] {
+        guard let courses = library?.manifest.courses else { return [] }
+        return courses.filter { !$0.archived }.map { courseMasterySummary(for: $0.id, now: now) }
+    }
+
+    func todayMasteryQueue(scope: ReviewScope, now: Date = Date()) -> [Card] {
+        switch scope {
+        case .course(let id):
+            return courseMasterySummary(for: id, now: now).todayQueue
+        case .all:
+            let summaries = allCoursesMasterySummaries(now: now)
+            return summaries.flatMap(\.todayQueue)
+        }
+    }
+
+    func spotRepeatQueue(scope: ReviewScope, now: Date = Date()) -> [Card] {
+        let buriedIDs = buriedTodayIDs(at: now)
+        switch scope {
+        case .course(let id):
+            return courseMasterySummary(for: id, now: now).dueSpotRepeat.filter { !buriedIDs.contains($0.id) }
+        case .all:
+            return allCoursesMasterySummaries(now: now).flatMap { $0.dueSpotRepeat.filter { !buriedIDs.contains($0.id) } }
+        }
+    }
+
+    func continuePassQueue(courseID: UUID, count: Int = 10, now: Date = Date()) -> [Card] {
+        let summary = courseMasterySummary(for: courseID, now: now)
+        return ExamMastery.continuePassQueue(from: summary, buried: buriedTodayIDs(at: now), count: count)
+    }
+
+    func initialisationQueue(courseID: UUID) -> [Card] {
+        ExamMastery.initialisationQueue(cards: cards, courseID: courseID, config: masteryConfig(for: courseID))
+    }
+
+    func setInitResumeCard(_ cardID: UUID?, for courseID: UUID) async {
+        await updateCourseMasteryConfig(courseID) { config in
+            config.initResumeCardID = cardID
+        }
+    }
+
+    /// 1-tap bootstrap for an existing course deck into Phase 2 Active.
+    func bootstrapCourse(
+        _ courseID: UUID,
+        preset: BootstrapPreset = .activeToMainPausedToFullCourse,
+        targetPasses: Int? = nil,
+        targetDate: CalendarDate? = nil,
+        startPass: Int = 1,
+        now: Date = Date()
+    ) async {
+        let existing = deckFiles[courseID]?.mastery
+        let (updatedCards, config) = ExamMastery.bootstrapCards(
+            cards,
+            courseID: courseID,
+            preset: preset,
+            targetPasses: targetPasses,
+            targetDate: targetDate,
+            startPass: startPass,
+            existingConfig: existing,
+            now: now
+        )
+        var deck = deckFiles[courseID] ?? DeckFile(courseID: courseID, cards: [])
+        deck.mastery = config
+        deckFiles[courseID] = deck
+        if !updatedCards.isEmpty {
+            await saveMany(updatedCards)
+        } else {
+            await writeDeck(courseID)
+        }
+    }
+
+    /// Updates a course's `CourseMasteryConfig` in `cards.json`, recomputing mastery states if `epoch` changed.
+    func updateCourseMasteryConfig(_ courseID: UUID, now: Date = Date(), mutate: (inout CourseMasteryConfig) -> Void) async {
+        var deck = deckFiles[courseID] ?? DeckFile(courseID: courseID, cards: [])
+        var config = deck.mastery ?? CourseMasteryConfig()
+        let oldEpoch = config.epoch
+        mutate(&config)
+        config.currentPass = max(1, config.currentPass)
+        config.epoch = max(1, config.epoch)
+        config.updatedAt = now
+        deck.mastery = config
+        deckFiles[courseID] = deck
+        await writeDeck(courseID)
+        if config.epoch != oldEpoch {
+            await ensureReviewsLoaded()
+            recompute()
+            if let store = library?.fileStore {
+                let wm = await currentReviewWatermark(store: store)
+                persistFSRSSnapshot(watermark: wm)
+            }
+            bumpMutationGeneration()
+        }
+    }
+
+    func updateCourseGoal(
+        _ courseID: UUID,
+        targetPasses: Int?,
+        targetDate: CalendarDate?,
+        currentPass: Int? = nil,
+        markInitialised: Bool? = nil,
+        resetPasses: Bool = false,
+        now: Date = Date()
+    ) async {
+        await updateCourseMasteryConfig(courseID, now: now) { config in
+            if let targetPasses { config.targetPasses = min(max(targetPasses, 1), 20) }
+            if let targetDate { config.targetDate = targetDate }
+            if let markInitialised {
+                config.initialisedAt = markInitialised ? (config.initialisedAt ?? now) : nil
+            }
+            if resetPasses {
+                config.epoch += 1
+                config.currentPass = max(1, currentPass ?? 1)
+            } else if let currentPass {
+                config.currentPass = max(1, currentPass)
+            }
+        }
+    }
+
+    func setPoolTier(_ tier: CardPoolTier, for card: Card, now: Date = Date()) async {
+        var updated = card
+        updated.setPoolTier(tier, now: now)
+        await save(updated)
+    }
+
+    func setPoolTier(_ tier: CardPoolTier, for cardIDs: [UUID], now: Date = Date()) async {
+        let idSet = Set(cardIDs)
+        var changed: [Card] = []
+        for card in cards where idSet.contains(card.id) && !card.isDeleted {
+            var updated = card
+            updated.setPoolTier(tier, now: now)
+            changed.append(updated)
+        }
+        if !changed.isEmpty {
+            await saveMany(changed)
+        }
+    }
+
+    /// Marks `card` as "Good until next pass" using frontier-aware `targetPass` when `pass == nil`.
+    @discardableResult
+    func clearCardForPass(
+        _ card: Card,
+        pass: Int? = nil,
+        ms: Int,
+        session: UUID?,
+        reflips: Int = 0,
+        source: String = "app",
+        at now: Date = Date()
+    ) async -> ReviewEntry {
+        let summary = courseMasterySummary(for: card.courseID, now: now)
+        let config = masteryConfig(for: card.courseID)
+        let resolvedPass = pass ?? ExamMastery.targetPassForClearance(
+            card: card,
+            schedule: masteryState(of: card),
+            currentPass: summary.currentPass,
+            frontierOrder: summary.frontierOrder,
+            dailyPassTarget: summary.dailyPassTarget
+        )
+        let entry = ExamMastery.clearPassEntry(
+            cardID: card.id,
+            epoch: config.epoch,
+            pass: resolvedPass,
+            ms: ms,
+            session: session,
+            reflips: reflips,
+            source: source,
+            at: now
+        )
+        await append(entry, cardForIncremental: card)
+        await autoRolloverIfNeeded(courseID: card.courseID, at: now)
+        return entry
+    }
+
+    @discardableResult
+    func unclearCardForPass(
+        _ card: Card,
+        pass: Int? = nil,
+        source: String = "app",
+        at now: Date = Date()
+    ) async -> ReviewEntry {
+        let config = masteryConfig(for: card.courseID)
+        let targetPass = pass ?? config.currentPass
+        let entry = ExamMastery.unclearPassEntry(
+            cardID: card.id,
+            epoch: config.epoch,
+            pass: targetPass,
+            source: source,
+            at: now
+        )
+        await append(entry, cardForIncremental: card)
+        return entry
+    }
+
+    @discardableResult
+    func scheduleSpotRepeat(
+        _ card: Card,
+        days: Int,
+        ms: Int,
+        session: UUID?,
+        reflips: Int = 0,
+        source: String = "app",
+        at now: Date = Date()
+    ) async -> ReviewEntry {
+        let clampedDays = max(1, days)
+        let dueDay = StudyDay.day(of: now).adding(days: clampedDays)
+        return await scheduleSpotRepeat(
+            card,
+            dueDay: dueDay,
+            intervalDays: clampedDays,
+            ms: ms,
+            session: session,
+            reflips: reflips,
+            source: source,
+            at: now
+        )
+    }
+
+    @discardableResult
+    func scheduleSpotRepeat(
+        _ card: Card,
+        dueDay: CalendarDate,
+        intervalDays: Int? = nil,
+        ms: Int = 0,
+        session: UUID? = nil,
+        reflips: Int = 0,
+        source: String = "app",
+        at now: Date = Date()
+    ) async -> ReviewEntry {
+        let config = masteryConfig(for: card.courseID)
+        let summary = courseMasterySummary(for: card.courseID, now: now)
+        let entry = ExamMastery.spotRepeatEntry(
+            cardID: card.id,
+            epoch: config.epoch,
+            pass: summary.currentPass,
+            intervalDays: intervalDays,
+            dueDay: dueDay,
+            ms: ms,
+            session: session,
+            reflips: reflips,
+            source: source,
+            at: now
+        )
+        await append(entry, cardForIncremental: card)
+        await autoRolloverIfNeeded(courseID: card.courseID, at: now)
+        return entry
+    }
+
+    @discardableResult
+    func clearSpotRepeat(
+        _ card: Card,
+        source: String = "app",
+        at now: Date = Date()
+    ) async -> ReviewEntry {
+        let config = masteryConfig(for: card.courseID)
+        let entry = ExamMastery.clearSpotRepeatEntry(
+            cardID: card.id,
+            epoch: config.epoch,
+            source: source,
+            at: now
+        )
+        await append(entry, cardForIncremental: card)
+        return entry
+    }
+
+    private func autoRolloverIfNeeded(courseID: UUID, at now: Date) async {
+        let config = masteryConfig(for: courseID)
+        let courseCards = cards.filter { $0.courseID == courseID }
+        guard let nextPass = ExamMastery.shouldRolloverPass(
+            config: config,
+            cards: courseCards,
+            masteryStates: masteryStates,
+            fsrsStates: states,
+            settings: currentSettings(),
+            now: now
+        ) else { return }
+        await updateCourseMasteryConfig(courseID, now: now) { cfg in
+            cfg.currentPass = nextPass
         }
     }
 
@@ -473,6 +837,7 @@ final class CardStore {
             // Keep in-memory cards aligned with any remote additions merged in before write.
             let otherCourses = cards.filter { $0.courseID != courseID }
             cards = otherCourses + mergedDeck.cards
+            bumpMutationGeneration()
             if let cache = library.indexCache {
                 let liveCards = mergedDeck.cards.filter { !$0.isDeleted }
                 Task.detached(priority: .utility) {
@@ -530,7 +895,7 @@ final class CardStore {
         })
     }
 
-    func freeStudyQueue(scope: ReviewScope, filter: FreeStudyFilter, shuffled: Bool = false, inOrder: Bool = false) -> [Card] {
+    func freeStudyQueue(scope: ReviewScope, filter: FreeStudyFilter, shuffled: Bool = false, inOrder: Bool? = nil) -> [Card] {
         FreeStudyBuilder.build(cards: cards, states: states, scope: scope, filter: filter, shuffled: shuffled, inOrder: inOrder)
     }
 
@@ -621,6 +986,10 @@ final class CardStore {
         await append(.undo(of: entry), cardForIncremental: nil)
     }
 
+    func appendReviewEntry(_ entry: ReviewEntry, cardForIncremental: Card? = nil) async {
+        await append(entry, cardForIncremental: cardForIncremental)
+    }
+
     private func append(_ entry: ReviewEntry, cardForIncremental: Card?) async {
         var didIncremental = false
         entries.append(entry)
@@ -633,6 +1002,11 @@ final class CardStore {
            effectiveIDs.insert(entry.id).inserted {
             let before = states[entry.card] ?? .new
             states[entry.card] = fsrs(for: card).apply(entry, to: before)
+            if entry.kind == .mastery {
+                let epoch = max(1, deckFiles[card.courseID]?.mastery?.epoch ?? 1)
+                let beforeMastery = masteryStates[entry.card] ?? .empty
+                masteryStates[entry.card] = ExamMastery.apply(entry, to: beforeMastery, courseEpoch: epoch)
+            }
             latestEffectiveTime = entry.t
             if entry.rating != nil {
                 effectiveReviews.append(entry)
@@ -644,6 +1018,7 @@ final class CardStore {
             await ensureReviewsLoaded()
             recompute()
         }
+        bumpMutationGeneration()
         guard let library, let store = library.fileStore, let url = library.reviewLogURL(for: entry.t) else { return }
         do {
             try await store.append(JSONCoding.encodeLine(entry), to: url)
@@ -652,6 +1027,7 @@ final class CardStore {
                     library.indexCache?.updateFSRSCard(
                         entry.card,
                         schedule: updated,
+                        mastery: masteryStates[entry.card],
                         reviewedStudyDays: reviewedStudyDays,
                         latestEffectiveTime: latestEffectiveTime,
                         entryCount: reviewsHydrated ? entries.count : cachedEntryCount,
