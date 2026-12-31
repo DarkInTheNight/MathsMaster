@@ -366,14 +366,14 @@ final class QuestionThreadSession {
 
             let citation: String? = {
                 if let tq, let paper = model.resolvedTriposPaper {
-                    return "\(paper.displayTitle) · \(questionLabel) (\(tq.section.displayName) · \(tq.course))"
+                    return "\(paper.displayTitle) · \(questionLabel) (\(tq.section.displayName) · \(tq.courseName))"
                 }
                 return model.isPastPaper ? "\(model.manifest.title) · \(questionLabel)" : nil
             }()
 
             let wire = VPSQuestionChatRequest(
                 courseId: course?.id.uuidString,
-                courseName: course?.name ?? tq?.course,
+                courseName: course?.name ?? tq?.courseName,
                 documentKind: model.isPastPaper ? "pastPaper" : "exampleSheet",
                 documentTitle: model.manifest.title,
                 filename: model.document.fileURL.lastPathComponent,
