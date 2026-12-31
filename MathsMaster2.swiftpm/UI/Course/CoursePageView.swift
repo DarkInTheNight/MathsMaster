@@ -22,6 +22,7 @@ struct CoursePageView: View {
     @State private var bankStatusFilter: TriposAttemptFilter = .all
     @State private var showAllBankQuestions = false
     @State private var bankOpenError: String?
+    @State private var renamingHandout: DocumentSummary?
 
     var body: some View {
         ScrollView {
@@ -30,10 +31,17 @@ struct CoursePageView: View {
                 CourseNotesSection(course: course, importPDF: { importKind = .lectureNotes; showingImporter = true },
                                    newNotebook: { showingNewNotebook = true },
                                    makeCards: { document in
-                                       makeCards = MakeCardsRequest(documentPath: "\(LibraryLayout.Shelf(kind: document.kind).rawValue)/\(document.fileURL.lastPathComponent)")
+                                       makeCards = MakeCardsRequest(documentPath: relativeCourseDocumentPath(for: document))
                                    },
                                    showingMultiImport: $showingMultiImport)
-                shelf(.exampleSheet, empty: "Import example sheet PDFs. Each gets an answers notebook.")
+                ExampleSheetsHubSection(
+                    course: course,
+                    showingMineSheets: $showingMineSheets,
+                    makeCards: { document in
+                        makeCards = MakeCardsRequest(documentPath: relativeCourseDocumentPath(for: document))
+                    }
+                )
+                otherDocumentsShelf
                 pastPapersShelf
                 cardsShelf
             }
@@ -91,6 +99,22 @@ struct CoursePageView: View {
         .sheet(isPresented: $showingMineSheets) {
             MineSheetsSheet(course: course, preselected: Set(library.documents(in: course, kind: .exampleSheet).map(\.id)))
         }
+        .sheet(item: $renamingHandout) { doc in
+            NameEntrySheet(
+                title: "Rename document",
+                placeholder: "Document title",
+                confirmLabel: "Rename",
+                initialText: doc.title
+            ) { newTitle in
+                guard !newTitle.isEmpty, newTitle != doc.title else { return }
+                Task {
+                    if var manifest = try? await library.loadManifest(for: doc) {
+                        manifest.title = newTitle
+                        try? await library.saveManifest(manifest, for: doc)
+                    }
+                }
+            }
+        }
         .alert("Couldn't open past paper", isPresented: Binding(get: { bankOpenError != nil }, set: { if !$0 { bankOpenError = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -125,6 +149,12 @@ struct CoursePageView: View {
                 showingImporter = true
             } label: {
                 Label("Import example sheet…", systemImage: "list.number")
+            }
+            Button {
+                importKind = .courseDocument
+                showingImporter = true
+            } label: {
+                Label("Import handout / document…", systemImage: "doc.text")
             }
             Button {
                 importKind = .pastPaper
@@ -179,12 +209,101 @@ struct CoursePageView: View {
     private var progressLine: String {
         let notes = library.documents(in: course, kind: .lectureNotes).count
         let sheets = library.documents(in: course, kind: .exampleSheet).count
+        let handouts = courseHandouts.count
         let papers = library.documents(in: course, kind: .pastPaper).count
         let notebooks = library.documents(in: course, kind: .notebook).count
         var parts = ["\(notes) lecture notes", "\(sheets) example sheets"]
+        if handouts > 0 { parts.append("\(handouts) handout\(handouts == 1 ? "" : "s")") }
         if papers > 0 { parts.append("\(papers) past paper\(papers == 1 ? "" : "s")") }
         parts.append("\(notebooks) notebooks")
         return parts.joined(separator: " · ")
+    }
+
+    private var courseHandouts: [DocumentSummary] {
+        library.documents(in: course, kind: .courseDocument).filter { doc in
+            doc.supoMeta == nil || doc.supoMeta?.role == .courseHandout
+        }
+    }
+
+    private func relativeCourseDocumentPath(for document: DocumentSummary) -> String {
+        if let store = library.fileStore {
+            let fullRel = store.relativePath(of: document.fileURL)
+            if fullRel.hasPrefix(course.folder + "/") {
+                return String(fullRel.dropFirst(course.folder.count + 1))
+            }
+        }
+        return "\(LibraryLayout.Shelf(kind: document.kind).rawValue)/\(document.fileURL.lastPathComponent)"
+    }
+
+    @ViewBuilder
+    private var otherDocumentsShelf: some View {
+        let handouts = courseHandouts
+        if handouts.isEmpty {
+            Button {
+                importKind = .courseDocument
+                showingImporter = true
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "doc.text")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.ink2)
+                    Text("Other documents & handouts — Import syllabi, formula sheets, practice sheets or handouts…")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.ink2)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    Label("Add", systemImage: "plus")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Theme.accentSoft, in: Capsule())
+                }
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Theme.line, style: StrokeStyle(lineWidth: 1.2, dash: [5, 5]))
+                )
+            }
+            .buttonStyle(.plain)
+        } else {
+            let columns = [GridItem(.adaptive(minimum: 130, maximum: 170), spacing: 20, alignment: .top)]
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("Other documents & handouts").font(.title2.bold())
+                    Spacer()
+                    Button {
+                        importKind = .courseDocument
+                        showingImporter = true
+                    } label: {
+                        Label("Add", systemImage: "plus")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
+                    ForEach(handouts) { doc in
+                        NavigationLink(value: AppRoute.document(doc)) {
+                            DocumentTile(document: doc, colour: course.colour.color)
+                        }
+                        .buttonStyle(.plain)
+                        .longPressDelete(actions.request(for: doc)) {
+                            Button {
+                                renamingHandout = doc
+                            } label: {
+                                Label("Rename…", systemImage: "pencil")
+                            }
+                            Button {
+                                makeCards = MakeCardsRequest(documentPath: relativeCourseDocumentPath(for: doc))
+                            } label: {
+                                Label("Make cards with Antigravity", systemImage: "sparkles")
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     @ViewBuilder

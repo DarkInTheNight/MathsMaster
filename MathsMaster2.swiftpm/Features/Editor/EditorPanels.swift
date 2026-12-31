@@ -85,8 +85,30 @@ struct QuestionStrip: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(model.questions) { question in
-                            pill(question).id(question.number)
+                        if model.questions.isEmpty && model.isMarkedWorkSheet {
+                            if model.isDetectingQuestions {
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.mini)
+                                    Text("Detecting questions…")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(Theme.ink2)
+                                }
+                                .padding(.horizontal, 8)
+                            } else {
+                                Button(action: onEdit) {
+                                    Label("Split questions…", systemImage: "scissors")
+                                        .font(.caption.weight(.semibold))
+                                        .padding(.horizontal, 10)
+                                        .frame(height: 30)
+                                        .foregroundStyle(Theme.accent)
+                                        .background(Theme.accentSoft, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        } else {
+                            ForEach(model.questions) { question in
+                                pill(question).id(question.number)
+                            }
                         }
                     }
                     .padding(.horizontal, 2)
@@ -110,15 +132,46 @@ struct QuestionStrip: View {
                     theoryButton(q)
                 }
             }
-            solutionsStatusBadge
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) { model.panelCollapsed.toggle() }
-            } label: {
-                Image(systemName: model.panelCollapsed ? "chevron.down.circle" : "chevron.up.circle")
-                    .font(.title3)
-                    .frame(width: 34, height: 34)
+            if model.isMarkedWorkSheet {
+                Button {
+                    model.insertCorrectionPage()
+                } label: {
+                    Label("Correction", systemImage: "plus.rectangle.on.rectangle")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .foregroundStyle(Theme.ink)
+                        .background(Theme.surface2, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Insert correction page")
+
+                if model.hasParentSheet {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) { model.showPrintedQuestionPeek.toggle() }
+                    } label: {
+                        Label(model.showPrintedQuestionPeek ? "Hide Q" : "Show Question", systemImage: model.showPrintedQuestionPeek ? "eye.slash" : "doc.text.magnifyingglass")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .frame(height: 30)
+                            .foregroundStyle(model.showPrintedQuestionPeek ? Color.white : Theme.accent)
+                            .background(model.showPrintedQuestionPeek ? Theme.accent : Theme.accentSoft, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(model.showPrintedQuestionPeek ? "Hide printed question" : "Show printed question")
+                }
             }
-            .accessibilityLabel(model.panelCollapsed ? "Show the question" : "Hide the question")
+            solutionsStatusBadge
+            if !model.isMarkedWorkSheet {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { model.panelCollapsed.toggle() }
+                } label: {
+                    Image(systemName: model.panelCollapsed ? "chevron.down.circle" : "chevron.up.circle")
+                        .font(.title3)
+                        .frame(width: 34, height: 34)
+                }
+                .accessibilityLabel(model.panelCollapsed ? "Show the question" : "Hide the question")
+            }
             optionsMenu
         }
         .padding(.horizontal, 10)
@@ -323,20 +376,29 @@ struct QuestionStrip: View {
             if model.isPastPaper, let grades = model.pastPaperMeta.gradeSummary {
                 Text(grades)
             }
-            Section("Question image") {
-                Button {
-                    model.panelPosition = .top
-                } label: {
-                    Label("Above the page", systemImage: model.panelPosition == .top ? "checkmark" : "rectangle.tophalf.inset.filled")
-                }
-                Button {
-                    model.panelPosition = .side
-                } label: {
-                    Label("Beside the page", systemImage: model.panelPosition == .side ? "checkmark" : "rectangle.lefthalf.inset.filled")
+            if !model.isMarkedWorkSheet || model.hasParentSheet {
+                Section("Question image") {
+                    Button {
+                        model.panelPosition = .top
+                    } label: {
+                        Label("Above the page", systemImage: model.panelPosition == .top ? "checkmark" : "rectangle.tophalf.inset.filled")
+                    }
+                    Button {
+                        model.panelPosition = .side
+                    } label: {
+                        Label("Beside the page", systemImage: model.panelPosition == .side ? "checkmark" : "rectangle.lefthalf.inset.filled")
+                    }
                 }
             }
-            Button(model.isPastPaper ? "Whole paper" : "Whole sheet", systemImage: "doc.text") {
-                model.showReference.toggle()
+            if model.isMarkedWorkSheet {
+                Button("Insert correction page", systemImage: "plus.rectangle.on.rectangle") {
+                    model.insertCorrectionPage()
+                }
+            }
+            if model.isExampleSheet || model.hasParentSheet {
+                Button(model.isPastPaper ? "Whole paper" : "Whole sheet", systemImage: "doc.text") {
+                    model.showReference.toggle()
+                }
             }
             Button("Select or edit questions…", systemImage: "scissors", action: onEdit)
         } label: {

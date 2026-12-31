@@ -51,6 +51,7 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
     /// Zoom relative to "fit width" (1 = page width fills the view).
     private var pendingRelativeZoom: CGFloat = 1
     private var pendingScrollPage: Int?
+    private var pendingScrollTopY: Double = 0
     private var bottomObscured: CGFloat = 0
     private var savedNavGestureTouchTypes: [(UIGestureRecognizer, [NSNumber])] = []
     /// Per-page lightweight stroke snapshots from the last observed canvas drawing (B1 dirty-page tracking).
@@ -204,9 +205,10 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
                 canvas.setContentOffset(CGPoint(x: canvas.contentOffset.x, y: restoredY), animated: false)
                 updateVisiblePages()
             } else {
-                scrollTo(pageIndex: anchorPage, animated: false)
+                scrollTo(pageIndex: anchorPage, topY: pendingScrollTopY, animated: false)
             }
             pendingScrollPage = nil
+            pendingScrollTopY = 0
         } else {
             updateGeometry()
         }
@@ -229,7 +231,7 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
     /// Shows `pages` with their backgrounds and ink (page coordinates, keyed by page ID).
     /// Called once when the document opens and again after page edits (insert, move, delete…).
     func load(pageIDs: [UUID], sources: [PageBackgroundSource], drawings: [UUID: PKDrawing],
-              darkPaper: Bool, scrollToPage: Int? = nil, relativeZoom: CGFloat? = nil) {
+              darkPaper: Bool, scrollToPage: Int? = nil, scrollTopY: Double = 0, relativeZoom: CGFloat? = nil) {
         isLoading = true
         defer { isLoading = false }
 
@@ -264,9 +266,10 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
             applyZoomLimits()
             if let relativeZoom { canvas.zoomScale = clampZoom(fitScale(for: lastLayoutWidth) * relativeZoom) }
             updateGeometry()
-            if let scrollToPage { scrollTo(pageIndex: scrollToPage, animated: false) }
+            if let scrollToPage { scrollTo(pageIndex: scrollToPage, topY: scrollTopY, animated: false) }
         } else {
             pendingScrollPage = scrollToPage
+            pendingScrollTopY = scrollTopY
             viewIfLoaded?.setNeedsLayout()
         }
     }
@@ -540,11 +543,13 @@ final class InkCanvasController: UIViewController, PKCanvasViewDelegate, PKToolP
         updateVisiblePages()
     }
 
-    func scrollTo(pageIndex: Int, animated: Bool) {
+    func scrollTo(pageIndex: Int, topY: Double = 0, animated: Bool) {
         guard layout.frames.indices.contains(pageIndex) else { return }
         let zoom = canvas.zoomScale
         let maxY = max(-canvas.contentInset.top, canvas.contentSize.height + canvas.contentInset.bottom - canvas.bounds.height)
-        let y = min(maxY, max(-canvas.contentInset.top, (CGFloat(layout.frames[pageIndex].y) - 12) * zoom))
+        let frame = layout.frames[pageIndex]
+        let clampedTopY = min(max(0, topY), max(0, frame.height - 12))
+        let y = min(maxY, max(-canvas.contentInset.top, (CGFloat(frame.y + clampedTopY) - 12) * zoom))
         canvas.setContentOffset(CGPoint(x: canvas.contentOffset.x, y: y), animated: animated)
         if !animated { updateVisiblePages() }
     }

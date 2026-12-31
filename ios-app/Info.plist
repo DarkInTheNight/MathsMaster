@@ -28,6 +28,8 @@
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Record voice notes and questions to transcribe into MathsMaster.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Scan handwritten marked scripts, supervision notes, and handouts into MathsMaster.</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UIApplicationSupportsIndirectInputEvents</key>

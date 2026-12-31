@@ -317,4 +317,109 @@ import Testing
         #expect(loaded.count == 1)
         #expect(loaded[0].supoMeta == meta)
     }
+
+    @Test func supoGroupingUnitesSheetsCompanionsAndStandaloneGroups() {
+        let es1ID = UUID()
+        let es2ID = UUID()
+        let es1MarkedID = UUID()
+        let es1NotesID = UUID()
+        let es2AshtonID = UUID()
+        let revMarkedID = UUID()
+        let revNotesID = UUID()
+        let preSheetSubID = UUID()
+        let handoutID = UUID()
+
+        let docs: [SupoDocDescriptor] = [
+            SupoDocDescriptor(id: es2ID, kind: .exampleSheet, title: "V+M ES2", supoMeta: nil),
+            SupoDocDescriptor(id: es1ID, kind: .exampleSheet, title: "V+M ES1", supoMeta: nil),
+            SupoDocDescriptor(
+                id: es1MarkedID,
+                kind: .courseDocument,
+                title: "V+M ES1 Marked",
+                supoMeta: SupoDocumentMeta(role: .markedWork, parentSheetID: es1ID, supoKey: "es1", sheetNumber: 1, markedStage: .markedAndCorrected)
+            ),
+            SupoDocDescriptor(
+                id: es1NotesID,
+                kind: .courseDocument,
+                title: "V+M ES1 Supo Notes",
+                supoMeta: SupoDocumentMeta(role: .supoNotes, parentSheetID: nil, supoKey: "es1", sheetNumber: 1)
+            ),
+            SupoDocDescriptor(
+                id: es2AshtonID,
+                kind: .courseDocument,
+                title: "V+M ES2 Ashton Notes",
+                supoMeta: SupoDocumentMeta(role: .sheetAttachment, parentSheetID: es2ID, supoKey: "es2", sheetNumber: 2)
+            ),
+            SupoDocDescriptor(
+                id: revMarkedID,
+                kind: .courseDocument,
+                title: "V+M Revision Supo Marked",
+                supoMeta: SupoDocumentMeta(role: .markedWork, parentSheetID: nil, supoKey: "revision", supoTitle: "Revision Supo", sheetNumber: 90, markedStage: .markedAndCorrected)
+            ),
+            SupoDocDescriptor(
+                id: revNotesID,
+                kind: .courseDocument,
+                title: "V+M Revision Supo Notes",
+                supoMeta: SupoDocumentMeta(role: .supoNotes, parentSheetID: nil, supoKey: "revision", supoTitle: "Revision Supo", sheetNumber: 90)
+            ),
+            SupoDocDescriptor(
+                id: preSheetSubID,
+                kind: .courseDocument,
+                title: "Linear Algebra ES3 Submission",
+                supoMeta: SupoDocumentMeta(role: .markedWork, parentSheetID: nil, supoKey: "es3", supoTitle: "Example Sheet 3", sheetNumber: 3, markedStage: .unmarkedSubmission)
+            ),
+            SupoDocDescriptor(
+                id: handoutID,
+                kind: .courseDocument,
+                title: "Practice Integrals Sheet",
+                supoMeta: SupoDocumentMeta(role: .courseHandout)
+            ),
+        ]
+
+        let groups = SupoGrouping.buildGroups(from: docs)
+        // Handout is excluded; 4 groups ordered ES1 (1), ES2 (2), standalone ES3 (3), standalone Revision Supo (90).
+        #expect(groups.count == 4)
+        #expect(groups[0].primarySheetID == es1ID)
+        #expect(groups[0].markedWorkID == es1MarkedID)
+        #expect(groups[0].supoNotesIDs == [es1NotesID])
+        #expect(groups[0].allDocumentIDs == [es1ID, es1MarkedID, es1NotesID])
+
+        #expect(groups[1].primarySheetID == es2ID)
+        #expect(groups[1].attachmentIDs == [es2AshtonID])
+
+        #expect(groups[2].isStandalone)
+        #expect(groups[2].title == "Example Sheet 3")
+        #expect(groups[2].markedWorkID == preSheetSubID)
+
+        #expect(groups[3].isStandalone)
+        #expect(groups[3].title == "Revision Supo")
+        #expect(groups[3].markedWorkID == revMarkedID)
+        #expect(groups[3].supoNotesIDs == [revNotesID])
+    }
+
+    @Test func supoGroupingTrimsRedundantAttachmentPrefixes() {
+        #expect(
+            SupoGrouping.trimmedAttachmentLabel(title: "V+M ES2 Ashton Notes", groupTitle: "V+M ES2", courseName: "Vectors and Matrices")
+                == "Ashton Notes"
+        )
+        #expect(
+            SupoGrouping.trimmedAttachmentLabel(title: "VC ES3 Ashton Notes", groupTitle: "VC ES3", courseName: "Vector Calculus")
+                == "Ashton Notes"
+        )
+        #expect(
+            SupoGrouping.trimmedAttachmentLabel(title: "Analysis ES1 - Extension Problems", groupTitle: "Example Sheet 1", courseName: "Analysis I")
+                == "Extension Problems"
+        )
+        #expect(
+            SupoGrouping.trimmedAttachmentLabel(title: "Revision Supo Hints", groupTitle: "Revision Supo", courseName: "Probability")
+                == "Hints"
+        )
+        #expect(
+            SupoGrouping.trimmedAttachmentLabel(title: "V+M ES2", groupTitle: "V+M ES2", courseName: "Vectors and Matrices")
+                == "V+M ES2"
+        )
+        #expect(SupoGrouping.slugifySupoKey(from: "Revision Supo") == "revision")
+        #expect(SupoGrouping.slugifySupoKey(from: "Example Sheet 4") == "es4")
+        #expect(SupoGrouping.slugifySupoKey(from: "Easter Mock Supo") == "easter-mock-supo")
+    }
 }
