@@ -34,7 +34,8 @@ struct TopicGatherSheet: View {
     }
 
     private var candidateCards: [Card] {
-        store.cards(in: selectedCourseID)
+        // v0.34 §5.1: Topic Gather excludes `.fullCourseOnly` cards by default.
+        store.cards(in: selectedCourseID).filter { !$0.isFullCourseOnly }
     }
 
     private var selectedCourse: Course? {
@@ -175,7 +176,7 @@ struct TopicGatherSheet: View {
                 .controlSize(.large)
 
                 Button {
-                    launchStudy(shuffled: false)
+                    launchStudy(shuffled: false, inOrder: false)
                 } label: {
                     Label("By relevance", systemImage: "sparkles")
                 }
@@ -183,7 +184,7 @@ struct TopicGatherSheet: View {
                 .controlSize(.large)
 
                 Button {
-                    launchStudy(shuffled: true)
+                    launchStudy(shuffled: true, inOrder: false)
                 } label: {
                     Label("Shuffle", systemImage: "shuffle")
                 }
@@ -264,7 +265,7 @@ struct TopicGatherSheet: View {
         }
     }
 
-    private func launchStudy(shuffled: Bool, inOrder: Bool = false) {
+    private func launchStudy(shuffled: Bool, inOrder: Bool = true) {
         let title = "Topic: \(topic.trimmingCharacters(in: .whitespacesAndNewlines))"
         let request = ReviewSessionRequest.customCards(
             matchedCards.map(\.id),

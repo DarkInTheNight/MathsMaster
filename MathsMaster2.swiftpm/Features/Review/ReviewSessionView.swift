@@ -1,9 +1,42 @@
 import SwiftUI
 import PencilKit
 
-/// Full-screen review (design plan §4.3): supports both Scheduled (Anki / FSRS-6) and
-/// Quizlet-style Free Study (FSRS paused), with persistent Apple Pencil/finger scratchpad,
-/// Star, Skip (bury for today), Undo, and Suspend controls.
+extension ReviewSessionRequest {
+    static func initialiseCourse(_ courseID: UUID, courseName: String) -> ReviewSessionRequest {
+        ReviewSessionRequest(
+            scope: .course(courseID),
+            mode: .scheduled,
+            filter: .custom([]),
+            inOrder: true,
+            title: "Initialise · \(courseName)"
+        )
+    }
+
+    static func spotRepeats(_ scope: ReviewScope, courseName: String? = nil) -> ReviewSessionRequest {
+        let title = courseName.map { "Spot-Repeats · \($0)" } ?? "Spot-Repeats"
+        return ReviewSessionRequest(
+            scope: scope,
+            mode: .scheduled,
+            filter: .custom([]),
+            inOrder: true,
+            title: title
+        )
+    }
+
+    static func continuePass(_ courseID: UUID, courseName: String) -> ReviewSessionRequest {
+        ReviewSessionRequest(
+            scope: .course(courseID),
+            mode: .scheduled,
+            filter: .custom([]),
+            inOrder: true,
+            title: "Continue Pass · \(courseName)"
+        )
+    }
+}
+
+/// Full-screen review (design plan §4.3 & v0.34 §5.2): supports Two-Phase Exam Mastery
+/// (Phase 1 Initialisation, Phase 2 Main Pool & Spot-Repeats) and Free Study, with persistent
+/// Apple Pencil/finger scratchpad, per-card session ink memory across `◀`/`▶` steps, and live AI sync.
 struct ReviewSessionView: View {
     let request: ReviewSessionRequest
 
@@ -19,14 +52,27 @@ struct ReviewSessionView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(\.dismiss) private var dismiss
 
+    private enum SessionKind: Equatable {
+        case phase1Init(courseID: UUID)
+        case phase2Mastery
+        case freeStudy
+    }
+
+    private struct SessionCardSnapshot {
+        var drawingData: Data?
+        var revealed: Bool
+        var revealedStages: Int
+    }
+
     private enum UndoAction {
-        case graded(card: Card, entry: ReviewEntry, index: Int, requeued: Bool)
+        case masteryLogged(card: Card, entry: ReviewEntry, index: Int, wasCleared: Bool)
+        case poolTierChanged(card: Card, previousTier: CardPoolTier?, previousSuspended: Bool, newTier: CardPoolTier, index: Int, wasInit: Bool)
         case skipped(card: Card, index: Int, buriedInStore: Bool, previousFreeMark: FreeStudyProgress.Mark?)
         case freeMarked(card: Card, previousMark: FreeStudyProgress.Mark?, index: Int)
-        case suspended(card: Card, index: Int)
     }
 
     @AppStorage("review.stepByStepReveal") private var stepByStepReveal = false
+    @State private var sessionKind: SessionKind = .phase2Mastery
     @State private var queue: [Card] = []
     @State private var index = 0
     @State private var started = false
@@ -37,9 +83,15 @@ struct ReviewSessionView: View {
     @State private var canvasController = AttemptCanvasController()
     @State private var canUndoInk = false
     @State private var canRedoInk = false
+    @State private var snapshots: [UUID: SessionCardSnapshot] = [:]
     @State private var shownAt = Date()
     @State private var session = UUID()
     @State private var done: [ReviewEntry] = []
+    @State private var clearedCount = 0
+    @State private var spotRepeatCount = 0
+    @State private var phase1KeptCount = 0
+    @State private var phase1RetiredCount = 0
+    @State private var completedPassNumber: Int? = nil
     @State private var skippedCount = 0
     @State private var freeProgress = FreeStudyProgress()
     @State private var undoStack: [UndoAction] = []
@@ -47,11 +99,20 @@ struct ReviewSessionView: View {
     @State private var section: Int?
     @State private var editing: Card?
     @State private var thread: ThreadRequest?
+    @State private var customDaysCard: Card?
     @State private var reflips = ReflipTracker()
+    @State private var isApplyingLocalAction = false
+    @State private var splicedCreatedIDs: Set<UUID> = []
+    @State private var syncBanner: String?
+    @State private var syncBannerTask: Task<Void, Never>?
     @AppStorage("review.splitRatio") private var splitRatio = ScratchpadGeometry.defaultSplit
     @State private var splitDragStart: Double?
 
-    private var isFreeStudy: Bool { request.mode == .freeStudy }
+    private var isFreeStudy: Bool { sessionKind == .freeStudy }
+    private var isPhase1Init: Bool {
+        if case .phase1Init = sessionKind { return true }
+        return false
+    }
     private var current: Card? { index < queue.count ? queue[index] : nil }
 
     private func stages(for card: Card) -> [CardText.ProofStage] {
@@ -71,12 +132,25 @@ struct ReviewSessionView: View {
     var body: some View {
         VStack(spacing: 0) {
             topBar
-            if let card = current {
-                cardArea(card)
-            } else if started {
-                summary
-            } else {
-                ProgressView().frame(maxHeight: .infinity)
+            ZStack(alignment: .top) {
+                if let card = current {
+                    cardArea(card)
+                } else if started {
+                    summary
+                } else {
+                    ProgressView().frame(maxHeight: .infinity)
+                }
+                if let syncBanner {
+                    Text(syncBanner)
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.regularMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Theme.accent.opacity(0.3)))
+                        .shadow(color: .black.opacity(0.08), radius: 8, y: 3)
+                        .padding(.top, 10)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
             }
         }
         .background(Theme.background)
@@ -93,13 +167,31 @@ struct ReviewSessionView: View {
                 revealed = true
             }
         }
+        .onChange(of: store.mutationGeneration) { _, _ in
+            guard started, !isApplyingLocalAction else { return }
+            reconcileWithStore()
+        }
         .sheet(item: $editing) { card in
             CardEditorView(card: card) { updated in
                 replace(updated)
             }
         }
+        .sheet(item: $customDaysCard) { card in
+            NameEntrySheet(
+                title: "Spot-repeat in how many days?",
+                placeholder: "e.g. 5",
+                confirmLabel: "Schedule",
+                message: "Enter a number of days from today (1–90).",
+                initialText: "5"
+            ) { raw in
+                let parsed = Int(raw.filter(\.isNumber)) ?? 0
+                guard parsed >= 1 else { return }
+                let days = min(parsed, 90)
+                Task { await scheduleSpotRepeat(card, days: days) }
+            }
+        }
         .fullScreenCover(item: $thread, onDismiss: {
-            refreshCurrentFromStore()
+            reconcileWithStore()
         }) {
             CardThreadView(request: $0)
         }
@@ -119,8 +211,7 @@ struct ReviewSessionView: View {
 
     /// Swaps in a brand-new `PKCanvasView` (and bumps the key below) so UIKit/PencilKit can never reuse stale ink tiles from
     /// the previous card. `newCard: false` is a re-flip of the same card: the reflip count is kept.
-    private func resetScratchpad(newCard: Bool) {
-        // A re-flip keeps the student's ink (and the same canvas); only the count changes.
+    private func resetScratchpad(newCard: Bool, restoredDrawingData: Data? = nil) {
         guard newCard else {
             reflips.reflip()
             return
@@ -129,18 +220,175 @@ struct ReviewSessionView: View {
         reflips.newCard()
         let fresh = AttemptCanvasController()
         wire(fresh)
+        if let restoredDrawingData, !restoredDrawingData.isEmpty {
+            fresh.loadDrawingData(restoredDrawingData)
+        }
         canvasController = fresh
-        hasInk = false
+        hasInk = restoredDrawingData != nil && !(restoredDrawingData?.isEmpty ?? true)
         canUndoInk = false
         canRedoInk = false
     }
 
+    private func saveSnapshot(for card: Card) {
+        let drawing = canvasController.canvas.drawing
+        let data = drawing.strokes.isEmpty ? nil : drawing.dataRepresentation()
+        snapshots[card.id] = SessionCardSnapshot(
+            drawingData: data,
+            revealed: revealed,
+            revealedStages: revealedStages
+        )
+    }
+
+    private func restoreSnapshot(for card: Card) {
+        if let snap = snapshots[card.id] {
+            revealed = snap.revealed
+            revealedStages = snap.revealedStages
+            resetScratchpad(newCard: true, restoredDrawingData: snap.drawingData)
+        } else {
+            revealed = false
+            revealedStages = 0
+            resetScratchpad(newCard: true)
+        }
+        shownAt = Date()
+        section = nil
+    }
+
     private func buildInitialQueue() {
+        splicedCreatedIDs = Set(store.lastAICreatedCardIDs)
         switch request.mode {
-        case .scheduled:
-            queue = store.queue(scope: request.scope)
         case .freeStudy:
+            sessionKind = .freeStudy
             queue = store.freeStudyQueue(scope: request.scope, filter: request.filter, shuffled: request.shuffled, inOrder: request.inOrder)
+
+        case .scheduled:
+            let title = request.title ?? ""
+            switch request.scope {
+            case .course(let courseID):
+                if title.hasPrefix("Initialise") {
+                    sessionKind = .phase1Init(courseID: courseID)
+                    queue = store.initialisationQueue(courseID: courseID)
+                } else if title.hasPrefix("Spot-Repeats") {
+                    sessionKind = .phase2Mastery
+                    queue = store.spotRepeatQueue(scope: .course(courseID))
+                } else if title.hasPrefix("Continue Pass") {
+                    sessionKind = .phase2Mastery
+                    queue = store.continuePassQueue(courseID: courseID, count: 10)
+                } else if !store.masteryConfig(for: courseID).isInitialised {
+                    sessionKind = .phase1Init(courseID: courseID)
+                    queue = store.initialisationQueue(courseID: courseID)
+                } else {
+                    sessionKind = .phase2Mastery
+                    queue = store.todayMasteryQueue(scope: .course(courseID))
+                }
+
+            case .all:
+                sessionKind = .phase2Mastery
+                if title.hasPrefix("Spot-Repeats") {
+                    queue = store.spotRepeatQueue(scope: .all)
+                } else {
+                    let todayQ = store.todayMasteryQueue(scope: .all)
+                    let anyInitialised = store.allCoursesMasterySummaries().contains(where: \.isInitialised)
+                    if !todayQ.isEmpty || anyInitialised {
+                        queue = todayQ
+                    } else {
+                        // Fallback for uninitialised libraries / CI smoke tests (`MM_SMOKE_SCREEN=review`).
+                        queue = CourseOrder.sorted(store.queue(scope: .all))
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Live AI Sync (§2.5)
+
+    private func reconcileWithStore() {
+        let anchorID = current?.id
+        let anchorOrder = current?.courseOrder
+        let anchorIndex = index
+        var bannerMessage: String?
+        var orderChanged = false
+
+        var updatedQueue: [Card] = []
+        updatedQueue.reserveCapacity(queue.count)
+
+        for oldCard in queue {
+            guard let live = store.card(id: oldCard.id) else {
+                if oldCard.id == anchorID {
+                    let label = anchorOrder.map { "#\($0)" } ?? "Card"
+                    bannerMessage = "\(label) moved to Trash"
+                }
+                continue
+            }
+            if case .course(let scopeID) = request.scope, live.courseID != scopeID {
+                if oldCard.id == anchorID {
+                    let dest = library.manifest.course(live.courseID)?.name ?? "another course"
+                    let label = anchorOrder.map { "#\($0)" } ?? "Card"
+                    bannerMessage = "\(label) moved to \(dest)"
+                }
+                continue
+            }
+            if sessionKind == .phase2Mastery && live.isFullCourseOnly {
+                if oldCard.id == anchorID {
+                    let label = anchorOrder.map { "#\($0)" } ?? "Card"
+                    bannerMessage = "\(label) moved to Full-course only"
+                }
+                continue
+            }
+            if live.courseOrder != oldCard.courseOrder {
+                orderChanged = true
+            }
+            updatedQueue.append(live)
+        }
+
+        // Splice in newly created / split companion cards from AI mutations.
+        var splicedCount = 0
+        for newID in store.lastAICreatedCardIDs where !splicedCreatedIDs.contains(newID) {
+            splicedCreatedIDs.insert(newID)
+            guard !updatedQueue.contains(where: { $0.id == newID }),
+                  let live = store.card(id: newID) else { continue }
+            if case .course(let scopeID) = request.scope, live.courseID != scopeID { continue }
+            if sessionKind == .phase2Mastery && live.isFullCourseOnly { continue }
+            updatedQueue.append(live)
+            splicedCount += 1
+            orderChanged = true
+        }
+
+        if orderChanged && (request.inOrder || !isFreeStudy) {
+            updatedQueue = CourseOrder.sorted(updatedQueue)
+        }
+
+        queue = updatedQueue
+
+        if let anchorID, let newIndex = queue.firstIndex(where: { $0.id == anchorID }) {
+            // Keep the open card and its active scratchpad intact.
+            index = newIndex
+            if splicedCount > 0 && bannerMessage == nil {
+                bannerMessage = splicedCount == 1 ? "Added 1 companion card to this session" : "Added \(splicedCount) cards to this session"
+            }
+        } else if anchorID != nil {
+            // Current card was removed (deleted, moved, or retired); advance cleanly to the next card in courseOrder.
+            index = min(anchorIndex, queue.count)
+            if let nextCard = current {
+                restoreSnapshot(for: nextCard)
+            } else {
+                revealed = false
+                revealedStages = 0
+                resetScratchpad(newCard: true)
+            }
+        }
+
+        if let bannerMessage {
+            showSyncBanner(bannerMessage)
+        }
+    }
+
+    private func showSyncBanner(_ message: String) {
+        syncBannerTask?.cancel()
+        withAnimation(.snappy) { syncBanner = message }
+        syncBannerTask = Task {
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            withAnimation(.snappy) { syncBanner = nil }
         }
     }
 
@@ -155,12 +403,19 @@ struct ReviewSessionView: View {
                     HStack(spacing: 8) {
                         Text(sessionTitle).font(.headline).lineLimit(1)
                         if isFreeStudy {
-                            Label("Free Study · FSRS paused", systemImage: "pause.circle.fill")
+                            Label("Free Study", systemImage: "pause.circle.fill")
                                 .font(.caption.weight(.semibold))
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 3)
                                 .background(Theme.hard.opacity(0.16), in: Capsule())
                                 .foregroundStyle(Theme.hard)
+                        } else if isPhase1Init {
+                            Label("Phase 1 · Initialise", systemImage: "tray.and.arrow.down")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 3)
+                                .background(Theme.accentSoft, in: Capsule())
+                                .foregroundStyle(Theme.accent)
                         }
                     }
                 }
@@ -198,7 +453,7 @@ struct ReviewSessionView: View {
                             .font(.subheadline)
                     }
                     .buttonStyle(.bordered)
-                    .accessibilityLabel(isFreeStudy ? "Skip card" : "Skip and bury for today")
+                    .accessibilityLabel(isFreeStudy ? "Skip card" : "Skip for today")
                 }
 
                 Button { Task { await undoLast() } } label: {
@@ -220,10 +475,13 @@ struct ReviewSessionView: View {
     }
 
     private func cardMoreMenu(_ card: Card) -> some View {
-        Menu {
+        let isFullOnly = card.isFullCourseOnly
+        return Menu {
             Button { editing = card } label: { Label("Edit card", systemImage: "pencil") }
             Button {
                 Task {
+                    isApplyingLocalAction = true
+                    defer { isApplyingLocalAction = false }
                     var c = card
                     c.flagged.toggle()
                     await store.save(c)
@@ -233,16 +491,29 @@ struct ReviewSessionView: View {
                 Label(card.flagged ? "Remove flag" : "Flag card", systemImage: card.flagged ? "flag.slash" : "flag")
             }
             Button {
-                Task { await toggleSuspend(card) }
+                Task { await togglePoolTier(card) }
             } label: {
-                Label(card.suspended ? "Unsuspend card" : "Suspend card", systemImage: card.suspended ? "play.circle" : "pause.circle")
+                Label(isFullOnly ? "Move to Main Pool" : "Move to Full-course only", systemImage: isFullOnly ? "tray.and.arrow.up" : "archivebox")
             }
-            if isFreeStudy && queue.count - index > 1 {
+            if isFreeStudy {
                 Divider()
                 Button {
-                    shuffleRemaining()
+                    Task { await quickSpotRepeatFromFreeStudy(card, days: 1) }
                 } label: {
-                    Label("Shuffle remaining", systemImage: "shuffle")
+                    Label("Spot-repeat Tomorrow (+1d)", systemImage: "clock.arrow.circlepath")
+                }
+                Button {
+                    Task { await quickSpotRepeatFromFreeStudy(card, days: 7) }
+                } label: {
+                    Label("Spot-repeat Next week (+7d)", systemImage: "calendar.badge.clock")
+                }
+                if queue.count - index > 1 {
+                    Divider()
+                    Button {
+                        shuffleRemaining()
+                    } label: {
+                        Label("Shuffle remaining", systemImage: "shuffle")
+                    }
                 }
             }
         } label: {
@@ -256,7 +527,7 @@ struct ReviewSessionView: View {
         if let custom = request.title, !custom.isEmpty { return custom }
         let base: String
         switch request.scope {
-        case .all: base = "All courses"
+        case .all: base = "Today's Plan"
         case .course(let id): base = library.manifest.course(id)?.name ?? "Course"
         }
         if isFreeStudy {
@@ -267,8 +538,8 @@ struct ReviewSessionView: View {
 
     @ViewBuilder
     private var countsLabel: some View {
+        let pos = min(index + 1, max(queue.count, 1))
         if isFreeStudy {
-            let pos = min(index + 1, max(queue.count, 1))
             HStack(spacing: 8) {
                 Text("\(queue.isEmpty ? 0 : pos) / \(queue.count) · ✓ \(freeProgress.gotItCount) · ↻ \(freeProgress.stillLearningCount)")
                     .font(.subheadline.monospacedDigit())
@@ -277,18 +548,29 @@ struct ReviewSessionView: View {
                     CourseOrderBadge(order: n)
                 }
             }
-        } else {
-            let rest = queue.dropFirst(index)
-            let n = rest.filter { store.state(of: $0).isNew }.count
-            let l = rest.filter { store.state(of: $0).isLearning }.count
+        } else if isPhase1Init {
             HStack(spacing: 8) {
-                Text("New \(n) · Learning \(l) · Review \(rest.count - n - l)")
+                Text("\(queue.isEmpty ? 0 : pos) / \(queue.count) · Pool \(phase1KeptCount) · Full-only \(phase1RetiredCount)")
                     .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(Theme.ink2)
                 if let o = current?.courseOrder {
                     CourseOrderBadge(order: o)
                 }
             }
-                .foregroundStyle(Theme.ink2)
+        } else {
+            HStack(spacing: 8) {
+                let passBadge: String = {
+                    guard let card = current else { return "" }
+                    let s = store.courseMasterySummary(for: card.courseID)
+                    return s.isInitialised ? "Pass \(s.currentPass)/\(s.targetPasses) · " : ""
+                }()
+                Text("\(passBadge)\(queue.isEmpty ? 0 : pos) / \(queue.count)")
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(Theme.ink2)
+                if let o = current?.courseOrder {
+                    CourseOrderBadge(order: o)
+                }
+            }
         }
     }
 
@@ -337,7 +619,6 @@ struct ReviewSessionView: View {
     private static let handleWidth: CGFloat = 26
 
     /// Draggable divider between the live scratchpad (left) and the answer pane (right).
-    /// Drag to resize, double-tap to reset to the default split, chevron button to tuck the answer to the right (≈75/25).
     private func splitHandle(totalWidth: CGFloat) -> some View {
         ZStack {
             Rectangle().fill(Theme.surface2)
@@ -380,7 +661,8 @@ struct ReviewSessionView: View {
     }
 
     private func frontPane(_ card: Card, media: URL?) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let scheduleBadge = liveScheduleBadge(for: card)
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text(card.label.displayName)
                     .font(.caption.weight(.semibold))
@@ -392,6 +674,13 @@ struct ReviewSessionView: View {
                 }
                 if card.flagged {
                     Image(systemName: "flag.fill").font(.caption).foregroundStyle(Theme.hard)
+                }
+                if let scheduleBadge {
+                    Text(scheduleBadge.text)
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(scheduleBadge.tint.opacity(0.15), in: Capsule())
+                        .foregroundStyle(scheduleBadge.tint)
                 }
                 if isFreeStudy, let mark = freeProgress.mark(for: card.id) {
                     Text(mark == .gotIt ? "Got it" : (mark == .stillLearning ? "Still learning" : "Skipped"))
@@ -419,6 +708,27 @@ struct ReviewSessionView: View {
                 revealNext(for: card)
             }
         }
+    }
+
+    private func liveScheduleBadge(for card: Card) -> (text: String, tint: Color)? {
+        guard !isPhase1Init else { return nil }
+        let ms = store.masteryState(of: card)
+        let today = StudyDay.day(of: Date())
+        if let spotDue = ms.effectiveSpotDue(for: card, lastReview: store.state(of: card).lastReview) {
+            let days = today.days(to: spotDue)
+            if days <= 0 {
+                return ("Spot-repeat due", Theme.hard)
+            } else if days == 1 {
+                return ("Scheduled: Tomorrow (+1d)", Theme.accent)
+            } else {
+                return ("Scheduled: +\(days)d", Theme.accent)
+            }
+        }
+        let cfg = store.masteryConfig(for: card.courseID)
+        if cfg.isInitialised, ms.clearedThroughPass >= max(1, cfg.currentPass) {
+            return ("Cleared for Pass \(max(1, cfg.currentPass)) ✓", Theme.good)
+        }
+        return nil
     }
 
     private func answerPane(_ card: Card, media: URL?) -> some View {
@@ -485,7 +795,7 @@ struct ReviewSessionView: View {
         .padding(12)
     }
 
-    /// Explain, Discuss, Check my attempt, and Jump to Source Proof (design plan §4.3 step 6, #3).
+    /// Explain, Discuss, Check my attempt, and Jump to Source Proof (unchanged).
     private func claudeRow(_ card: Card) -> some View {
         HStack(spacing: 10) {
             Button { flipBack(card) } label: { Label("Flip back & try again", systemImage: "arrow.uturn.backward.circle.fill") }
@@ -505,8 +815,6 @@ struct ReviewSessionView: View {
         .buttonStyle(.bordered)
     }
 
-    /// *Check my work*: the scratchpad PNG (full canvas width, not cropped) goes straight into the card's one conversation (`CardThreadView`), where the
-    /// marking is rendered with full MathJax and the student can keep asking follow-ups in the same session.
     private func checkWork(_ card: Card) {
         let currentDrawing = canvasController.canvas.drawing
         guard !currentDrawing.strokes.isEmpty,
@@ -514,7 +822,6 @@ struct ReviewSessionView: View {
         thread = ThreadRequest(cardID: card.id, attempt: png)
     }
 
-    /// *Flip back & try again*: hides the back, keeps the student's ink, and counts the re-flip (logged with the review; never blocks rating).
     private func flipBack(_ card: Card) {
         withAnimation(.snappy) {
             revealed = false
@@ -537,16 +844,7 @@ struct ReviewSessionView: View {
                 Button { canvasController.undo() } label: { Image(systemName: "arrow.uturn.backward.circle") }
                     .buttonStyle(.bordered)
                     .disabled(!canUndoInk)
-                if isFreeStudy {
-                    Button { stepFreeStudy(by: -1) } label: { Image(systemName: "chevron.left") }
-                        .buttonStyle(.bordered)
-                        .disabled(index == 0)
-                        .accessibilityLabel("Previous card")
-                    Button { stepFreeStudy(by: 1) } label: { Image(systemName: "chevron.right") }
-                        .buttonStyle(.bordered)
-                        .disabled(index >= queue.count - 1)
-                        .accessibilityLabel("Next card")
-                }
+                stepChevrons
                 Spacer()
                 if stepping {
                     Button { revealAll(for: card) } label: {
@@ -574,6 +872,7 @@ struct ReviewSessionView: View {
                 Button { canvasController.undo() } label: { Image(systemName: "arrow.uturn.backward.circle") }
                     .buttonStyle(.bordered)
                     .disabled(!canUndoInk)
+                stepChevrons
                 if portrait {
                     Button { sideBySide.toggle() } label: { Image(systemName: "rectangle.split.2x1") }.buttonStyle(.bordered)
                 }
@@ -594,29 +893,40 @@ struct ReviewSessionView: View {
                 .controlSize(.large)
                 .keyboardShortcut(.space, modifiers: [])
             } else if isFreeStudy {
-                Button { stepFreeStudy(by: -1) } label: { Image(systemName: "chevron.left") }
-                    .buttonStyle(.bordered)
-                    .disabled(index == 0)
-                    .accessibilityLabel("Previous card")
+                stepChevrons
                 if portrait {
                     Button { sideBySide.toggle() } label: { Image(systemName: "rectangle.split.2x1") }.buttonStyle(.bordered)
                 }
                 Spacer()
                 freeStudyButtons(card)
-                Button { stepFreeStudy(by: 1) } label: { Image(systemName: "chevron.right") }
-                    .buttonStyle(.bordered)
-                    .accessibilityLabel("Next card")
-            } else {
-                Button { editing = card } label: { Image(systemName: "pencil") }.buttonStyle(.bordered)
-                Button { Task { var c = card; c.flagged.toggle(); await store.save(c); replace(c) } } label: {
-                    Image(systemName: card.flagged ? "flag.fill" : "flag")
-                }.buttonStyle(.bordered)
+            } else if isPhase1Init {
+                stepChevrons
                 if portrait {
                     Button { sideBySide.toggle() } label: { Image(systemName: "rectangle.split.2x1") }.buttonStyle(.bordered)
                 }
                 Spacer()
-                gradeButtons(card)
+                phase1Buttons(card)
+            } else {
+                stepChevrons
+                if portrait {
+                    Button { sideBySide.toggle() } label: { Image(systemName: "rectangle.split.2x1") }.buttonStyle(.bordered)
+                }
+                Spacer()
+                phase2Buttons(card)
             }
+        }
+    }
+
+    private var stepChevrons: some View {
+        HStack(spacing: 6) {
+            Button { stepCard(by: -1) } label: { Image(systemName: "chevron.left") }
+                .buttonStyle(.bordered)
+                .disabled(index == 0)
+                .accessibilityLabel("Previous card")
+            Button { stepCard(by: 1) } label: { Image(systemName: "chevron.right") }
+                .buttonStyle(.bordered)
+                .disabled(index >= queue.count - 1)
+                .accessibilityLabel("Next card")
         }
     }
 
@@ -648,37 +958,115 @@ struct ReviewSessionView: View {
         }
     }
 
-    private func gradeButtons(_ card: Card) -> some View {
-        let outcomes = store.fsrs(for: card).outcomes(for: store.state(of: card), at: Date())
-        return HStack(spacing: 8) {
-            ForEach(Rating.allCases, id: \.self) { rating in
-                Button { Task { await grade(card, rating) } } label: {
-                    VStack(spacing: 2) {
-                        Text(rating.label).font(.headline)
-                        Text(outcomes[rating].map(intervalText) ?? "").font(.caption)
-                    }
-                    .frame(minWidth: 78).padding(.vertical, 4)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(color(rating))
-                .keyboardShortcut(KeyEquivalent(Character("\(rating.rawValue)")), modifiers: [])
+    /// Phase 1 (Initialisation): `[Full-course only]` · `[Keep in Main Pool]` (§5.2).
+    private func phase1Buttons(_ card: Card) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                Task { await classifyPhase1(card, tier: .fullCourseOnly) }
+            } label: {
+                Label("Full-course only", systemImage: "archivebox")
+                    .font(.headline)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
             }
+            .buttonStyle(.bordered)
+            .keyboardShortcut("1", modifiers: [])
+
+            Button {
+                Task { await classifyPhase1(card, tier: .mainPool) }
+            } label: {
+                Label("Keep in Main Pool", systemImage: "checkmark.circle.fill")
+                    .font(.headline)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Theme.good)
+            .keyboardShortcut("2", modifiers: [])
         }
     }
 
-    private func color(_ r: Rating) -> Color {
-        switch r { case .again: return Theme.again; case .hard: return Theme.hard; case .good: return Theme.good; case .easy: return Theme.easy }
-    }
+    /// Phase 2 (Main Pool & Spot-Repeats):
+    /// `[Full-course only]` · `[Tomorrow (+1d)]` · `[Next week (+7d)]` + `[▾]` (`+3d`, `+14d`, `Custom days…`) · `[Good until next pass]` (§5.2).
+    private func phase2Buttons(_ card: Card) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                Task { await retireFromPhase2(card) }
+            } label: {
+                VStack(spacing: 2) {
+                    Text("Full-course only").font(.subheadline.weight(.semibold))
+                    Text("Retire from pool").font(.caption2)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+            }
+            .buttonStyle(.bordered)
+            .keyboardShortcut("0", modifiers: [])
 
-    private func intervalText(_ s: CardSchedule) -> String {
-        guard let due = s.due else { return "" }
-        let seconds = due.timeIntervalSinceNow
-        if seconds < 3600 { return "\(max(1, Int((seconds / 60).rounded())))m" }
-        if seconds < 86_400 { return "\(Int((seconds / 3600).rounded()))h" }
-        let days = Int((seconds / 86_400).rounded())
-        if days < 30 { return "\(days)d" }
-        if days < 365 { return String(format: "%.1fmo", Double(days) / 30.4) }
-        return String(format: "%.1fy", Double(days) / 365)
+            Button {
+                Task { await scheduleSpotRepeat(card, days: 1) }
+            } label: {
+                VStack(spacing: 2) {
+                    Text("Tomorrow").font(.headline)
+                    Text("+1d").font(.caption)
+                }
+                .frame(minWidth: 82)
+                .padding(.vertical, 4)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Theme.again)
+            .keyboardShortcut("1", modifiers: [])
+
+            HStack(spacing: 2) {
+                Button {
+                    Task { await scheduleSpotRepeat(card, days: 7) }
+                } label: {
+                    VStack(spacing: 2) {
+                        Text("Next week").font(.headline)
+                        Text("+7d").font(.caption)
+                    }
+                    .frame(minWidth: 82)
+                    .padding(.vertical, 4)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.hard)
+                .keyboardShortcut("2", modifiers: [])
+
+                Menu {
+                    Button { Task { await scheduleSpotRepeat(card, days: 3) } } label: {
+                        Label("In 3 days (+3d)", systemImage: "calendar")
+                    }
+                    Button { Task { await scheduleSpotRepeat(card, days: 14) } } label: {
+                        Label("In 2 weeks (+14d)", systemImage: "calendar")
+                    }
+                    Divider()
+                    Button { customDaysCard = card } label: {
+                        Label("Custom days…", systemImage: "number.circle")
+                    }
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 28, height: 38)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.hard)
+                .accessibilityLabel("More spot-repeat intervals")
+            }
+
+            Button {
+                Task { await clearForPass(card) }
+            } label: {
+                VStack(spacing: 2) {
+                    Text("Good").font(.headline)
+                    Text("until next pass").font(.caption)
+                }
+                .frame(minWidth: 106)
+                .padding(.vertical, 4)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Theme.good)
+            .keyboardShortcut("3", modifiers: [])
+        }
     }
 
     // MARK: Actions
@@ -724,29 +1112,122 @@ struct ReviewSessionView: View {
         }
     }
 
-    private func refreshCurrentFromStore() {
-        guard index < queue.count else { return }
-        let id = queue[index].id
-        if let updated = store.card(id: id) {
-            replace(updated)
-        }
-    }
-
     private func toggleStar(_ card: Card) async {
+        isApplyingLocalAction = true
+        defer { isApplyingLocalAction = false }
         var updated = card
         updated.starred.toggle()
         await store.save(updated)
         replace(updated)
     }
 
-    private func toggleSuspend(_ card: Card) async {
-        var updated = card
-        updated.suspended.toggle()
-        await store.save(updated)
-        replace(updated)
-        if updated.suspended {
-            undoStack.append(.suspended(card: updated, index: index))
+    private func togglePoolTier(_ card: Card) async {
+        isApplyingLocalAction = true
+        defer { isApplyingLocalAction = false }
+        let prevTier = card.poolTier
+        let prevSuspended = card.suspended
+        let targetTier: CardPoolTier = card.isFullCourseOnly ? .mainPool : .fullCourseOnly
+        await store.setPoolTier(targetTier, for: card)
+        if let updated = store.card(id: card.id) {
+            replace(updated)
+        }
+        if targetTier == .fullCourseOnly && !isFreeStudy {
+            undoStack.append(.poolTierChanged(card: card, previousTier: prevTier, previousSuspended: prevSuspended, newTier: targetTier, index: index, wasInit: isPhase1Init))
             advance()
+        } else {
+            showSyncBanner(targetTier == .fullCourseOnly ? "Moved to Full-course only" : "Moved to Main Pool")
+        }
+    }
+
+    private func quickSpotRepeatFromFreeStudy(_ card: Card, days: Int) async {
+        isApplyingLocalAction = true
+        defer { isApplyingLocalAction = false }
+        await store.scheduleSpotRepeat(card, days: days, ms: 0, session: session, reflips: 0)
+        showSyncBanner(days == 1 ? "Spot-repeat scheduled for Tomorrow (+1d)" : "Spot-repeat scheduled for +\(days)d")
+    }
+
+    private func classifyPhase1(_ card: Card, tier: CardPoolTier) async {
+        isApplyingLocalAction = true
+        defer { isApplyingLocalAction = false }
+        let prevTier = card.poolTier
+        let prevSuspended = card.suspended
+        await store.setPoolTier(tier, for: card)
+        if let updated = store.card(id: card.id) {
+            replace(updated)
+        }
+        if tier == .mainPool {
+            phase1KeptCount += 1
+        } else {
+            phase1RetiredCount += 1
+        }
+        undoStack.append(.poolTierChanged(card: card, previousTier: prevTier, previousSuspended: prevSuspended, newTier: tier, index: index, wasInit: true))
+
+        if case .phase1Init(let courseID) = sessionKind {
+            let nextIndex = index + 1
+            if nextIndex < queue.count {
+                await store.setInitResumeCard(queue[nextIndex].id, for: courseID)
+            } else {
+                // Finished initialising all queued cards in this course!
+                let remaining = store.initialisationQueue(courseID: courseID)
+                if remaining.isEmpty {
+                    await store.updateCourseMasteryConfig(courseID) { config in
+                        config.initialisedAt = config.initialisedAt ?? Date()
+                        config.initResumeCardID = nil
+                    }
+                } else {
+                    await store.setInitResumeCard(remaining.first?.id, for: courseID)
+                }
+            }
+        }
+        advance()
+    }
+
+    private func retireFromPhase2(_ card: Card) async {
+        isApplyingLocalAction = true
+        defer { isApplyingLocalAction = false }
+        let prevTier = card.poolTier
+        let prevSuspended = card.suspended
+        await store.setPoolTier(.fullCourseOnly, for: card)
+        if let updated = store.card(id: card.id) {
+            replace(updated)
+        }
+        undoStack.append(.poolTierChanged(card: card, previousTier: prevTier, previousSuspended: prevSuspended, newTier: .fullCourseOnly, index: index, wasInit: false))
+        advance()
+    }
+
+    private func scheduleSpotRepeat(_ card: Card, days: Int) async {
+        isApplyingLocalAction = true
+        defer { isApplyingLocalAction = false }
+        let ms = max(1, Int(Date().timeIntervalSince(shownAt) * 1000))
+        let beforePass = store.masteryConfig(for: card.courseID).currentPass
+        let entry = await store.scheduleSpotRepeat(card, days: days, ms: ms, session: session, reflips: reflips.count)
+        done.append(entry)
+        spotRepeatCount += 1
+        checkPassCompletion(for: card.courseID, beforePass: beforePass)
+        undoStack.append(.masteryLogged(card: card, entry: entry, index: index, wasCleared: false))
+        advance()
+    }
+
+    private func clearForPass(_ card: Card) async {
+        isApplyingLocalAction = true
+        defer { isApplyingLocalAction = false }
+        let ms = max(1, Int(Date().timeIntervalSince(shownAt) * 1000))
+        let beforePass = store.masteryConfig(for: card.courseID).currentPass
+        let entry = await store.clearCardForPass(card, ms: ms, session: session, reflips: reflips.count)
+        done.append(entry)
+        clearedCount += 1
+        checkPassCompletion(for: card.courseID, beforePass: beforePass)
+        undoStack.append(.masteryLogged(card: card, entry: entry, index: index, wasCleared: true))
+        advance()
+    }
+
+    private func checkPassCompletion(for courseID: UUID, beforePass: Int) {
+        let afterSummary = store.courseMasterySummary(for: courseID)
+        let afterPass = store.masteryConfig(for: courseID).currentPass
+        if afterPass > beforePass {
+            completedPassNumber = beforePass
+        } else if afterSummary.isPassComplete {
+            completedPassNumber = afterSummary.currentPass
         }
     }
 
@@ -770,15 +1251,23 @@ struct ReviewSessionView: View {
         advance()
     }
 
-    private func stepFreeStudy(by delta: Int) {
+    private func stepCard(by delta: Int) {
         let target = index + delta
-        guard target >= 0 && target <= queue.count else { return }
+        guard target >= 0 && target < queue.count else { return }
+        if let card = current {
+            saveSnapshot(for: card)
+        }
         index = target
-        revealed = false
-        revealedStages = 0
-        resetScratchpad(newCard: true)
-        shownAt = Date()
-        section = nil
+        if let nextCard = current {
+            restoreSnapshot(for: nextCard)
+            if case .phase1Init(let courseID) = sessionKind {
+                Task {
+                    isApplyingLocalAction = true
+                    defer { isApplyingLocalAction = false }
+                    await store.setInitResumeCard(nextCard.id, for: courseID)
+                }
+            }
+        }
     }
 
     private func shuffleRemaining() {
@@ -793,32 +1282,27 @@ struct ReviewSessionView: View {
         section = nil
     }
 
-    private func grade(_ card: Card, _ rating: Rating) async {
-        let ms = Int(Date().timeIntervalSince(shownAt) * 1000)
-        let entry = await store.grade(card, rating: rating, ms: ms, session: session, reflips: reflips.count)
-        done.append(entry)
-        // A card still in a learning step comes back later in this session.
-        let s = store.state(of: card)
-        var requeued = false
-        if s.isLearning, let due = s.due, due < Date().addingTimeInterval(ReviewQueue.learnAhead) {
-            queue.append(card)
-            requeued = true
-        }
-        undoStack.append(.graded(card: card, entry: entry, index: index, requeued: requeued))
-        advance()
-    }
-
     private func advance() {
+        if let card = current {
+            snapshots.removeValue(forKey: card.id)
+        }
         index += 1
-        revealed = false
-        revealedStages = 0
-        resetScratchpad(newCard: true)
-        shownAt = Date()
-        section = nil
+        if let nextCard = current {
+            restoreSnapshot(for: nextCard)
+        } else {
+            revealed = false
+            revealedStages = 0
+            resetScratchpad(newCard: true)
+            shownAt = Date()
+            section = nil
+        }
     }
 
     private func undoLast() async {
         guard let last = undoStack.popLast() else { return }
+        isApplyingLocalAction = true
+        defer { isApplyingLocalAction = false }
+
         revealed = false
         revealedStages = 0
         resetScratchpad(newCard: true)
@@ -826,13 +1310,30 @@ struct ReviewSessionView: View {
         section = nil
 
         switch last {
-        case .graded(let card, let entry, let idx, let requeued):
+        case .masteryLogged(_, let entry, let idx, let wasCleared):
             await store.undo(entry)
             done.removeAll { $0.id == entry.id }
-            if requeued, queue.count > idx + 1, queue.last?.id == card.id {
-                queue.removeLast()
+            if wasCleared {
+                clearedCount = max(0, clearedCount - 1)
+            } else {
+                spotRepeatCount = max(0, spotRepeatCount - 1)
             }
-            index = idx
+            index = min(idx, max(0, queue.count - 1))
+
+        case .poolTierChanged(let card, let prevTier, let prevSuspended, let newTier, let idx, let wasInit):
+            var restored = store.card(id: card.id) ?? card
+            restored.poolTier = prevTier
+            restored.suspended = prevSuspended
+            await store.save(restored)
+            replace(restored)
+            if wasInit {
+                if newTier == .mainPool {
+                    phase1KeptCount = max(0, phase1KeptCount - 1)
+                } else {
+                    phase1RetiredCount = max(0, phase1RetiredCount - 1)
+                }
+            }
+            index = min(idx, max(0, queue.count - 1))
 
         case .skipped(let card, let idx, let buriedInStore, let previousFreeMark):
             if buriedInStore {
@@ -841,18 +1342,11 @@ struct ReviewSessionView: View {
             } else {
                 freeProgress.set(previousFreeMark, for: card.id)
             }
-            index = idx
+            index = min(idx, max(0, queue.count - 1))
 
         case .freeMarked(let card, let previousMark, let idx):
             freeProgress.set(previousMark, for: card.id)
-            index = idx
-
-        case .suspended(let card, let idx):
-            var restored = card
-            restored.suspended = false
-            await store.save(restored)
-            replace(restored)
-            index = idx
+            index = min(idx, max(0, queue.count - 1))
         }
     }
 
@@ -863,7 +1357,38 @@ struct ReviewSessionView: View {
         index = 0
         revealed = false
         revealedStages = 0
+        snapshots = [:]
         freeProgress = FreeStudyProgress()
+        undoStack = []
+        resetScratchpad(newCard: true)
+        shownAt = Date()
+        section = nil
+    }
+
+    private func continuePass(for courseID: UUID) {
+        let nextBatch = store.continuePassQueue(courseID: courseID, count: 10)
+        guard !nextBatch.isEmpty else { return }
+        sessionKind = .phase2Mastery
+        queue = nextBatch
+        index = 0
+        revealed = false
+        revealedStages = 0
+        snapshots = [:]
+        completedPassNumber = nil
+        resetScratchpad(newCard: true)
+        shownAt = Date()
+        section = nil
+    }
+
+    private func startTodayPlanAfterInit(for courseID: UUID) {
+        let todayQ = store.todayMasteryQueue(scope: .course(courseID))
+        guard !todayQ.isEmpty else { return }
+        sessionKind = .phase2Mastery
+        queue = todayQ
+        index = 0
+        revealed = false
+        revealedStages = 0
+        snapshots = [:]
         undoStack = []
         resetScratchpad(newCard: true)
         shownAt = Date()
@@ -874,10 +1399,13 @@ struct ReviewSessionView: View {
 
     @ViewBuilder
     private var summary: some View {
-        if isFreeStudy {
+        switch sessionKind {
+        case .freeStudy:
             freeStudySummary
-        } else {
-            scheduledSummary
+        case .phase1Init(let courseID):
+            phase1Summary(courseID: courseID)
+        case .phase2Mastery:
+            phase2Summary
         }
     }
 
@@ -889,7 +1417,7 @@ struct ReviewSessionView: View {
                 .font(.system(size: 64))
                 .foregroundStyle(queue.isEmpty ? Theme.ink2 : Theme.good)
             Text(queue.isEmpty ? "No matching cards" : "Free Study complete").font(.largeTitle.bold())
-            Label("FSRS schedule unchanged", systemImage: "pause.circle")
+            Label("Exam Mastery schedule unchanged", systemImage: "pause.circle")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(Theme.hard)
             if !queue.isEmpty {
@@ -926,24 +1454,95 @@ struct ReviewSessionView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var scheduledSummary: some View {
-        let seconds = done.reduce(0) { $0 + $1.ms } / 1000
-        let again = done.filter { $0.rating == .again }.count
-        let retained = done.isEmpty ? 0 : Int((Double(done.count - again) / Double(done.count) * 100).rounded())
+    private func phase1Summary(courseID: UUID) -> some View {
+        let courseName = library.manifest.course(courseID)?.name ?? "Course"
+        let courseSummary = store.courseMasterySummary(for: courseID)
         return VStack(spacing: 18) {
-            Image(systemName: "checkmark.circle.fill").font(.system(size: 64)).foregroundStyle(Theme.good)
-            Text(done.isEmpty && skippedCount == 0 ? "Nothing due" : "Session complete").font(.largeTitle.bold())
+            Image(systemName: "checkmark.seal.fill")
+                .font(.system(size: 64))
+                .foregroundStyle(Theme.good)
+            Text("Initialisation complete").font(.largeTitle.bold())
+            Text("\(courseName): \(phase1KeptCount) kept in Main Pool · \(phase1RetiredCount) Full-course only")
+                .font(.title3)
+                .foregroundStyle(Theme.ink2)
+            if courseSummary.isInitialised {
+                Text("Main Pool: \(courseSummary.mainPoolCount) cards · Pace: \(courseSummary.dailyPassTarget)/day toward \(courseSummary.targetPasses)× passes")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.ink2)
+            }
+            HStack(spacing: 12) {
+                if !courseSummary.todayQueue.isEmpty {
+                    Button {
+                        startTodayPlanAfterInit(for: courseID)
+                    } label: {
+                        Label("Start Today's Plan (\(courseSummary.todayQueue.count))", systemImage: "play.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                }
+                Button("Done") { dismiss() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var continueCourseID: UUID? {
+        switch request.scope {
+        case .course(let id):
+            let s = store.courseMasterySummary(for: id)
+            return s.unseenInPass.isEmpty ? nil : id
+        case .all:
+            return store.allCoursesMasterySummaries().first(where: { $0.isInitialised && !$0.unseenInPass.isEmpty })?.courseID
+        }
+    }
+
+    private var phase2Summary: some View {
+        let seconds = done.reduce(0) { $0 + $1.ms } / 1000
+        let continueID = continueCourseID
+        let continueUnseenCount = continueID.map { store.courseMasterySummary(for: $0).unseenInPass.count } ?? 0
+        let continueBatchSize = min(10, continueUnseenCount)
+        return VStack(spacing: 18) {
+            if let passNum = completedPassNumber {
+                Image(systemName: "trophy.fill")
+                    .font(.system(size: 64))
+                    .foregroundStyle(Theme.hard)
+                Text("Pass \(passNum) Complete!").font(.largeTitle.bold())
+            } else {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 64))
+                    .foregroundStyle(Theme.good)
+                Text(done.isEmpty && skippedCount == 0 ? "All done for today" : "Session complete")
+                    .font(.largeTitle.bold())
+            }
+
             if !done.isEmpty {
-                Text("\(done.count) cards · \(seconds / 60) min \(seconds % 60) s · \(retained)% remembered")
-                    .font(.title3).foregroundStyle(Theme.ink2)
+                Text("\(clearedCount) cleared · \(spotRepeatCount) spot-repeat\(spotRepeatCount == 1 ? "" : "s") · \(seconds / 60) min \(seconds % 60) s")
+                    .font(.title3)
+                    .foregroundStyle(Theme.ink2)
             }
             if skippedCount > 0 {
-                Text("\(skippedCount) card\(skippedCount == 1 ? "" : "s") buried until tomorrow")
-                    .font(.subheadline).foregroundStyle(Theme.ink2)
+                Text("\(skippedCount) card\(skippedCount == 1 ? "" : "s") skipped for today")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.ink2)
             }
-            let tomorrow = store.counts(scope: request.scope, now: Date().addingTimeInterval(86_400))
-            Text("Due tomorrow: \(tomorrow.review + tomorrow.learning)").foregroundStyle(Theme.ink2)
-            Button("Done") { dismiss() }.buttonStyle(.borderedProminent).controlSize(.large)
+
+            HStack(spacing: 12) {
+                if let continueID, continueBatchSize > 0 {
+                    Button {
+                        continuePass(for: continueID)
+                    } label: {
+                        Label("Continue Pass (+\(continueBatchSize) in order)", systemImage: "forward.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                }
+                Button("Done") { dismiss() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+            }
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -3,19 +3,11 @@ import SwiftUI
 /// Single-pass deck count summary across all courses (eliminates O(C × N) repeated scans in `View.body`).
 private struct CourseDeckCounts {
     var total = 0
-    var studyable = 0
+    var activePool = 0
     var bookwork = 0
     var riders = 0
     var starred = 0
     var struggling = 0
-    var learningDue = 0
-    var reviewDue = 0
-    var newAvailable = 0
-    var newDue = 0
-
-    var dueCounts: ReviewQueue.Counts {
-        ReviewQueue.Counts(new: newDue, learning: learningDue, review: reviewDue)
-    }
 }
 
 private struct DeckSummarySnapshot {
@@ -23,13 +15,7 @@ private struct DeckSummarySnapshot {
     var byCourse: [UUID: CourseDeckCounts] = [:]
 
     @MainActor
-    static func compute(store: CardStore, library: LibraryStore, now: Date = Date()) -> DeckSummarySnapshot {
-        let q = ReviewQueue(fsrs: store.fsrs, now: now)
-        let buried = store.buriedTodayIDs(at: now)
-        let remainingNewLimit = max(store.newPerDay - q.newIntroducedToday(store.states), 0)
-        let currentTerm = library.currentTerm
-        let currentTermCourseIDs = Set(library.manifest.courses.filter { $0.term == currentTerm }.map(\.id))
-
+    static func compute(store: CardStore, library: LibraryStore) -> DeckSummarySnapshot {
         var all = CourseDeckCounts()
         var byCourse: [UUID: CourseDeckCounts] = [:]
         byCourse.reserveCapacity(library.manifest.courses.count)
@@ -38,75 +24,107 @@ private struct DeckSummarySnapshot {
             var c = byCourse[card.courseID, default: CourseDeckCounts()]
             c.total += 1
             all.total += 1
-            if !card.suspended {
-                c.studyable += 1
-                all.studyable += 1
+            if card.starred { c.starred += 1; all.starred += 1 }
+            if !card.isFullCourseOnly {
+                c.activePool += 1
+                all.activePool += 1
                 if card.isBookwork { c.bookwork += 1; all.bookwork += 1 }
                 if card.isRiderOrPractice { c.riders += 1; all.riders += 1 }
-                if card.starred { c.starred += 1; all.starred += 1 }
                 let s = store.states[card.id] ?? .new
                 if FreeStudyBuilder.isStruggling(s) { c.struggling += 1; all.struggling += 1 }
-                if !buried.contains(card.id) {
-                    if q.isDueLearning(s) {
-                        c.learningDue += 1
-                        all.learningDue += 1
-                    } else if q.isDueReview(s) || q.isPlanDue(card, s) {
-                        c.reviewDue += 1
-                        all.reviewDue += 1
-                    } else if s.isNew {
-                        c.newAvailable += 1
-                        if currentTermCourseIDs.contains(card.courseID) {
-                            all.newAvailable += 1
-                        }
-                    }
-                }
             }
             byCourse[card.courseID] = c
-        }
-
-        all.newDue = min(all.newAvailable, remainingNewLimit)
-        for id in Array(byCourse.keys) {
-            if var c = byCourse[id] {
-                c.newDue = min(c.newAvailable, remainingNewLimit)
-                byCourse[id] = c
-            }
         }
         return DeckSummarySnapshot(all: all, byCourse: byCourse)
     }
 
     @MainActor
-    static func compute(courseID: UUID, store: CardStore, now: Date = Date()) -> CourseDeckCounts {
-        let q = ReviewQueue(fsrs: store.fsrs, now: now)
-        let buried = store.buriedTodayIDs(at: now)
-        let remainingNewLimit = max(store.newPerDay - q.newIntroducedToday(store.states), 0)
+    static func compute(courseID: UUID, store: CardStore) -> CourseDeckCounts {
         var c = CourseDeckCounts()
-
         for card in store.cards where !card.isDeleted && card.courseID == courseID {
             c.total += 1
-            if !card.suspended {
-                c.studyable += 1
+            if card.starred { c.starred += 1 }
+            if !card.isFullCourseOnly {
+                c.activePool += 1
                 if card.isBookwork { c.bookwork += 1 }
                 if card.isRiderOrPractice { c.riders += 1 }
-                if card.starred { c.starred += 1 }
                 let s = store.states[card.id] ?? .new
                 if FreeStudyBuilder.isStruggling(s) { c.struggling += 1 }
-                if !buried.contains(card.id) {
-                    if q.isDueLearning(s) {
-                        c.learningDue += 1
-                    } else if q.isDueReview(s) || q.isPlanDue(card, s) {
-                        c.reviewDue += 1
-                    } else if s.isNew {
-                        c.newAvailable += 1
-                    }
-                }
             }
         }
-        c.newDue = min(c.newAvailable, remainingNewLimit)
         return c
     }
 }
 
-/// Sidebar → Cards: decks, review-all, flexible Quizlet-style Free Study, AI topic-gather, browser and stats.
+/// Thin K-segment pass progress bar for an active Phase 2 course (v0.34 §5.3).
+private struct PassProgressBar: View {
+    let currentPass: Int
+    let targetPasses: Int
+    let clearedInPass: Int
+    let mainPoolCount: Int
+
+    var body: some View {
+        let segments = max(1, targetPasses)
+        let fraction = mainPoolCount > 0 ? min(1.0, Double(clearedInPass) / Double(mainPoolCount)) : 0.0
+        HStack(spacing: 4) {
+            ForEach(1...segments, id: \.self) { pass in
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Theme.line.opacity(0.65))
+                        if pass < currentPass {
+                            Capsule().fill(Theme.good)
+                        } else if pass == currentPass {
+                            Capsule()
+                                .fill(fraction >= 1.0 ? Theme.good : Theme.accent)
+                                .frame(width: max(fraction > 0 ? 4 : 0, geo.size.width * fraction))
+                        }
+                    }
+                }
+                .frame(height: 6)
+            }
+        }
+        .accessibilityLabel("Pass \(currentPass) of \(segments), \(clearedInPass) of \(mainPoolCount) cleared")
+    }
+}
+
+/// Compact incremental new-cards strip shown on Phase 2 courses when mid-term Inbox cards land as `.uninitialised` (v0.34 §5.3).
+private struct NewCardsInitStrip: View {
+    let course: Course
+    let uninitialisedCards: [Card]
+    let onWalk: () -> Void
+    let onAddAll: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "sparkles.rectangle.stack")
+                .font(.caption)
+                .foregroundStyle(Theme.accent)
+            Text("Initialise \(uninitialisedCards.count) new card\(uninitialisedCards.count == 1 ? "" : "s")")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.ink)
+            Spacer()
+            Button("Walk \(uninitialisedCards.count)", action: onWalk)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+            Button("Add all to Pool", action: onAddAll)
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Theme.accentSoft.opacity(0.6), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}
+
+private func formatShortMasteryDate(_ date: CalendarDate) -> String {
+    date.date().formatted(.dateTime.day().month(.abbreviated))
+}
+
+private func formatFullMasteryDate(_ date: CalendarDate) -> String {
+    date.date().formatted(.dateTime.day().month(.abbreviated).year())
+}
+
+/// Sidebar → Cards: Exam Mastery hero, decks, flexible Free Study, AI topic-gather, browser and stats.
 struct CardsHomeView: View {
     @Environment(CardStore.self) private var store
     @Environment(LibraryStore.self) private var library
@@ -116,15 +134,21 @@ struct CardsHomeView: View {
     @State private var showingAnkiImport = ProcessInfo.processInfo.environment["MM_SMOKE_SCREEN"] == "anki"
     @State private var showingTopicGather = false
     @State private var topicGatherCourseID: UUID?
+    @State private var bootstrapCourse: Course?
+    @State private var goalCourse: Course?
     @State private var pastPaperFilter: PastPaperRevision.Filter = .needsWork
     @State private var showAllPastPaperItems = false
 
     var body: some View {
         let summary = DeckSummarySnapshot.compute(store: store, library: library)
+        let masterySummaries = store.allCoursesMasterySummaries()
+        let masteryByCourse = Dictionary(masterySummaries.map { ($0.courseID, $0) }, uniquingKeysWith: { a, _ in a })
+        let todayTotal = masterySummaries.reduce(0) { $0 + $1.todayQueue.count }
+
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                ReviewHeroCard(precomputedCounts: summary.all.dueCounts)
-                flexibleStudyBar(summary.all)
+                ReviewHeroCard()
+                flexibleStudyBar(summary.all, todayTotal: todayTotal)
                 Panel { DeckAntigravityBar(course: nil) }
                 pastPapersRevisionSection
                 Text("Decks").font(.title2.bold())
@@ -133,7 +157,9 @@ struct CardsHomeView: View {
                     Panel { Text("Add courses first; each course gets a deck.").foregroundStyle(Theme.ink2) }
                 }
                 ForEach(courses) { course in
-                    courseDeckCard(course, counts: summary.byCourse[course.id] ?? CourseDeckCounts())
+                    let counts = summary.byCourse[course.id] ?? CourseDeckCounts()
+                    let mastery = masteryByCourse[course.id] ?? store.courseMasterySummary(for: course.id)
+                    courseDeckCard(course, counts: counts, mastery: mastery)
                 }
                 HStack {
                     Button { openRoute(.cardBrowser(courseID: nil)) } label: { Label("All cards", systemImage: "list.bullet.rectangle") }
@@ -166,36 +192,43 @@ struct CardsHomeView: View {
                 openRoute(.study(request))
             }
         }
+        .sheet(item: $bootstrapCourse) { course in
+            BootstrapDeckSheet(course: course)
+        }
+        .sheet(item: $goalCourse) { course in
+            ExamGoalSheet(course: course)
+        }
     }
 
-    private func flexibleStudyBar(_ counts: CourseDeckCounts) -> some View {
-        let allCount = counts.studyable
+    private func flexibleStudyBar(_ counts: CourseDeckCounts, todayTotal: Int) -> some View {
+        let allCount = counts.total
         let bookworkCount = counts.bookwork
         let ridersCount = counts.riders
         let starredCount = counts.starred
         let strugglingCount = counts.struggling
-        let dueCounts = counts.dueCounts
         return Panel {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text("FLEXIBLE STUDY").font(.caption.weight(.bold)).tracking(1).foregroundStyle(Theme.accent)
                     Spacer()
-                    Text("Free Study never alters your FSRS schedule").font(.caption).foregroundStyle(Theme.ink2)
+                    Text("Course order (#1 → #N) by default · Free Study leaves passes unchanged")
+                        .font(.caption)
+                        .foregroundStyle(Theme.ink2)
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
                         Button {
                             openRoute(.review(.all))
                         } label: {
-                            Label("Due (\(dueCounts.total))", systemImage: "clock.badge.checkmark")
+                            Label("Today (\(todayTotal))", systemImage: "clock.badge.checkmark")
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(dueCounts.total == 0)
+                        .disabled(todayTotal == 0)
 
                         Button {
                             openRoute(.study(.freeStudy(.all, filter: .all)))
                         } label: {
-                            Label("Free Study (All · \(allCount))", systemImage: "rectangle.stack")
+                            Label("Full Course (All · \(allCount))", systemImage: "rectangle.stack")
                         }
                         .buttonStyle(.bordered)
                         .disabled(allCount == 0)
@@ -236,14 +269,6 @@ struct CardsHomeView: View {
                             .buttonStyle(.bordered)
                             .tint(Theme.again)
                         }
-
-                        Button {
-                            openRoute(.study(.freeStudy(.all, filter: .all, inOrder: true)))
-                        } label: {
-                            Label("In Course Order", systemImage: "list.number")
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(allCount == 0)
 
                         Button {
                             openRoute(.study(.freeStudy(.all, filter: .all, shuffled: true)))
@@ -380,80 +405,156 @@ struct CardsHomeView: View {
         }
     }
 
-    private func courseDeckCard(_ course: Course, counts: CourseDeckCounts) -> some View {
-        let n = counts.total
-        let studyableCount = counts.studyable
+    private func courseDeckCard(_ course: Course, counts: CourseDeckCounts, mastery: CourseMasterySummary) -> some View {
+        let totalCount = counts.total
         let bookwork = counts.bookwork
         let riders = counts.riders
         let starred = counts.starred
         let struggling = counts.struggling
-        let c = counts.dueCounts
+        let hasResume = store.masteryConfig(for: course.id).initResumeCardID != nil
+
         return Panel {
-            HStack {
-                Circle().fill(course.colour.color).frame(width: 12, height: 12)
-                VStack(alignment: .leading) {
-                    Text(course.name).font(.headline)
-                    let starSuffix = starred > 0 ? " · \(starred) ★" : ""
-                    Text("\(n) cards · \(c.review + c.learning) due · \(c.new) new\(starSuffix)")
-                        .foregroundStyle(Theme.ink2)
-                }
-                Spacer()
-                Menu {
-                    Button {
-                        openRoute(.study(.freeStudy(.course(course.id), filter: .all)))
-                    } label: {
-                        Label("Free Study (All)", systemImage: "rectangle.stack")
-                    }
-                    Button {
-                        openRoute(.study(.freeStudy(.course(course.id), filter: .bookwork)))
-                    } label: {
-                        Label("Bookwork (\(bookwork))", systemImage: "book.closed")
-                    }
-                    .disabled(bookwork == 0)
-                    Button {
-                        openRoute(.study(.freeStudy(.course(course.id), filter: .riders)))
-                    } label: {
-                        Label("Riders / Practice (\(riders))", systemImage: "function")
-                    }
-                    .disabled(riders == 0)
-                    Button {
-                        openRoute(.study(.freeStudy(.course(course.id), filter: .starred)))
-                    } label: {
-                        Label("Starred (\(starred))", systemImage: "star.fill")
-                    }
-                    .disabled(starred == 0)
-                    if struggling > 0 {
-                        Button {
-                            openRoute(.study(.freeStudy(.course(course.id), filter: .struggling)))
-                        } label: {
-                            Label("Struggling (\(struggling))", systemImage: "flame")
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    Circle().fill(course.colour.color).frame(width: 12, height: 12)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text(course.name).font(.headline)
+                            if mastery.isInitialised {
+                                Button {
+                                    goalCourse = course
+                                } label: {
+                                    Text("Target \(formatShortMasteryDate(mastery.targetDate)) ▾")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(Theme.accent)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        if mastery.isInitialised {
+                            let spotSuffix = mastery.dueSpotRepeat.isEmpty ? "" : " · \(mastery.dueSpotRepeat.count) spot"
+                            Text("Pass \(mastery.currentPass) of \(mastery.targetPasses) · \(mastery.clearedInPassCount)/\(mastery.mainPoolCount) · \(mastery.todayQueue.count) today\(spotSuffix)")
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.ink2)
+                            PassProgressBar(
+                                currentPass: mastery.currentPass,
+                                targetPasses: mastery.targetPasses,
+                                clearedInPass: mastery.clearedInPassCount,
+                                mainPoolCount: mastery.mainPoolCount
+                            )
+                            .frame(maxWidth: 260)
+                        } else {
+                            let starSuffix = starred > 0 ? " · \(starred) ★" : ""
+                            Text("\(totalCount) cards\(starSuffix) · Not initialised")
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.ink2)
                         }
                     }
-                    Button {
-                        openRoute(.study(.freeStudy(.course(course.id), filter: .all, inOrder: true)))
-                    } label: {
-                        Label("In Course Order", systemImage: "list.number")
-                    }
-                    Button {
-                        openRoute(.study(.freeStudy(.course(course.id), filter: .all, shuffled: true)))
-                    } label: {
-                        Label("Shuffle all", systemImage: "shuffle")
-                    }
-                    Divider()
-                    Button {
-                        topicGatherCourseID = course.id
-                        showingTopicGather = true
-                    } label: {
-                        Label("Gather by topic (AI)…", systemImage: "sparkles")
-                    }
-                } label: {
-                    Label("Study", systemImage: "bolt.circle")
-                }
-                .buttonStyle(.bordered)
-                .disabled(studyableCount == 0)
+                    Spacer()
 
-                Button("Browse") { openRoute(.cardBrowser(courseID: course.id)) }.buttonStyle(.bordered)
-                Button("Review") { openRoute(.review(.course(course.id))) }.buttonStyle(.borderedProminent)
+                    Menu {
+                        Button {
+                            openRoute(.study(.freeStudy(.course(course.id), filter: .all)))
+                        } label: {
+                            Label("Full Course (All · \(totalCount))", systemImage: "rectangle.stack")
+                        }
+                        Button {
+                            openRoute(.study(.freeStudy(.course(course.id), filter: .bookwork)))
+                        } label: {
+                            Label("Bookwork (\(bookwork))", systemImage: "book.closed")
+                        }
+                        .disabled(bookwork == 0)
+                        Button {
+                            openRoute(.study(.freeStudy(.course(course.id), filter: .riders)))
+                        } label: {
+                            Label("Riders / Practice (\(riders))", systemImage: "function")
+                        }
+                        .disabled(riders == 0)
+                        Button {
+                            openRoute(.study(.freeStudy(.course(course.id), filter: .starred)))
+                        } label: {
+                            Label("Starred (\(starred))", systemImage: "star.fill")
+                        }
+                        .disabled(starred == 0)
+                        if struggling > 0 {
+                            Button {
+                                openRoute(.study(.freeStudy(.course(course.id), filter: .struggling)))
+                            } label: {
+                                Label("Struggling (\(struggling))", systemImage: "flame")
+                            }
+                        }
+                        Button {
+                            openRoute(.study(.freeStudy(.course(course.id), filter: .all, shuffled: true)))
+                        } label: {
+                            Label("Shuffle all", systemImage: "shuffle")
+                        }
+                        Divider()
+                        Button {
+                            topicGatherCourseID = course.id
+                            showingTopicGather = true
+                        } label: {
+                            Label("Gather by topic (AI)…", systemImage: "sparkles")
+                        }
+                        if mastery.isInitialised {
+                            Button {
+                                goalCourse = course
+                            } label: {
+                                Label("Pass goal & target date…", systemImage: "target")
+                            }
+                        }
+                    } label: {
+                        Label("Study", systemImage: "bolt.circle")
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(totalCount == 0)
+
+                    Button("Browse") { openRoute(.cardBrowser(courseID: course.id)) }.buttonStyle(.bordered)
+
+                    if mastery.isInitialised {
+                        if !mastery.todayQueue.isEmpty {
+                            Button("Today (\(mastery.todayQueue.count))") {
+                                openRoute(.review(.course(course.id)))
+                            }
+                            .buttonStyle(.borderedProminent)
+                        } else if !mastery.unseenInPass.isEmpty {
+                            let batch = min(10, mastery.unseenInPass.count)
+                            Button("Continue (+\(batch))") {
+                                openRoute(.study(.continuePass(course.id, courseName: course.name)))
+                            }
+                            .buttonStyle(.borderedProminent)
+                        } else {
+                            Button("Done ✓") {
+                                goalCourse = course
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(Theme.good)
+                        }
+                    } else if totalCount > 0 {
+                        Button("1-Tap Bootstrap…") {
+                            bootstrapCourse = course
+                        }
+                        .buttonStyle(.bordered)
+
+                        Button(hasResume ? "Resume Init" : "Initialise (#1 → #\(totalCount))") {
+                            openRoute(.study(.initialiseCourse(course.id, courseName: course.name)))
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+
+                if mastery.isInitialised && mastery.uninitialisedCount > 0 {
+                    NewCardsInitStrip(
+                        course: course,
+                        uninitialisedCards: mastery.uninitialisedCards,
+                        onWalk: {
+                            openRoute(.study(.initialiseCourse(course.id, courseName: course.name)))
+                        },
+                        onAddAll: {
+                            let ids = mastery.uninitialisedCards.map(\.id)
+                            Task { await store.setPoolTier(.mainPool, for: ids) }
+                        }
+                    )
+                }
             }
         }
         .longPressDelete(actions.request(deckOf: course)) {
@@ -471,24 +572,52 @@ struct CourseDeckSummaryView: View {
     @State private var newCard: Card?
     @State private var showingAnkiImport = false
     @State private var showingTopicGather = false
+    @State private var showingBootstrap = false
+    @State private var showingGoal = false
 
     var body: some View {
-        let summary = DeckSummarySnapshot.compute(courseID: course.id, store: store)
-        let totalCount = summary.total
-        let studyableCount = summary.studyable
-        let bookworkCount = summary.bookwork
-        let ridersCount = summary.riders
-        let starredCount = summary.starred
-        let c = summary.dueCounts
+        let counts = DeckSummarySnapshot.compute(courseID: course.id, store: store)
+        let mastery = store.courseMasterySummary(for: course.id)
+        let totalCount = counts.total
+        let bookworkCount = counts.bookwork
+        let ridersCount = counts.riders
+        let starredCount = counts.starred
+        let hasResume = store.masteryConfig(for: course.id).initResumeCardID != nil
+
         return Panel {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 14) {
                     Image(systemName: "rectangle.on.rectangle.angled").font(.title2).foregroundStyle(course.colour.color)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("\(course.name) deck").font(.headline)
-                        let starSuffix = starredCount > 0 ? " · \(starredCount) ★" : ""
-                        Text("\(totalCount) cards · \(c.review + c.learning) due · \(c.new) new\(starSuffix)")
-                            .foregroundStyle(Theme.ink2)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text("\(course.name) deck").font(.headline)
+                            if mastery.isInitialised {
+                                Button {
+                                    showingGoal = true
+                                } label: {
+                                    Text("Target \(formatShortMasteryDate(mastery.targetDate)) ▾")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(Theme.accent)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        if mastery.isInitialised {
+                            Text("Pass \(mastery.currentPass) of \(mastery.targetPasses) · \(mastery.clearedInPassCount)/\(mastery.mainPoolCount) · \(mastery.todayQueue.count) today")
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.ink2)
+                            PassProgressBar(
+                                currentPass: mastery.currentPass,
+                                targetPasses: mastery.targetPasses,
+                                clearedInPass: mastery.clearedInPassCount,
+                                mainPoolCount: mastery.mainPoolCount
+                            )
+                            .frame(maxWidth: 280)
+                        } else {
+                            let starSuffix = starredCount > 0 ? " · \(starredCount) ★" : ""
+                            Text("\(totalCount) cards\(starSuffix) · Not initialised")
+                                .foregroundStyle(Theme.ink2)
+                        }
                     }
                     Spacer()
                     Button { showingAnkiImport = true } label: { Label("Import Anki", systemImage: "square.and.arrow.down") }
@@ -498,24 +627,78 @@ struct CourseDeckSummaryView: View {
                     Button("Browse") { openRoute(.cardBrowser(courseID: course.id)) }.buttonStyle(.bordered)
                 }
 
+                if mastery.isInitialised && mastery.uninitialisedCount > 0 {
+                    NewCardsInitStrip(
+                        course: course,
+                        uninitialisedCards: mastery.uninitialisedCards,
+                        onWalk: {
+                            openRoute(.study(.initialiseCourse(course.id, courseName: course.name)))
+                        },
+                        onAddAll: {
+                            let ids = mastery.uninitialisedCards.map(\.id)
+                            Task { await store.setPoolTier(.mainPool, for: ids) }
+                        }
+                    )
+                }
+
                 DeckAntigravityBar(course: course)
 
-                if studyableCount > 0 {
+                if totalCount > 0 {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            Button {
-                                openRoute(.review(.course(course.id)))
-                            } label: {
-                                Label("Due (\(c.total))", systemImage: "clock.badge.checkmark")
+                            if mastery.isInitialised {
+                                if !mastery.todayQueue.isEmpty {
+                                    Button {
+                                        openRoute(.review(.course(course.id)))
+                                    } label: {
+                                        Label("Today (\(mastery.todayQueue.count))", systemImage: "clock.badge.checkmark")
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                } else if !mastery.unseenInPass.isEmpty {
+                                    let batch = min(10, mastery.unseenInPass.count)
+                                    Button {
+                                        openRoute(.study(.continuePass(course.id, courseName: course.name)))
+                                    } label: {
+                                        Label("Continue (+\(batch))", systemImage: "forward.fill")
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                }
+
+                                if !mastery.dueSpotRepeat.isEmpty {
+                                    Button {
+                                        openRoute(.study(.spotRepeats(.course(course.id), courseName: course.name)))
+                                    } label: {
+                                        Label("Spot-Repeats (\(mastery.dueSpotRepeat.count))", systemImage: "arrow.trianglehead.2.clockwise")
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .tint(Theme.hard)
+                                    .controlSize(.small)
+                                }
+                            } else {
+                                Button {
+                                    openRoute(.study(.initialiseCourse(course.id, courseName: course.name)))
+                                } label: {
+                                    Label(hasResume ? "Resume Init" : "Initialise (#1 → #\(totalCount))", systemImage: "tray.and.arrow.down")
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+
+                                Button {
+                                    showingBootstrap = true
+                                } label: {
+                                    Label("1-Tap Bootstrap…", systemImage: "bolt.fill")
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(Theme.accent)
+                                .controlSize(.small)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .disabled(c.total == 0)
 
                             Button {
                                 openRoute(.study(.freeStudy(.course(course.id), filter: .all)))
                             } label: {
-                                Label("Free Study (All)", systemImage: "rectangle.stack")
+                                Label("Full Course (All · \(totalCount))", systemImage: "rectangle.stack")
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
@@ -551,14 +734,6 @@ struct CourseDeckSummaryView: View {
                             .disabled(starredCount == 0)
 
                             Button {
-                                openRoute(.study(.freeStudy(.course(course.id), filter: .all, inOrder: true)))
-                            } label: {
-                                Label("In Course Order", systemImage: "list.number")
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-
-                            Button {
                                 openRoute(.study(.freeStudy(.course(course.id), filter: .all, shuffled: true)))
                             } label: {
                                 Label("Shuffle", systemImage: "shuffle")
@@ -587,10 +762,16 @@ struct CourseDeckSummaryView: View {
                 openRoute(.study(request))
             }
         }
+        .sheet(isPresented: $showingBootstrap) {
+            BootstrapDeckSheet(course: course)
+        }
+        .sheet(isPresented: $showingGoal) {
+            ExamGoalSheet(course: course)
+        }
     }
 }
 
-/// Searchable list of cards, with edit, star, flag, suspend, delete and Free Study launch.
+/// Searchable list of cards, with edit, star, flag, pool tier, delete and Free Study launch.
 struct CardBrowserView: View {
     let courseID: UUID?
     @Environment(CardStore.self) private var store
@@ -609,26 +790,30 @@ struct CardBrowserView: View {
         case riders = "Riders / Practice"
         case starred = "Starred"
         case flagged = "Flagged"
-        case suspended = "Suspended"
+        case fullCourseOnly = "Full-course only"
         case new = "New"
     }
 
     private var shown: [Card] {
-        store.cards(in: courseID).filter { card in
+        let filtered = store.cards(in: courseID).filter { card in
             switch filter {
             case .all: break
             case .bookwork: if !card.isBookwork { return false }
             case .riders: if !card.isRiderOrPractice { return false }
             case .starred: if !card.starred { return false }
             case .flagged: if !card.flagged { return false }
-            case .suspended: if !card.suspended { return false }
+            case .fullCourseOnly: if !card.isFullCourseOnly { return false }
             case .new: if !store.state(of: card).isNew { return false }
             }
             guard !search.isEmpty else { return true }
             return card.front.localizedCaseInsensitiveContains(search) || card.back.localizedCaseInsensitiveContains(search)
                 || card.tags.contains { $0.localizedCaseInsensitiveContains(search) }
         }
-        .sorted { $0.updatedAt > $1.updatedAt }
+        // v0.34 §5.1: Single-course browser defaults strictly to CourseOrder (#1 → #N).
+        if courseID != nil {
+            return CourseOrder.sorted(filtered)
+        }
+        return filtered.sorted { $0.updatedAt > $1.updatedAt }
     }
 
     var body: some View {
@@ -682,7 +867,7 @@ struct CardBrowserView: View {
                             Label("Shuffled", systemImage: "shuffle")
                         }
                         Button {
-                            openRoute(.study(.customCards(visibleCards.map(\.id), scope: scope, title: title)))
+                            openRoute(.study(.customCards(visibleCards.map(\.id), scope: scope, title: title, inOrder: false)))
                         } label: {
                             Label("As listed", systemImage: "list.bullet")
                         }
@@ -725,6 +910,7 @@ private struct CardBrowserRow: View {
     @Environment(\.openRoute) private var openRoute
 
     var body: some View {
+        let isFullOnly = card.isFullCourseOnly
         VStack(alignment: .leading, spacing: 6) {
             Button(action: onEdit) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -732,7 +918,7 @@ private struct CardBrowserRow: View {
                         Text(card.label.displayName).font(.caption.weight(.bold)).foregroundStyle(Theme.accent)
                         if card.starred { Image(systemName: "star.fill").foregroundStyle(Theme.hard) }
                         if card.flagged { Image(systemName: "flag.fill").foregroundStyle(Theme.hard) }
-                        if card.suspended { Image(systemName: "pause.circle").foregroundStyle(Theme.ink2) }
+                        if isFullOnly { Image(systemName: "archivebox").foregroundStyle(Theme.ink2) }
                         if let n = card.courseOrder { CourseOrderBadge(order: n) }
                         Spacer()
                         Text(courseName).font(.caption).foregroundStyle(Theme.ink2)
@@ -759,14 +945,22 @@ private struct CardBrowserRow: View {
             Button(action: onThread) { Label("Talk to Antigravity about this card", systemImage: "bubble.left.and.bubble.right") }
             Button { toggle { $0.starred.toggle() } } label: { Label(card.starred ? "Remove star" : "Star", systemImage: card.starred ? "star.slash" : "star") }
             Button { toggle { $0.flagged.toggle() } } label: { Label(card.flagged ? "Remove flag" : "Flag", systemImage: "flag") }
-            Button { toggle { $0.suspended.toggle() } } label: { Label(card.suspended ? "Unsuspend" : "Suspend", systemImage: "pause") }
+            Button {
+                Task { await store.setPoolTier(isFullOnly ? .mainPool : .fullCourseOnly, for: card) }
+            } label: {
+                Label(isFullOnly ? "In Main Pool" : "Full-course only", systemImage: isFullOnly ? "tray.and.arrow.up" : "archivebox")
+            }
             Button(role: .destructive) { onDelete(true) } label: { Label("Delete", systemImage: "trash") }
         }
         .swipeActions {
             Button { onThread() } label: { Label("Antigravity", systemImage: "sparkles") }.tint(Theme.accent)
             // Not role: .destructive: the card stays until the confirmation is accepted.
             Button { onDelete(false) } label: { Label("Delete", systemImage: "trash") }.tint(.red)
-            Button { toggle { $0.suspended.toggle() } } label: { Label("Suspend", systemImage: "pause") }
+            Button {
+                Task { await store.setPoolTier(isFullOnly ? .mainPool : .fullCourseOnly, for: card) }
+            } label: {
+                Label(isFullOnly ? "Main Pool" : "Full-only", systemImage: isFullOnly ? "tray.and.arrow.up" : "archivebox")
+            }
             Button { toggle { $0.starred.toggle() } } label: { Label("Star", systemImage: "star") }.tint(Theme.hard)
         }
     }
@@ -778,41 +972,90 @@ private struct CardBrowserRow: View {
     }
 }
 
-/// The Review block at the top of Today (design plan §2.3).
+/// The Exam Mastery Review block at the top of Today & Cards Home (v0.34 §5.3).
 struct ReviewHeroCard: View {
     var precomputedCounts: ReviewQueue.Counts? = nil
     @Environment(CardStore.self) private var store
     @Environment(\.openRoute) private var openRoute
+    @State private var showingGlobalGoal = false
 
     var body: some View {
-        let c = precomputedCounts ?? store.counts(scope: .all)
+        let summaries = store.allCoursesMasterySummaries()
+        let todayCount = summaries.reduce(0) { $0 + $1.todayQueue.count }
+        let spotCount = summaries.reduce(0) { $0 + $1.dueSpotRepeat.count }
+        let anyInitialised = summaries.contains(where: \.isInitialised)
+        let uninitCourseCount = summaries.filter { !$0.isInitialised && $0.totalLiveCount > 0 }.count
+        let today = StudyDay.day(of: Date())
+        let targetDate = store.examTargetDate ?? ExamMastery.defaultTargetDate(for: today)
         let streak = store.streak
+
         Panel {
-            HStack(alignment: .center, spacing: 20) {
+            HStack(alignment: .center, spacing: 16) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("REVIEW").font(.caption.weight(.bold)).tracking(1).foregroundStyle(Theme.accent)
-                    if c.total == 0 {
-                        Text("All done").font(.title2.bold())
-                        Text(nextDueText).foregroundStyle(Theme.ink2)
-                    } else {
-                        Text("\(c.review + c.learning) due · \(c.new) new").font(.title2.bold())
-                        Text("About \(max(1, c.total * 2)) min").foregroundStyle(Theme.ink2)
+                    HStack(spacing: 10) {
+                        Text("EXAM MASTERY")
+                            .font(.caption.weight(.bold))
+                            .tracking(1)
+                            .foregroundStyle(Theme.accent)
+
+                        Button {
+                            showingGlobalGoal = true
+                        } label: {
+                            Text("Target: \(formatFullMasteryDate(targetDate)) · \(store.defaultTargetPasses)× passes ▾")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Theme.accentSoft, in: Capsule())
+                                .foregroundStyle(Theme.accent)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    if streak > 0 { Label("\(streak)-day streak", systemImage: "flame.fill").font(.subheadline).foregroundStyle(Theme.hard) }
+
+                    if todayCount > 0 {
+                        Text("\(todayCount) card\(todayCount == 1 ? "" : "s") today").font(.title2.bold())
+                        Text("About \(max(1, todayCount * 2)) min · in course order").foregroundStyle(Theme.ink2)
+                    } else if anyInitialised {
+                        Text("All done for today").font(.title2.bold())
+                        Text("Today's pass targets met ✓").foregroundStyle(Theme.ink2)
+                    } else if uninitCourseCount > 0 {
+                        Text("Ready to initialise").font(.title2.bold())
+                        Text("\(uninitCourseCount) deck\(uninitCourseCount == 1 ? "" : "s") ready for 1-tap bootstrap").foregroundStyle(Theme.ink2)
+                    } else {
+                        Text("All done").font(.title2.bold())
+                        Text("No cards yet. Add cards in a course.").foregroundStyle(Theme.ink2)
+                    }
+
+                    if streak > 0 {
+                        Label("\(streak)-day streak", systemImage: "flame.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.hard)
+                    }
                 }
+
                 Spacer()
-                NavigationLink { StatsView() } label: { Image(systemName: "chart.bar") }.buttonStyle(.bordered)
-                Button { openRoute(.review(.all)) } label: {
-                    Label("Start review", systemImage: "play.fill").padding(.vertical, 4)
+
+                if spotCount > 0 {
+                    Button {
+                        openRoute(.study(.spotRepeats(.all)))
+                    } label: {
+                        Label("Spot-Repeats (\(spotCount))", systemImage: "arrow.trianglehead.2.clockwise")
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(Theme.hard)
                 }
-                .buttonStyle(.borderedProminent).controlSize(.large)
-                .disabled(c.total == 0)
+
+                NavigationLink { StatsView() } label: { Image(systemName: "chart.bar") }.buttonStyle(.bordered)
+
+                Button { openRoute(.review(.all)) } label: {
+                    Label("Start Today's Plan", systemImage: "play.fill").padding(.vertical, 4)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(todayCount == 0)
             }
         }
-    }
-
-    private var nextDueText: String {
-        guard let next = store.nextDue() else { return "No cards scheduled yet. Add cards in a course." }
-        return "Next due " + next.formatted(.relative(presentation: .named))
+        .sheet(isPresented: $showingGlobalGoal) {
+            ExamGoalSheet(course: nil)
+        }
     }
 }

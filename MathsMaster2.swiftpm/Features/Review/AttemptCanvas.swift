@@ -47,6 +47,7 @@ final class AttemptCanvasController: UIViewController, PKCanvasViewDelegate, UIP
     private var lastStrokeCount = 0
     private var lastStrokeAddedAt = Date.distantPast
     private var savedNavGestureTouchTypes: [(UIGestureRecognizer, [NSNumber])] = []
+    private var pendingDrawing: PKDrawing?
 
     override func loadView() {
         let root = UIView()
@@ -79,6 +80,13 @@ final class AttemptCanvasController: UIViewController, PKCanvasViewDelegate, UIP
         canvas.addInteraction(pencilTap)
 
         applyState(currentState)
+        if let pending = pendingDrawing {
+            isApplyingExternal = true
+            canvas.drawing = pending
+            lastStrokeCount = pending.strokes.count
+            pendingDrawing = nil
+            isApplyingExternal = false
+        }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -201,6 +209,34 @@ final class AttemptCanvasController: UIViewController, PKCanvasViewDelegate, UIP
         forceRedraw()
         isApplyingExternal = false
         notifyChange()
+    }
+
+    /// Restores a previously saved `PKDrawing` (used when stepping `◀` / `▶` between cards in a session).
+    func loadDrawing(_ drawing: PKDrawing) {
+        guard isViewLoaded else {
+            pendingDrawing = drawing
+            onDrawingChange?(drawing, false, false)
+            return
+        }
+        isApplyingExternal = true
+        pendingDrawing = nil
+        canvas.drawing = drawing
+        canvas.undoManager?.removeAllActions()
+        lastStrokeCount = drawing.strokes.count
+        fitMode = true
+        contentHeight = 0
+        ensureContentSize()
+        applyFit()
+        canvas.setContentOffset(.zero, animated: false)
+        forceRedraw()
+        isApplyingExternal = false
+        notifyChange()
+    }
+
+    /// Convenience wrapper that decodes `PKDrawing` data (no-op if nil or invalid).
+    func loadDrawingData(_ data: Data?) {
+        guard let data, !data.isEmpty, let drawing = try? PKDrawing(data: data) else { return }
+        loadDrawing(drawing)
     }
 
     /// Size of the whole scrollable canvas (ink coordinates), used to size the *Check my work* export (full width, never cropped).

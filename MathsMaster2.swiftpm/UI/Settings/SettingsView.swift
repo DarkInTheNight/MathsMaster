@@ -113,18 +113,38 @@ struct SettingsView: View {
     }
 }
 
-/// Settings › Flashcards: daily new-card limit & FSRS-6 desired retention (saved to settings.json).
+/// Settings › Flashcards: Two-Phase Exam Mastery defaults & legacy FSRS settings (saved to settings.json).
 struct FlashcardSettingsSection: View {
     @Environment(CardStore.self) private var cardStore
+    @State private var defaultTargetPasses: Int = 3
+    @State private var examTargetDate: Date = Date()
     @State private var newPerDay: Int = 15
     @State private var retentionPercent: Double = 90
     @State private var synced = false
 
     var body: some View {
         Section {
+            Stepper(value: $defaultTargetPasses, in: 1...10) {
+                HStack {
+                    Text("Default target passes")
+                    Spacer()
+                    Text("\(defaultTargetPasses)×").foregroundStyle(Theme.ink2).monospacedDigit()
+                }
+            }
+            .onChange(of: defaultTargetPasses) { _, value in
+                guard synced else { return }
+                Task { await cardStore.updateGlobalExamGoal(defaultTargetPasses: value, examTargetDate: CalendarDate(examTargetDate)) }
+            }
+
+            DatePicker("Default exam target date", selection: $examTargetDate, displayedComponents: .date)
+                .onChange(of: examTargetDate) { _, value in
+                    guard synced else { return }
+                    Task { await cardStore.updateGlobalExamGoal(defaultTargetPasses: defaultTargetPasses, examTargetDate: CalendarDate(value)) }
+                }
+
             Stepper(value: $newPerDay, in: 0...100, step: 1) {
                 HStack {
-                    Text("New cards per day")
+                    Text("New cards per day (legacy FSRS)")
                     Spacer()
                     Text("\(newPerDay)").foregroundStyle(Theme.ink2).monospacedDigit()
                 }
@@ -147,14 +167,26 @@ struct FlashcardSettingsSection: View {
                 }
             }
         } header: {
-            Text("Flashcards")
+            Text("Flashcards & Exam Mastery")
         } footer: {
-            Text("Saved to settings.json in your library. Higher retention schedules more frequent reviews (90% is the FSRS-6 default).")
+            Text("Saved to settings.json in your library. Courses inherit the default passes and target date unless customised per deck.")
         }
         .onAppear {
+            defaultTargetPasses = cardStore.defaultTargetPasses
+            let today = StudyDay.day(of: Date())
+            examTargetDate = (cardStore.examTargetDate ?? ExamMastery.defaultTargetDate(for: today)).date()
             newPerDay = cardStore.newPerDay
             retentionPercent = min(max((cardStore.desiredRetention * 100).rounded(), 80), 97)
             synced = true
+        }
+        .onChange(of: cardStore.defaultTargetPasses) { _, value in
+            if defaultTargetPasses != value { defaultTargetPasses = value }
+        }
+        .onChange(of: cardStore.examTargetDate) { _, value in
+            if let value {
+                let d = value.date()
+                if CalendarDate(examTargetDate) != value { examTargetDate = d }
+            }
         }
         .onChange(of: cardStore.newPerDay) { _, value in
             if newPerDay != value { newPerDay = value }
