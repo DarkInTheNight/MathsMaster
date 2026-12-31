@@ -149,6 +149,8 @@ def year_locked(year: Any) -> bool:
 _DOC_KIND_BY_FOLDER = {
     "lecture notes": "lectureNotes",
     "example sheets": "exampleSheet",
+    "supo docs": "courseDocument",
+    "other documents": "courseDocument",
     "notebooks": "notebook",
     "past papers": "pastPaper",
 }
@@ -373,7 +375,7 @@ class SearchIndex:
         if kind is None:
             for p in parts[:-1]:
                 kind = _DOC_KIND_BY_FOLDER.get(p.lower()) or kind
-        if kind not in ("lectureNotes", "exampleSheet", "notebook", "pastPaper"):
+        if kind not in ("lectureNotes", "exampleSheet", "notebook", "pastPaper", "courseDocument"):
             kind = "pastPaper" if parts[0].lower() == "past papers" else None
         if kind is None:
             return  # an unrelated PDF (exports, inbox imports…)
@@ -388,7 +390,7 @@ class SearchIndex:
                 m = _YEAR_IN_NAME.search(path.name)
                 locked = year_locked(m.group(0)) if m else False
         kind_label = {"lectureNotes": "Lecture notes", "exampleSheet": "Example sheet", "notebook": "Notebook",
-                      "pastPaper": "Past paper"}[kind]
+                      "pastPaper": "Past paper", "courseDocument": "Course document"}[kind]
         for i, raw in enumerate(_extract_pdf_pages(path)):
             text = normalize_text(raw)[:MAX_PAGE_CHARS]
             if not text:
@@ -454,7 +456,7 @@ class SearchIndex:
         if filter == "cards":
             where.append("items.kind = 'card'")
         elif filter == "notesAndSheets":
-            where.append("items.kind = 'documentPage' AND items.document_kind IN ('lectureNotes','exampleSheet','notebook')")
+            where.append("items.kind = 'documentPage' AND items.document_kind IN ('lectureNotes','exampleSheet','notebook','courseDocument')")
         elif filter == "pastPapers":
             where.append("(items.kind = 'pastPaperQuestion' OR items.document_kind = 'pastPaper')")
         sql = ("SELECT items.*, bm25(fts, 4.0, 1.0) AS score FROM fts JOIN items ON items.id = fts.rowid "

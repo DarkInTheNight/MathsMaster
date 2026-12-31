@@ -150,6 +150,7 @@ enum ConflictMerge {
             excludingPageIDs: excludingPageIDs
         )
         let mergedPastPaper = mergePastPaperMeta(newer: newer.pastPaperMeta, older: older.pastPaperMeta)
+        let mergedSupoMeta = mergeSupoMeta(newer: newer.supoMeta, older: older.supoMeta)
         let mergedOutline: [DocumentOutlineEntry]? = {
             if let n = newer.outline, !n.isEmpty { return n }
             if let o = older.outline, !o.isEmpty { return o }
@@ -168,6 +169,7 @@ enum ConflictMerge {
             lastPosition: newer.lastPosition ?? older.lastPosition,
             sheet: mergedSheet,
             pastPaperMeta: mergedPastPaper,
+            supoMeta: mergedSupoMeta,
             outline: mergedOutline,
             createdAt: min(a.createdAt, b.createdAt),
             updatedAt: max(a.updatedAt, b.updatedAt)
@@ -299,6 +301,29 @@ enum ConflictMerge {
                 section: n.section ?? o.section,
                 elapsedSecondsByQuestion: elapsed,
                 gradeByQuestion: grades
+            )
+        }
+    }
+
+    private static func mergeSupoMeta(newer: SupoDocumentMeta?, older: SupoDocumentMeta?) -> SupoDocumentMeta? {
+        switch (newer, older) {
+        case (nil, nil): return nil
+        case let (n?, nil): return n
+        case let (nil, o?): return o
+        case let (n?, o?):
+            let stage: MarkedWorkStage? = {
+                if n.markedStage == .markedAndCorrected || o.markedStage == .markedAndCorrected {
+                    return .markedAndCorrected
+                }
+                return n.markedStage ?? o.markedStage
+            }()
+            return SupoDocumentMeta(
+                role: n.role,
+                parentSheetID: n.parentSheetID ?? o.parentSheetID,
+                supoKey: n.supoKey ?? o.supoKey,
+                supoTitle: n.supoTitle ?? o.supoTitle,
+                sheetNumber: n.sheetNumber ?? o.sheetNumber,
+                markedStage: stage
             )
         }
     }

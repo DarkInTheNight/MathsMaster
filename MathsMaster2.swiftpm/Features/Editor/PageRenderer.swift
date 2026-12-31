@@ -5,8 +5,9 @@ import PDFKit
 /// Immutable, so the tiled layers can draw it on background threads.
 final class PageBackgroundSource: @unchecked Sendable {
     enum Content {
-        /// A PDF page paired with its owning document's lock (CGPDFDocument is not thread-safe for concurrent draws).
-        case pdf(CGPDFPage, lock: NSLock)
+        /// A PDF page paired with its optional PDFPage (for `/Annots` like `/Ink` and `/Stamp`) and owning lock
+        /// (CGPDFDocument / PDFPage are not thread-safe for concurrent draws).
+        case pdf(cgPage: CGPDFPage, pdfPage: PDFPage?, hasAnnotations: Bool, lock: NSLock)
         case template(PageTemplate)
         /// The PDF is missing or still downloading from iCloud.
         case missing
@@ -42,10 +43,10 @@ enum PageRenderer {
     static func draw(_ source: PageBackgroundSource, in ctx: CGContext, options: Options = Options(), clip: CGRect? = nil) {
         let rect = CGRect(origin: .zero, size: source.size)
         switch source.content {
-        case .pdf(let page, let lock):
+        case .pdf(let cgPage, let pdfPage, let hasAnnotations, let lock):
             ctx.setFillColor(UIColor.white.cgColor)
             ctx.fill(rect)
-            drawPDFPage(page, in: ctx, size: source.size, lock: lock)
+            drawPDFPage(cgPage, pdfPage: pdfPage, hasAnnotations: hasAnnotations, in: ctx, size: source.size, lock: lock)
         case .template(let template):
             let paper = paperColour(template.paper, forPrint: options.forPrint)
             ctx.setFillColor(paper.cgColor)
@@ -60,16 +61,51 @@ enum PageRenderer {
     }
 
     static func drawPDFPage(_ page: CGPDFPage, in ctx: CGContext, size: CGSize, lock: NSLock? = nil) {
+        drawPDFPage(page, pdfPage: nil, hasAnnotations: false, in: ctx, size: size, lock: lock)
+    }
+
+    static func drawPDFPage(
+        _ page: CGPDFPage,
+        pdfPage: PDFPage?,
+        hasAnnotations: Bool,
+        in ctx: CGContext,
+        size: CGSize,
+        lock: NSLock? = nil
+    ) {
         lock?.lock()
         defer { lock?.unlock() }
         ctx.saveGState()
         ctx.translateBy(x: 0, y: size.height)
         ctx.scaleBy(x: 1, y: -1)
-        ctx.concatenate(page.getDrawingTransform(.mediaBox, rect: CGRect(origin: .zero, size: size), rotate: 0, preserveAspectRatio: true))
         ctx.interpolationQuality = .high
         ctx.setRenderingIntent(.defaultIntent)
-        ctx.drawPDFPage(page)
+        if hasAnnotations, let pdfPage {
+            let media = pdfPage.bounds(for: .mediaBox)
+            let rot = ((pdfPage.rotation % 360) + 360) % 360
+            let effectiveSize = (rot == 90 || rot == 270)
+                ? CGSize(width: media.height, height: media.width)
+                : media.size
+            if effectiveSize.width > 0 && effectiveSize.height > 0 {
+                let scale = min(size.width / effectiveSize.width, size.height / effectiveSize.height)
+                let dx = (size.width - effectiveSize.width * scale) / 2
+                let dy = (size.height - effectiveSize.height * scale) / 2
+                ctx.translateBy(x: dx, y: dy)
+                ctx.scaleBy(x: scale, y: scale)
+            }
+            pdfPage.draw(with: .mediaBox, to: ctx)
+        } else {
+            ctx.concatenate(page.getDrawingTransform(.mediaBox, rect: CGRect(origin: .zero, size: size), rotate: 0, preserveAspectRatio: true))
+            ctx.drawPDFPage(page)
+        }
         ctx.restoreGState()
+    }
+
+    /// True when a `PDFPage` contains visible annotations (such as `/Ink` supervisor marking or iOS `/Stamp`
+    /// Apple Pencil Markup) that CoreGraphics `CGContext.drawPDFPage` would drop. Hyperlink-only `/Link`
+    /// annotations keep the faster `CGContext.drawPDFPage` path.
+    static func hasVisibleAnnotations(_ pdfPage: PDFPage?) -> Bool {
+        guard let annotations = pdfPage?.annotations, !annotations.isEmpty else { return false }
+        return annotations.contains { ($0.type ?? "") != "Link" }
     }
 
     static func paperColour(_ paper: PaperColour, forPrint: Bool) -> UIColor {
@@ -180,13 +216,14 @@ enum PageRenderer {
 final class PDFSourceCache {
     private struct LoadedPDF {
         let document: CGPDFDocument
+        let pdfDocument: PDFDocument?
         let lock = NSLock()
     }
 
     private var documents: [String: LoadedPDF] = [:]
     private var failed: Set<String> = []
     private let store: FileStore
-    /// Lecture notes: if a page's PDF path no longer resolves (the course or file was renamed in
+    /// Lecture notes & course documents: if a page's PDF path no longer resolves (the course or file was renamed in
     /// Files), fall back to the document's own PDF.
     private let fallbackPDF: URL?
 
@@ -197,20 +234,24 @@ final class PDFSourceCache {
 
     func load(paths: Set<String>) async {
         for path in paths where documents[path] == nil && !failed.contains(path) {
-            if let doc = await open(store.url(path)) {
-                documents[path] = LoadedPDF(document: doc)
-            } else if let fallbackPDF, let doc = await open(fallbackPDF) {
+            if let loaded = await open(store.url(path)) {
+                documents[path] = loaded
+            } else if let fallbackPDF, let loaded = await open(fallbackPDF) {
                 AppLog.shared.info("\(path) not found; using \(fallbackPDF.lastPathComponent)")
-                documents[path] = LoadedPDF(document: doc)
+                documents[path] = loaded
             } else {
                 failed.insert(path)
             }
         }
     }
 
-    private func open(_ url: URL) async -> CGPDFDocument? {
+    private func open(_ url: URL) async -> LoadedPDF? {
+        if let pdfDoc = try? await store.openPDFKitDocument(at: url), let cgDoc = pdfDoc.documentRef {
+            return LoadedPDF(document: cgDoc, pdfDocument: pdfDoc)
+        }
         do {
-            return try await store.openPDFDocument(at: url)
+            let cgDoc = try await store.openPDFDocument(at: url)
+            return LoadedPDF(document: cgDoc, pdfDocument: nil)
         } catch {
             AppLog.shared.error("Couldn't open \(url.lastPathComponent): \(error.localizedDescription)")
             return nil
@@ -223,9 +264,14 @@ final class PDFSourceCache {
         case .template(let template):
             return PageBackgroundSource(content: .template(template), size: size)
         case .pdf(let path, let index):
-            // CGPDFDocument pages are 1-based.
+            // CGPDFDocument pages are 1-based; PDFDocument pages are 0-based.
             if let loaded = documents[path], let cgPage = loaded.document.page(at: index + 1) {
-                return PageBackgroundSource(content: .pdf(cgPage, lock: loaded.lock), size: size)
+                let pdfPage = loaded.pdfDocument?.page(at: index)
+                let hasAnnots = PageRenderer.hasVisibleAnnotations(pdfPage)
+                return PageBackgroundSource(
+                    content: .pdf(cgPage: cgPage, pdfPage: pdfPage, hasAnnotations: hasAnnots, lock: loaded.lock),
+                    size: size
+                )
             }
             return PageBackgroundSource(content: .missing, size: size)
         }

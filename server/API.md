@@ -239,18 +239,22 @@ Jobs live in memory for 1 hour; per-job timeout 600 s; unknown id → 404.
 
 ### `POST /v1/sheets/detect-questions`
 
-Fast vision-based detection of numbered question bounding boxes on rendered example-sheet pages. Stages the page images in a temporary directory, runs the fast AI lane (`agy` `gemini-4-hydrogen-low` with `--json-schema`, or Claude Sonnet `low` fallback), and returns tight PDF-point crop rectangles.
+Fast vision-based detection of numbered question bounding boxes on rendered example-sheet or handwritten/marked-script pages. Stages the page images in a temporary directory with subtle `100..900` (`0.1..0.9`) vertical margin ruler ticks, chunks >8-page documents into parallel 8-page vision batches on the fast AI lane (`agy` `gemini-4-hydrogen-low` with `--json-schema`, or Claude Sonnet `low` fallback), and returns PDF-point crop rectangles.
 
 ```json
 {
   "filename": "V+M ES1.pdf",
+  "mode": "printed_sheet",
+  "expectedQuestions": [{"number": 1, "label": "1."}],
   "pages": [
     {"pageIndex": 0, "widthPt": 595, "heightPt": 842, "mediaType": "image/jpeg", "data": "<base64>"}
   ]
 }
 ```
 
-Limits: at most 12 pages and 15 MB total decoded image bytes (`image/jpeg`, `image/png`, `image/webp`).
+- `mode`: `"printed_sheet"` (default; tight question boxes) or `"handwritten_script"` (full-width `x=0..widthPt` margin-safe splitting for handwritten/marked scripts and Revision Supo Tripos attempts).
+- `expectedQuestions`: optional parent example-sheet question list used as a disambiguation hint.
+- Limits: at most 40 pages and 35 MB total decoded image bytes (`image/jpeg`, `image/png`, `image/webp`). Oversized raw-pixel scans (`min(widthPt, heightPt) > 900`) are normalized to A4 short-edge (`595.276 pt`).
 
 Response:
 
@@ -268,6 +272,10 @@ Response:
   ]
 }
 ```
+
+### `POST /v1/sheets/detect-questions-pdf`
+
+`multipart/form-data`: `file` (PDF up to 40 pages / 80 MB), optional `mode` (`"handwritten_script"` default, or `"printed_sheet"`), and optional `expected_questions_json` (JSON array of `{"number", "label"}`). Renders each page at 1200 px long-edge via `pdftoppm -jpeg` (natively preserving PDF `/Ink` and `/Stamp` `/Annots`), normalizes oversized raw-pixel Quartz page dimensions to A4 short-edge (`595.276 pt`), and delegates to the same 8-page parallel vision splitter as `POST /v1/sheets/detect-questions`. Errors: `400 bad_pdf` / `too_many_pages` / `bad_expected_questions`, `413 too_large`, `503 ai_unavailable` / `pdf_tools_missing`.
 
 ### `POST /v1/sheets/theory-cards`
 

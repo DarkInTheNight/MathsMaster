@@ -21,10 +21,18 @@ struct VPSSheetPageImage: Codable, Hashable, Sendable {
     }
 }
 
+/// Optional hint for expected question numbers/labels from a parent Example Sheet.
+struct VPSExpectedQuestion: Codable, Hashable, Sendable {
+    var number: Int
+    var label: String?
+}
+
 /// Request body for `POST /v1/sheets/detect-questions`.
 struct VPSSheetDetectRequest: Codable, Hashable, Sendable {
     var filename: String
     var pages: [VPSSheetPageImage]
+    var mode: String? = nil
+    var expectedQuestions: [VPSExpectedQuestion]? = nil
 }
 
 struct VPSSheetDetectedRegion: Codable, Hashable, Sendable {

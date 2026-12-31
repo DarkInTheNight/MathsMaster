@@ -71,7 +71,7 @@ struct UnifiedSearchResult: Identifiable, Hashable, Sendable {
             return false
         case .notesAndSheets:
             if case .document(_, let docKind, _, _) = kind {
-                return docKind == .lectureNotes || docKind == .exampleSheet || docKind == .notebook
+                return docKind == .lectureNotes || docKind == .exampleSheet || docKind == .notebook || docKind == .courseDocument
             }
             return false
         case .pastPapers:

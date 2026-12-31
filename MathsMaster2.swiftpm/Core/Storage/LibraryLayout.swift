@@ -35,6 +35,7 @@ enum LibraryLayout {
     static let attemptsDir = "attempts"
     static let questionTheoryDir = "theory"
     static let aiInstructionsFile = "ai-instructions.md"
+    static let supoDocsSubdir = "Example sheets/Supo docs"
 
     // Documents
     static let documentManifestFile = "document.json"
@@ -47,10 +48,11 @@ enum LibraryLayout {
     /// Top-level folders created in a new library.
     static let standardDirectories = [coursesDir, reviewsDir, importDir, jobsDir, exportsDir, logsDir, aiDir, trashDir]
 
-    /// The four shelves of a course, as folders.
+    /// The shelves of a course, as folders.
     enum Shelf: String, CaseIterable, Hashable, Sendable {
         case lectureNotes = "Lecture notes"
         case exampleSheets = "Example sheets"
+        case otherDocuments = "Other documents"
         case pastPapers = "Past papers"
         case notebooks = "Notebooks"
 
@@ -58,6 +60,7 @@ enum LibraryLayout {
             switch self {
             case .lectureNotes: return .lectureNotes
             case .exampleSheets: return .exampleSheet
+            case .otherDocuments: return .courseDocument
             case .pastPapers: return .pastPaper
             case .notebooks: return .notebook
             }
@@ -67,6 +70,7 @@ enum LibraryLayout {
             switch kind {
             case .lectureNotes: self = .lectureNotes
             case .exampleSheet: self = .exampleSheets
+            case .courseDocument: self = .otherDocuments
             case .pastPaper: self = .pastPapers
             case .notebook: self = .notebooks
             }
@@ -80,7 +84,7 @@ enum LibraryLayout {
     /// Sidecar or package folder name that holds `document.json` for a document.
     static func manifestFolderName(kind: DocumentKind, fileName: String) -> String {
         switch kind {
-        case .lectureNotes: return fileName + pdfSidecarSuffix                      // "LA notes.pdf.ink"
+        case .lectureNotes, .courseDocument: return fileName + pdfSidecarSuffix             // "LA notes.pdf.ink"
         case .exampleSheet, .pastPaper: return stripExtension(fileName) + "." + sheetExtension   // "Sheet 3.sheet"
         case .notebook: return fileName.hasSuffix("." + notebookExtension) ? fileName : fileName + "." + notebookExtension
         }

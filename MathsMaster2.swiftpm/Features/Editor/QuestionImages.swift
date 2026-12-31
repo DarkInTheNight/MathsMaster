@@ -15,8 +15,8 @@ enum QuestionImageRenderer {
     static let pieceGap: CGFloat = 8
     /// Long-edge pixel dimension for JPEGs sent to the VPS vision question detector.
     nonisolated static let detectionLongEdge: CGFloat = 1200
-    /// Maximum pages sent in one AI detection call.
-    nonisolated static let maxDetectionPages = 12
+    /// Maximum pages sent in one AI detection call (raised to 40 for handwritten/marked supervision scripts).
+    nonisolated static let maxDetectionPages = 40
 
     /// The question as one image (in points: the size it has on the sheet), or nil if the regions are empty or blank.
     static func render(regions: [QuestionRegion], from document: PDFDocument) -> UIImage? {
@@ -55,6 +55,8 @@ enum QuestionImageRenderer {
             guard let page = document.page(at: index), let cgPage = page.pageRef else { continue }
             let media = page.bounds(for: .mediaBox)
             guard media.width > 0, media.height > 0 else { continue }
+            let normalized = PageSize.normalizedForCanvas(rawWidth: Double(media.width), rawHeight: Double(media.height))
+            let hasAnnots = PageRenderer.hasVisibleAnnotations(page)
             let longSide = max(media.width, media.height)
             let scale = min(2.5, detectionLongEdge / longSide)
             let pixelSize = CGSize(width: max(1, (media.width * scale).rounded()),
@@ -67,10 +69,10 @@ enum QuestionImageRenderer {
                 UIColor.white.setFill()
                 cg.fill(CGRect(origin: .zero, size: pixelSize))
                 cg.scaleBy(x: pixelSize.width / media.width, y: pixelSize.height / media.height)
-                PageRenderer.drawPDFPage(cgPage, in: cg, size: media.size)
+                PageRenderer.drawPDFPage(cgPage, pdfPage: page, hasAnnotations: hasAnnots, in: cg, size: media.size)
             }
             guard let jpeg = image.jpegData(compressionQuality: 0.75) else { continue }
-            out.append(VPSSheetPageImage(pageIndex: index, widthPt: Double(media.width), heightPt: Double(media.height), jpegData: jpeg))
+            out.append(VPSSheetPageImage(pageIndex: index, widthPt: normalized.width, heightPt: normalized.height, jpegData: jpeg))
         }
         return out
     }
@@ -105,7 +107,8 @@ enum QuestionImageRenderer {
                 UIColor.white.setFill()
                 cg.fill(CGRect(origin: .zero, size: pixelSize))
                 cg.scaleBy(x: pixelSize.width / media.width, y: pixelSize.height / media.height)
-                PageRenderer.drawPDFPage(cgPage, in: cg, size: media.size)
+                let hasAnnots = PageRenderer.hasVisibleAnnotations(page)
+                PageRenderer.drawPDFPage(cgPage, pdfPage: page, hasAnnotations: hasAnnots, in: cg, size: media.size)
             }
             guard let jpeg = image.jpegData(compressionQuality: 0.72) else { continue }
             if totalBytes + jpeg.count > maxTheoryTotalBytes { break }
@@ -141,10 +144,13 @@ enum QuestionImageRenderer {
 
     private static func renderPiece(_ rect: Rect, page: PDFPage, cgPage: CGPDFPage) -> UIImage? {
         let media = page.bounds(for: .mediaBox)
+        let normalized = PageSize.normalizedForCanvas(rawWidth: Double(media.width), rawHeight: Double(media.height))
+        let pageSize = CGSize(width: normalized.width, height: normalized.height)
         let crop = CGRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height)
-            .intersection(CGRect(origin: .zero, size: media.size))
+            .intersection(CGRect(origin: .zero, size: pageSize))
         guard crop.width >= 4, crop.height >= 4 else { return nil }
 
+        let hasAnnots = PageRenderer.hasVisibleAnnotations(page)
         let format = UIGraphicsImageRendererFormat()
         format.scale = min(4, max(1, pixelWidth / crop.width))
         format.opaque = true
@@ -153,7 +159,7 @@ enum QuestionImageRenderer {
             UIColor.white.setFill()
             cg.fill(CGRect(origin: .zero, size: crop.size))
             cg.translateBy(x: -crop.minX, y: -crop.minY)
-            PageRenderer.drawPDFPage(cgPage, in: cg, size: media.size)
+            PageRenderer.drawPDFPage(cgPage, pdfPage: page, hasAnnotations: hasAnnots, in: cg, size: pageSize)
         }
         return trimmed(image)
     }

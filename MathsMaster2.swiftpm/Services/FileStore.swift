@@ -454,7 +454,26 @@ actor FileStore {
         }
     }
 
-    /// Page sizes of a PDF (points), read from a URL-backed `CGPDFDocument` under coordination.
+    /// Opens a `PDFDocument` directly from its URL under `NSFileCoordinator` (off the cooperative thread pool),
+    /// avoiding loading multi-dozen-MB scanned PDFs into heap `Data` while preserving PDFKit `/Annots` access.
+    func openPDFKitDocument(at url: URL) async throws -> PDFDocument {
+        try await runIO {
+            var coordinationError: NSError?
+            var result: Result<PDFDocument, Error> = .failure(CocoaError(.fileReadCorruptFile))
+            NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: [], error: &coordinationError) { readURL in
+                if let doc = PDFDocument(url: readURL) {
+                    result = .success(doc)
+                } else {
+                    result = .failure(CocoaError(.fileReadCorruptFile))
+                }
+            }
+            if let coordinationError { throw coordinationError }
+            return try result.get()
+        }
+    }
+
+    /// Page sizes of a PDF (points), normalized via `PageSize.normalizedForCanvas` so oversized Quartz scans
+    /// match A4 canvas width, read from a URL-backed `CGPDFDocument` under coordination.
     func pdfPageSizes(_ url: URL) async throws -> [PageSize] {
         try await runIO {
             var coordinationError: NSError?
@@ -472,7 +491,7 @@ actor FileStore {
                 let sizes: [PageSize] = (1...count).map { index in
                     let bounds = document.page(at: index)?.getBoxRect(.mediaBox) ?? .zero
                     return bounds.width > 0 && bounds.height > 0
-                        ? PageSize(width: Double(bounds.width), height: Double(bounds.height))
+                        ? PageSize.normalizedForCanvas(rawWidth: Double(bounds.width), rawHeight: Double(bounds.height))
                         : .a4Portrait
                 }
                 result = .success(sizes)

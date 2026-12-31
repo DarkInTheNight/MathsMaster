@@ -6,9 +6,10 @@ struct CourseContents: Hashable, Sendable {
     var exampleSheets = 0
     var pastPapers = 0
     var notebooks = 0
+    var courseDocuments = 0
     var cards = 0
 
-    var isEmpty: Bool { lectureNotes + exampleSheets + pastPapers + notebooks + cards == 0 }
+    var isEmpty: Bool { lectureNotes + exampleSheets + pastPapers + notebooks + courseDocuments + cards == 0 }
 
     /// "2 notebooks, 1 example sheet and 40 cards", or nil if the course is empty.
     var summary: String? {
@@ -17,6 +18,7 @@ struct CourseContents: Hashable, Sendable {
             DeleteCopy.count(exampleSheets, "example sheet"),
             DeleteCopy.count(pastPapers, "past paper"),
             DeleteCopy.count(notebooks, "notebook"),
+            DeleteCopy.count(courseDocuments, "course document"),
             DeleteCopy.count(cards, "card"),
         ].compactMap { $0 }
         return DeleteCopy.list(parts)
@@ -54,6 +56,7 @@ enum DeleteCopy {
         case .exampleSheet: return "The sheet and your answers move to Recently Deleted. \(whereItGoes)"
         case .pastPaper: return "The past paper and your solutions move to Recently Deleted. \(whereItGoes)"
         case .notebook: return "The notebook and all its pages move to Recently Deleted. \(whereItGoes)"
+        case .courseDocument: return "The document and your annotations on it move to Recently Deleted. \(whereItGoes)"
         }
     }
 

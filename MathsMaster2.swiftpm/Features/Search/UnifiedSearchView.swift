@@ -881,6 +881,7 @@ struct UnifiedSearchView: View {
         case .exampleSheet: return "list.number"
         case .pastPaper: return "graduationcap"
         case .notebook: return "book.closed"
+        case .courseDocument: return "doc.text"
         }
     }
 }

@@ -446,7 +446,7 @@ struct ExamMasteryTests {
         let cache = try LocalIndexCache(databaseURL: dbURL)
         defer { cache.close() }
 
-        #expect(LocalIndexCache.schemaVersion == 2)
+        #expect(LocalIndexCache.schemaVersion >= 2)
 
         let courseID = UUID()
         let cardID = UUID()

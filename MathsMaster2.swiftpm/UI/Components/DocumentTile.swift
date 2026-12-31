@@ -58,6 +58,13 @@ struct DocumentTile: View {
         case .exampleSheet: return "list.number"
         case .pastPaper: return "graduationcap"
         case .notebook: return "pencil.and.scribble"
+        case .courseDocument:
+            switch document.supoMeta?.role {
+            case .markedWork: return "checkmark.seal"
+            case .supoNotes: return "note.text"
+            case .sheetAttachment: return "paperclip"
+            case .courseHandout, nil: return "doc.text"
+            }
         }
     }
 

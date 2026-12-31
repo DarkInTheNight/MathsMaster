@@ -214,8 +214,16 @@ class SheetPageImageIn(BaseModel):
 
 
 class SheetDetectIn(BaseModel):
-    filename: str = Field(..., min_length=1, max_length=255, description="Example sheet file name")
-    pages: list[SheetPageImageIn] = Field(..., min_length=1, max_length=12, description="Rendered sheet pages (max 12, ≤ 15 MB total)")
+    filename: str = Field(..., min_length=1, max_length=255, description="Example sheet or script file name")
+    pages: list[SheetPageImageIn] = Field(..., min_length=1, max_length=40, description="Rendered sheet pages (max 40, ≤ 35 MB total)")
+    mode: Literal["printed_sheet", "handwritten_script"] = Field(
+        "printed_sheet",
+        description="Detection mode: printed_sheet (tight question boxes) or handwritten_script (full-width margin-safe script splitting)",
+    )
+    expectedQuestions: Optional[list[dict[str, Any]]] = Field(
+        None,
+        description="Optional parent example-sheet question list (e.g. [{'number': 1, 'label': '1.'}]) used as a disambiguation hint",
+    )
 
 
 class CardSummaryIn(BaseModel):
@@ -874,9 +882,54 @@ def create_app(
 
     # ------------------------------------------------------------------ sheets & study
     @app.post("/v1/sheets/detect-questions", tags=["sheets"],
-              summary="Detect numbered question bounding boxes on rendered example-sheet pages")
+              summary="Detect numbered question bounding boxes on rendered example-sheet or handwritten-script pages")
     async def detect_sheet_questions(body: SheetDetectIn, dev: Device = Depends(device)):
-        return await sheets.detect(body.filename, [p.model_dump() for p in body.pages])
+        return await sheets.detect(
+            body.filename,
+            [p.model_dump() for p in body.pages],
+            mode=body.mode,
+            expected_questions=body.expectedQuestions,
+        )
+
+    @app.post("/v1/sheets/detect-questions-pdf", tags=["sheets"],
+              summary="Detect numbered question bounding boxes directly from an uploaded PDF (renders /Annots via pdftoppm)")
+    async def detect_sheet_questions_pdf(
+        file: UploadFile = File(..., description="Example sheet or handwritten/marked PDF (max 40 pages, ≤ 80 MB)"),
+        mode: Literal["printed_sheet", "handwritten_script"] = Form("handwritten_script"),
+        expected_questions_json: str = Form(""),
+        dev: Device = Depends(device),
+    ):
+        expected_questions: Optional[list[dict[str, Any]]] = None
+        if expected_questions_json.strip():
+            try:
+                parsed = json.loads(expected_questions_json)
+            except ValueError as exc:
+                raise ApiError(400, "bad_expected_questions", "expected_questions_json must be valid JSON") from exc
+            if not isinstance(parsed, list):
+                raise ApiError(400, "bad_expected_questions", "expected_questions_json must be a JSON list")
+            expected_questions = parsed
+        raw_name = (file.filename or "sheet.pdf").strip()
+        filename = Path(raw_name).name or "sheet.pdf"
+        with tempfile.TemporaryDirectory(prefix="mm-sheet-upload-") as tmp:
+            dst = Path(tmp) / "upload.pdf"
+            total = 0
+            with dst.open("wb") as out:
+                while True:
+                    chunk = await file.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > 80 * 1024 * 1024:
+                        raise ApiError(413, "too_large", "uploaded PDF exceeds 80 MB")
+                    out.write(chunk)
+            if total == 0:
+                raise ApiError(400, "bad_pdf", "uploaded PDF is empty")
+            return await sheets.detect_pdf(
+                filename,
+                dst,
+                mode=mode,
+                expected_questions=expected_questions,
+            )
 
     @app.post("/v1/sheets/theory-cards", tags=["sheets"],
               summary="Identify key theory flashcards needed for an example-sheet question (cached fast lane or solve-first reasoning)")
