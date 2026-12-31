@@ -19,6 +19,14 @@
       "screenshotURLs": [],
       "versions": [
         {
+          "version": "0.34",
+          "date": "2026-12-31T22:18:18Z",
+          "localizedDescription": "- Fix exhaustive switch on ThreadTranscriptWebView.Action in QuestionAIPane (#106)\n- Side-by-side Question AI Chat & persistent Theory Decks for sheets & exam Qs (#105)\n- Exam Mastery PR 2/3: Unified AI card/deck editing & change communication (#104)\n- Exam Mastery PR 3/3: Surgical Two-Phase UI, 1-tap bootstrap & live review sync (#103)\n- Exam Mastery PR 1/3: Core Two-Phase engine, pacing, sync & CardStore (#102)\n- SideStore source: MathsMaster 0.33",
+          "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.34/MathsMaster-v0.34.ipa",
+          "size": 8991887,
+          "minOSVersion": "26.0"
+        },
+        {
           "version": "0.33",
           "date": "2026-12-26T16:36:20Z",
           "localizedDescription": "- Fix iPad performance, WKWebView explosion & PDF crop jank (audit v0.32) (#100)\n- Fix droplet OOM, audio leaks, range race, GCal wipe & CI push bug (audit v0.32) (#101)\n- Fix critical iCloud, ink-loss & lecture data-safety bugs (audit v0.32) (#99)\n- SideStore source: MathsMaster 0.32",
@@ -123,11 +131,11 @@
           "minOSVersion": "26.0"
         }
       ],
-      "version": "0.33",
-      "versionDate": "2026-12-26T16:36:20Z",
-      "versionDescription": "- Fix iPad performance, WKWebView explosion & PDF crop jank (audit v0.32) (#100)\n- Fix droplet OOM, audio leaks, range race, GCal wipe & CI push bug (audit v0.32) (#101)\n- Fix critical iCloud, ink-loss & lecture data-safety bugs (audit v0.32) (#99)\n- SideStore source: MathsMaster 0.32",
-      "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.33/MathsMaster-v0.33.ipa",
-      "size": 8138761,
+      "version": "0.34",
+      "versionDate": "2026-12-31T22:18:18Z",
+      "versionDescription": "- Fix exhaustive switch on ThreadTranscriptWebView.Action in QuestionAIPane (#106)\n- Side-by-side Question AI Chat & persistent Theory Decks for sheets & exam Qs (#105)\n- Exam Mastery PR 2/3: Unified AI card/deck editing & change communication (#104)\n- Exam Mastery PR 3/3: Surgical Two-Phase UI, 1-tap bootstrap & live review sync (#103)\n- Exam Mastery PR 1/3: Core Two-Phase engine, pacing, sync & CardStore (#102)\n- SideStore source: MathsMaster 0.33",
+      "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.34/MathsMaster-v0.34.ipa",
+      "size": 8991887,
       "minOSVersion": "26.0",
       "appPermissions": {
         "entitlements": [],
