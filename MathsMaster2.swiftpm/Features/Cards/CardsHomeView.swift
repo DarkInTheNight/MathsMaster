@@ -152,7 +152,7 @@ struct CardsHomeView: View {
                 Panel { DeckAntigravityBar(course: nil) }
                 pastPapersRevisionSection
                 Text("Decks").font(.title2.bold())
-                let courses = library.manifest.courses.filter { !$0.archived }
+                let courses = library.activeCourses
                 if courses.isEmpty {
                     Panel { Text("Add courses first; each course gets a deck.").foregroundStyle(Theme.ink2) }
                 }
@@ -875,7 +875,7 @@ struct CardBrowserView: View {
                         Label("Free Study (\(visibleCards.count))", systemImage: "rectangle.stack")
                     }
                 }
-                Button { editing = Card.new(courseID: courseID ?? library.manifest.courses.first?.id ?? UUID(), front: "", back: "") } label: {
+                Button { editing = Card.new(courseID: courseID ?? library.activeCourses.first?.id ?? UUID(), front: "", back: "") } label: {
                     Label("New card", systemImage: "plus")
                 }
                 .disabled(library.manifest.courses.isEmpty)

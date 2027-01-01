@@ -10,7 +10,7 @@ struct DocumentListView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
-                let courses = library.manifest.courses.filter { !$0.archived }
+                let courses = library.activeCourses
                 ForEach(courses) { course in
                     let documents = kind.map { library.documents(in: course, kind: $0) } ?? (library.documentsByCourse[course.id] ?? [])
                     if !documents.isEmpty {

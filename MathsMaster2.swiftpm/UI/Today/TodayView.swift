@@ -34,7 +34,7 @@ struct TodayView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(Theme.background)
-        .sheet(isPresented: $showingAddCourses) { AddCoursesSheet() }
+        .sheet(isPresented: $showingAddCourses) { AddCoursesSheet(startYear: library.currentStartYear) }
     }
 
     private var subtitle: String {
@@ -50,7 +50,7 @@ struct TodayView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Label("Set up your courses", systemImage: "graduationcap")
                     .font(.headline)
-                Text("Pick your Part IB courses to create a folder for each one, then import lecture notes and example sheets.")
+                Text("Pick your \(library.currentPart.displayName) courses to create a folder for each one, then import lecture notes and example sheets.")
                     .foregroundStyle(Theme.ink2)
                 Button("Add courses") { showingAddCourses = true }
                     .buttonStyle(.borderedProminent)

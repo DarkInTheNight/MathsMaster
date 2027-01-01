@@ -49,9 +49,7 @@ struct ScheduleEventSheet: View {
     }
 
     private var activeCourses: [Course] {
-        library.manifest.courses
-            .filter { !$0.archived }
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        library.activeCourses
     }
 
     private var selectedCourse: Course? {

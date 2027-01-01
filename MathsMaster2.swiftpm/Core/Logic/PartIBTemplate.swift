@@ -10,6 +10,28 @@ enum TriposPart: String, Codable, CaseIterable, Hashable, Sendable {
         case .partII: return "Part II"
         }
     }
+
+    /// Short code used by the Tripos Past Paper Bank (`"IA"`, `"IB"`, `"II"`).
+    var shortCode: String {
+        switch self {
+        case .partIA: return "IA"
+        case .partIB: return "IB"
+        case .partII: return "II"
+        }
+    }
+
+    init?(shortCode: String) {
+        let cleaned = shortCode
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+            .replacingOccurrences(of: "PART ", with: "")
+        switch cleaned {
+        case "IA": self = .partIA
+        case "IB": self = .partIB
+        case "II": self = .partII
+        default: return nil
+        }
+    }
 }
 
 /// A starting list of Tripos courses for the "Add courses" sheet. Everything is editable.

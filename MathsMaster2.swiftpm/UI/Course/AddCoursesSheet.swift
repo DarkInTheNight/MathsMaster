@@ -6,14 +6,16 @@ struct AddCoursesSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selected: Set<String> = []
     @State private var customName = ""
-    @State private var customTerm: TermName = .michaelmas
+    @State private var customTerm: TermName = CambridgeCalendar.currentTerm()
     @State private var saving = false
     @State private var startYear: Int
+    private let explicitStartYear: Int?
 
     /// `startYear`: the academic year the sidebar is showing, so courses land where the owner is looking.
     /// The Tripos part follows from the year (Settings › "Which part are you doing in each year?").
     init(startYear: Int? = nil) {
-        _startYear = State(initialValue: startYear ?? CambridgeCalendar.knownTerms.keys.min() ?? 2025)
+        self.explicitStartYear = startYear
+        _startYear = State(initialValue: startYear ?? CambridgeCalendar.academicStartYear())
     }
 
     private var part: TriposPart { SidebarLayout.resolvedPart(startYear: startYear, in: library.manifest) }
@@ -23,7 +25,7 @@ struct AddCoursesSheet: View {
             Form {
                 Section {
                     Picker("Academic year", selection: $startYear) {
-                        ForEach(SidebarLayout.startYears(in: library.manifest), id: \.self) { y in
+                        ForEach(SidebarLayout.orderedStartYears(in: library.manifest, today: library.today), id: \.self) { y in
                             let estimated = CambridgeCalendar.estimatedStartYears.contains(y)
                             Text(SidebarLayout.yearLabel(startYear: y, in: library.manifest) + (estimated ? " (dates estimated)" : "")).tag(y)
                         }
@@ -31,7 +33,12 @@ struct AddCoursesSheet: View {
                 } footer: {
                     Text("Titles, terms and lecture counts follow the Faculty's \(CourseTemplate.catalogueYear) Schedules. Each year is one part; change that in Settings.")
                 }
-                ForEach(TermName.allCases.filter { t in CourseTemplate.catalogue(for: part).contains { $0.term == t } }, id: \.self) { term in
+                let orderedTerms = CambridgeCalendar.orderedTerms(
+                    for: part,
+                    currentPart: library.currentPart,
+                    currentTerm: library.currentTerm
+                ).filter { t in CourseTemplate.catalogue(for: part).contains { $0.term == t } }
+                ForEach(orderedTerms, id: \.self) { term in
                     Section("\(term.displayName) · \(part.displayName)") {
                         ForEach(CourseTemplate.catalogue(for: part).filter { $0.term == term }) { template in
                             let exists = library.manifest.hasCourse(matching: template, startYear: startYear)
@@ -50,12 +57,17 @@ struct AddCoursesSheet: View {
                 Section {
                     TextEntryField("Course name", text: $customName, kind: .name)
                     Picker("Term", selection: $customTerm) {
-                        ForEach(TermName.allCases, id: \.self) { Text($0.displayName).tag($0) }
+                        ForEach(CambridgeCalendar.orderedTerms(for: part, currentPart: library.currentPart, currentTerm: library.currentTerm), id: \.self) { Text($0.displayName).tag($0) }
                     }
                 } header: {
                     Text("Another course")
                 } footer: {
                     Text("Each course gets its own folder in your library, with Lecture notes, Example sheets and Notebooks inside.")
+                }
+            }
+            .onAppear {
+                if explicitStartYear == nil {
+                    startYear = library.currentStartYear
                 }
             }
             .onChange(of: startYear) { _, _ in selected = [] }

@@ -15,12 +15,13 @@ struct TriposPastPapersView: View {
 
     @State private var mode: Mode = .fullPapers
 
-    // Full Papers filters
-    @State private var selectedPartFull: String? = nil
+    // Full Papers filters (default to the current academic Part, e.g. IB in 2026–27, II in 2027–28)
+    @State private var selectedPartFull: String? = CambridgeCalendar.currentPart().shortCode
     @State private var expandedUnattemptedPaperIDs: Set<String> = []
 
     // All Questions filters
-    @State private var selectedPartQuestions: String? = nil
+    @State private var selectedPartQuestions: String? = CambridgeCalendar.currentPart().shortCode
+    @State private var hasAppliedLibraryPartDefault = false
     @State private var selectedCourse: String? = nil
     @State private var myCoursesOnly = false
     @State private var minYear: Int? = nil
@@ -34,7 +35,9 @@ struct TriposPastPapersView: View {
     @State private var isOpeningPaper = false
     @State private var openError: String?
 
-    private let parts = ["IA", "IB", "II"]
+    private var parts: [String] {
+        library.orderedParts.map(\.shortCode)
+    }
 
     var body: some View {
         ScrollView {
@@ -66,6 +69,14 @@ struct TriposPastPapersView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(Theme.background)
+        .onAppear {
+            if !hasAppliedLibraryPartDefault {
+                hasAppliedLibraryPartDefault = true
+                let partCode = library.currentPart.shortCode
+                selectedPartFull = partCode
+                selectedPartQuestions = partCode
+            }
+        }
         .task(id: questionFilterKey) {
             guard mode == .allQuestions || questionResults.isEmpty, triposBank.hasBank else { return }
             await recomputeQuestionResults()
@@ -686,15 +697,16 @@ struct TriposPastPapersView: View {
     private func groupedPapersByPartAndYear(_ papers: [TriposPaper]) -> [PaperGroup] {
         var order: [String] = []
         var map: [String: [TriposPaper]] = [:]
-        // Order by Part (IA, IB, II) then newest Year first when viewing a specific part,
-        // or newest Year first then Part when viewing All Parts.
+        // Order by newest Year first when viewing a specific part,
+        // or by canonical Part order (current Part first) then newest Year first when viewing All Parts.
+        let currentPart = library.currentPart
         let sorted = papers.sorted { lhs, rhs in
             if selectedPartFull != nil {
                 if lhs.year != rhs.year { return lhs.year > rhs.year }
                 return lhs.paperNumber < rhs.paperNumber
             } else {
-                let lp = TriposPaper.partSortOrder(lhs.part)
-                let rp = TriposPaper.partSortOrder(rhs.part)
+                let lp = CambridgeCalendar.partRank(TriposPart(shortCode: lhs.part), currentPart: currentPart)
+                let rp = CambridgeCalendar.partRank(TriposPart(shortCode: rhs.part), currentPart: currentPart)
                 if lp != rp { return lp < rp }
                 if lhs.year != rhs.year { return lhs.year > rhs.year }
                 return lhs.paperNumber < rhs.paperNumber

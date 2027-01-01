@@ -514,7 +514,7 @@ struct ProposedCardsPanel: View {
     @State private var addedCount: Int?
     @State private var isAdding = false
 
-    private var courses: [Course] { library.manifest.courses.filter { !$0.archived } }
+    private var courses: [Course] { library.activeCourses }
     private var selectedCount: Int { drafts.filter(\.selected).count }
     private var courseName: String { courseID.flatMap { library.manifest.course($0)?.name } ?? "a course" }
 

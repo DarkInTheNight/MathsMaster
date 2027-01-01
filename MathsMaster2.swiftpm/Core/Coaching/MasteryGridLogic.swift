@@ -111,6 +111,7 @@ enum MasteryGridBuilder {
     static func build(
         documents: [MasteryDocumentInput],
         courseFilter: UUID? = nil,
+        courseRank: [UUID: Int] = [:],
         calendar: Calendar = .current
     ) -> MasteryGridSnapshot {
         var items: [MasteryQuestionItem] = []
@@ -176,7 +177,12 @@ enum MasteryGridBuilder {
             }
             return MasteryCourseGroup(courseID: first.courseID, courseName: first.courseName, items: sortedList)
         }
-        .sorted { $0.courseName.localizedStandardCompare($1.courseName) == .orderedAscending }
+        .sorted { lhs, rhs in
+            let lr = courseRank[lhs.courseID] ?? Int.max
+            let rr = courseRank[rhs.courseID] ?? Int.max
+            if lr != rr { return lr < rr }
+            return lhs.courseName.localizedStandardCompare(rhs.courseName) == .orderedAscending
+        }
 
         let trend = computeTrend(from: items, calendar: calendar)
         return MasteryGridSnapshot(groups: groups, allItems: items, trend: trend)

@@ -593,7 +593,7 @@ final class QuestionThreadSession {
     // MARK: Composer Handwriting Transcription
 
     func transcribe(ink: Data) async -> String? {
-        guard let course = resolvedCourse ?? library.manifest.courses.first(where: { !$0.archived }) else {
+        guard let course = resolvedCourse ?? library.activeCourses.first else {
             transcribeError = "Add a course first to transcribe handwritten notes."
             return nil
         }
@@ -627,7 +627,7 @@ final class QuestionThreadSession {
     }
 
     func addProposalToCourseDeck(_ proposal: CardProposal, targetCourse: Course? = nil) async -> Bool {
-        guard let course = targetCourse ?? resolvedCourse ?? library.manifest.courses.first(where: { !$0.archived }),
+        guard let course = targetCourse ?? resolvedCourse ?? library.activeCourses.first,
               let newCard = ProposalPolicy.newCard(from: proposal, courseID: course.id, threadID: activeKey.serverThreadID) else {
             return false
         }

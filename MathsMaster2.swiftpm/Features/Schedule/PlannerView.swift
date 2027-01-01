@@ -222,9 +222,9 @@ struct PlannerView: View {
                 .buttonStyle(.bordered)
 
                 Button {
-                    Task { await addEstimatedExams(part: .partIB, year: 2027) }
+                    Task { await addEstimatedExams(part: library.currentPart, year: library.currentStartYear + 1) }
                 } label: {
-                    Label("Add estimated Part IB 2027 exams", systemImage: "graduationcap")
+                    Label("Add estimated \(library.currentPart.displayName) \(String(library.currentStartYear + 1)) exams", systemImage: "graduationcap")
                 }
                 .buttonStyle(.bordered)
 
@@ -690,9 +690,9 @@ struct PlannerView: View {
                     .buttonStyle(.borderedProminent)
 
                     Button {
-                        Task { await addEstimatedExams(part: .partIB, year: 2027) }
+                        Task { await addEstimatedExams(part: library.currentPart, year: library.currentStartYear + 1) }
                     } label: {
-                        Label("Add estimated Part IB 2027 exams", systemImage: "graduationcap")
+                        Label("Add estimated \(library.currentPart.displayName) \(String(library.currentStartYear + 1)) exams", systemImage: "graduationcap")
                     }
                     .buttonStyle(.bordered)
 
@@ -840,17 +840,12 @@ struct PlannerView: View {
                     .frame(width: 190)
                 }
                 Menu {
-                    Button("Part IB 2027 (Papers 1–4)") {
-                        Task { await addEstimatedExams(part: .partIB, year: 2027) }
-                    }
-                    Button("Part IA 2026 (Papers 1–4)") {
-                        Task { await addEstimatedExams(part: .partIA, year: 2026) }
-                    }
-                    Button("Part IA 2027 (Papers 1–4)") {
-                        Task { await addEstimatedExams(part: .partIA, year: 2027) }
-                    }
-                    Button("Part II 2028 (Papers 1–4)") {
-                        Task { await addEstimatedExams(part: .partII, year: 2028) }
+                    ForEach(library.orderedParts, id: \.self) { part in
+                        let startYear = library.manifest.startYear(for: part) ?? library.currentStartYear
+                        let examYear = startYear + 1
+                        Button("\(part.displayName) \(String(examYear)) (Papers 1–4)") {
+                            Task { await addEstimatedExams(part: part, year: examYear) }
+                        }
                     }
                 } label: {
                     Label("Estimated Tripos", systemImage: "graduationcap")
@@ -878,18 +873,23 @@ struct PlannerView: View {
                         Text("Add your Tripos exam dates — or seed estimated Papers 1–4 in early June and tap any paper to adjust once Cambridge publishes exact dates.")
                             .foregroundStyle(Theme.ink2)
                         HStack(spacing: 10) {
+                            let defaultPart = library.currentPart
+                            let defaultExamYear = library.currentStartYear + 1
                             Button {
-                                Task { await addEstimatedExams(part: .partIB, year: 2027) }
+                                Task { await addEstimatedExams(part: defaultPart, year: defaultExamYear) }
                             } label: {
-                                Label("Add estimated Part IB 2027 exams", systemImage: "graduationcap")
+                                Label("Add estimated \(defaultPart.displayName) \(String(defaultExamYear)) exams", systemImage: "graduationcap")
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
 
                             Menu("Other Part") {
-                                Button("Part IA 2026") { Task { await addEstimatedExams(part: .partIA, year: 2026) } }
-                                Button("Part IA 2027") { Task { await addEstimatedExams(part: .partIA, year: 2027) } }
-                                Button("Part II 2028") { Task { await addEstimatedExams(part: .partII, year: 2028) } }
+                                ForEach(library.orderedParts.filter { $0 != defaultPart }, id: \.self) { part in
+                                    let examYear = (library.manifest.startYear(for: part) ?? library.currentStartYear) + 1
+                                    Button("\(part.displayName) \(String(examYear))") {
+                                        Task { await addEstimatedExams(part: part, year: examYear) }
+                                    }
+                                }
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)

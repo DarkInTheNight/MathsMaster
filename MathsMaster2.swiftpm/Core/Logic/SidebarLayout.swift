@@ -61,19 +61,34 @@ enum SidebarLayout {
         return counts.max { $0.value < $1.value }?.key ?? .partIB
     }
 
-    /// The academic year containing `today` (the latest year that has started; the first year if
-    /// today is before all of them).
+    /// The academic year containing `today` (the latest year that has started on or after Oct 1;
+    /// the first year if today is before all of them).
     static func currentStartYear(in manifest: LibraryManifest, today: CalendarDate) -> Int {
         let years = startYears(in: manifest)
-        guard !years.isEmpty else { return today.month >= 8 ? today.year : today.year - 1 }
+        guard !years.isEmpty else { return CambridgeCalendar.academicStartYear(on: today) }
         let started = years.last { y in
-            (terms(startYear: y, in: manifest)?.map(\.start).min() ?? .distantPast) <= today
+            CalendarDate(year: y, month: 10, day: 1) <= today
         }
         return started ?? years[0]
     }
 
+    /// Academic start years ordered with the current Part/year first, then remaining Parts in canonical order.
+    static func orderedStartYears(in manifest: LibraryManifest, today: CalendarDate) -> [Int] {
+        let currentPart = CambridgeCalendar.currentPart(on: today, manifest: manifest)
+        let currentYear = currentStartYear(in: manifest, today: today)
+        return startYears(in: manifest).sorted { lhs, rhs in
+            if lhs == currentYear { return true }
+            if rhs == currentYear { return false }
+            let lpr = CambridgeCalendar.partRank(resolvedPart(startYear: lhs, in: manifest), currentPart: currentPart)
+            let rpr = CambridgeCalendar.partRank(resolvedPart(startYear: rhs, in: manifest), currentPart: currentPart)
+            if lpr != rpr { return lpr < rpr }
+            return lhs > rhs
+        }
+    }
+
     /// `startYear`'s part with Michaelmas and Lent (and Easter where the part has lectures), plus any courses of another part.
-    static func year(in manifest: LibraryManifest, startYear: Int) -> SidebarYear {
+    /// Pass `prioritizingTerm` to put that term's section at the top (used for the current academic year in the sidebar).
+    static func year(in manifest: LibraryManifest, startYear: Int, prioritizingTerm: TermName? = nil) -> SidebarYear {
         let part = resolvedPart(startYear: startYear, in: manifest)
         let yearTerms = terms(startYear: startYear, in: manifest) ?? []
         let courses = activeCourses(startYear: startYear, in: manifest)
@@ -83,7 +98,8 @@ enum SidebarLayout {
         // A term with no catalogue lectures for this part (Easter in Part IB and II) is hidden,
         // unless the library already holds a course in it, so nothing disappears.
         let catalogueTerms = Set(CourseTemplate.catalogue(for: part).map(\.term))
-        let shownTerms = TermName.allCases.filter { term in
+        let baseTerms = prioritizingTerm.map { CambridgeCalendar.orderedTerms(currentTerm: $0) } ?? TermName.allCases
+        let shownTerms = baseTerms.filter { term in
             catalogueTerms.contains(term) || mine.contains { $0.term == term }
         }
         let sections = shownTerms.map { term in
