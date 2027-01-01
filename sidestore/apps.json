@@ -19,6 +19,14 @@
       "screenshotURLs": [],
       "versions": [
         {
+          "version": "0.36",
+          "date": "2027-01-01T02:52:43Z",
+          "localizedDescription": "- Fix Today mastery count, Skip bug, Deck Chat Apply scheduling, persist AI chats & single-card views (#110)\n- Default to current academic Part & Term and sort current courses first (#111)\n- Add safe, idempotent Cambridge Maths -> MathsMaster importer & AI smart-splitter (#109)\n- SideStore source: MathsMaster 0.35",
+          "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.36/MathsMaster-v0.36.ipa",
+          "size": 9480958,
+          "minOSVersion": "26.0"
+        },
+        {
           "version": "0.35",
           "date": "2026-12-31T23:17:32Z",
           "localizedDescription": "- Supo Hub PR 2/2: CoursePageView Supo slots, handouts & Editor marked-script nav/switcher (#108)\n- Supo Hub PR 1/2: core models, PDF /Annots, A4 scan norm & 40p Q-splitter (#107)\n- SideStore source: MathsMaster 0.34",
@@ -139,11 +147,11 @@
           "minOSVersion": "26.0"
         }
       ],
-      "version": "0.35",
-      "versionDate": "2026-12-31T23:17:32Z",
-      "versionDescription": "- Supo Hub PR 2/2: CoursePageView Supo slots, handouts & Editor marked-script nav/switcher (#108)\n- Supo Hub PR 1/2: core models, PDF /Annots, A4 scan norm & 40p Q-splitter (#107)\n- SideStore source: MathsMaster 0.34",
-      "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.35/MathsMaster-v0.35.ipa",
-      "size": 9328965,
+      "version": "0.36",
+      "versionDate": "2027-01-01T02:52:43Z",
+      "versionDescription": "- Fix Today mastery count, Skip bug, Deck Chat Apply scheduling, persist AI chats & single-card views (#110)\n- Default to current academic Part & Term and sort current courses first (#111)\n- Add safe, idempotent Cambridge Maths -> MathsMaster importer & AI smart-splitter (#109)\n- SideStore source: MathsMaster 0.35",
+      "downloadURL": "https://github.com/DarkInTheNight/MathsMaster/releases/download/ios-v0.36/MathsMaster-v0.36.ipa",
+      "size": 9480958,
       "minOSVersion": "26.0",
       "appPermissions": {
         "entitlements": [],
