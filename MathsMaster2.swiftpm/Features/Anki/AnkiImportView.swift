@@ -157,7 +157,7 @@ struct AnkiImportView: View {
                 } else {
                     Text("Choose where each Anki deck goes. A course keeps one deck of cards.").foregroundStyle(Theme.ink2)
                     ForEach(result.decks) { deck in
-                        DeckChoiceRow(deck: deck, courses: library.manifest.courses.filter { !$0.archived },
+                        DeckChoiceRow(deck: deck, courses: library.activeCourses,
                                       choice: Binding(get: { controller.choices[deck.id] ?? .init(destination: .skip, newName: deck.shortName) },
                                                       set: { controller.choices[deck.id] = $0 }))
                     }

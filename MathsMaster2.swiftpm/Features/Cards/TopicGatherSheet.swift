@@ -30,7 +30,7 @@ struct TopicGatherSheet: View {
     }
 
     private var activeCourses: [Course] {
-        library.manifest.courses.filter { !$0.archived }
+        library.activeCourses
     }
 
     private var candidateCards: [Card] {

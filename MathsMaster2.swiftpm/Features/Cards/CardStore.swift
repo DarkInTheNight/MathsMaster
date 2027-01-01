@@ -453,8 +453,8 @@ final class CardStore {
     }
 
     func allCoursesMasterySummaries(now: Date = Date()) -> [CourseMasterySummary] {
-        guard let courses = library?.manifest.courses else { return [] }
-        return courses.filter { !$0.archived }.map { courseMasterySummary(for: $0.id, now: now) }
+        guard let library else { return [] }
+        return library.activeCourses.map { courseMasterySummary(for: $0.id, now: now) }
     }
 
     func todayMasteryQueue(scope: ReviewScope, now: Date = Date()) -> [Card] {

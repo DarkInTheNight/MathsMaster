@@ -67,7 +67,7 @@ struct CoachingView: View {
     @State private var filterMistakesByCourse = false
 
     private var activeCourses: [Course] {
-        library.manifest.courses.filter { !$0.archived }
+        library.activeCourses
     }
 
     private var effectiveCourse: Course? {

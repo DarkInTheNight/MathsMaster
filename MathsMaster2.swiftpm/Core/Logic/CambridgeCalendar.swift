@@ -101,4 +101,139 @@ enum CambridgeCalendar {
         let extra = knownTerms.filter { !have.contains($0.key) }.values.flatMap { $0 }
         return libraryYears.flatMap(\.terms) + extra
     }
+
+    // MARK: Current Academic Context & Canonical Sorting
+
+    /// The Cambridge academic year starting on Oct 1 (e.g. Oct 1, 2026 – Sep 30, 2027 → 2026).
+    static func academicStartYear(on day: CalendarDate) -> Int {
+        day.month >= 10 ? day.year : day.year - 1
+    }
+
+    static func academicStartYear(now: Date = Date(), calendar: Calendar = .current) -> Int {
+        academicStartYear(on: CalendarDate(now, calendar: calendar))
+    }
+
+    /// Date-aware current Tripos Part for this student:
+    /// - 2025–26 (before Oct 1, 2026) → Part IA
+    /// - 2026–27 (Oct 1, 2026 – Sep 30, 2027) → Part IB
+    /// - 2027–28 (Oct 1, 2027 onward) → Part II
+    /// Respects any custom year→Part mapping stored in `manifest.yearParts`.
+    static func currentPart(on day: CalendarDate, manifest: LibraryManifest? = nil) -> TriposPart {
+        let startYear = academicStartYear(on: day)
+        if let mapped = manifest?.part(forStartYear: startYear) {
+            return mapped
+        }
+        if startYear <= 2025 { return .partIA }
+        if startYear == 2026 { return .partIB }
+        return .partII
+    }
+
+    static func currentPart(now: Date = Date(), manifest: LibraryManifest? = nil, calendar: Calendar = .current) -> TriposPart {
+        currentPart(on: CalendarDate(now, calendar: calendar), manifest: manifest)
+    }
+
+    /// Date-aware current Cambridge Term using common-sense boundaries:
+    /// - Michaelmas: Oct 1 – Dec 19
+    /// - Lent: Dec 20 – Mar 31 (covers Christmas vac prep + Lent Term so Jan 1 maps to Lent)
+    /// - Easter: Apr 1 – Sep 30 (Easter Term + exam revision)
+    static func currentTerm(on day: CalendarDate) -> TermName {
+        switch day.month {
+        case 10, 11:
+            return .michaelmas
+        case 12:
+            return day.day <= 19 ? .michaelmas : .lent
+        case 1, 2, 3:
+            return .lent
+        default:
+            return .easter
+        }
+    }
+
+    static func currentTerm(now: Date = Date(), calendar: Calendar = .current) -> TermName {
+        currentTerm(on: CalendarDate(now, calendar: calendar))
+    }
+
+    /// Canonical Part ordering: current Part first, then most recent / adjacent Parts.
+    /// - IA → [IA, IB, II]
+    /// - IB → [IB, IA, II]
+    /// - II → [II, IB, IA]
+    static func orderedParts(currentPart: TriposPart) -> [TriposPart] {
+        switch currentPart {
+        case .partIA: return [.partIA, .partIB, .partII]
+        case .partIB: return [.partIB, .partIA, .partII]
+        case .partII: return [.partII, .partIB, .partIA]
+        }
+    }
+
+    static func orderedParts(on day: CalendarDate, manifest: LibraryManifest? = nil) -> [TriposPart] {
+        orderedParts(currentPart: currentPart(on: day, manifest: manifest))
+    }
+
+    static func orderedParts(now: Date = Date(), manifest: LibraryManifest? = nil, calendar: Calendar = .current) -> [TriposPart] {
+        orderedParts(on: CalendarDate(now, calendar: calendar), manifest: manifest)
+    }
+
+    /// Canonical Term ordering for the current Part: current Term first, then the remaining terms.
+    /// - Michaelmas → [Michaelmas, Lent, Easter]
+    /// - Lent → [Lent, Michaelmas, Easter]
+    /// - Easter → [Easter, Lent, Michaelmas]
+    static func orderedTerms(currentTerm: TermName) -> [TermName] {
+        switch currentTerm {
+        case .michaelmas: return [.michaelmas, .lent, .easter]
+        case .lent: return [.lent, .michaelmas, .easter]
+        case .easter: return [.easter, .lent, .michaelmas]
+        }
+    }
+
+    /// Term ordering for a given Part: current Part puts the current Term first;
+    /// other Parts use standard Michaelmas → Lent → Easter order.
+    static func orderedTerms(for part: TriposPart?, currentPart: TriposPart, currentTerm: TermName) -> [TermName] {
+        if part == currentPart {
+            return orderedTerms(currentTerm: currentTerm)
+        }
+        return [.michaelmas, .lent, .easter]
+    }
+
+    /// Sort rank for a Part relative to `currentPart` (0 = current Part; unknown Parts sort last).
+    static func partRank(_ part: TriposPart?, currentPart: TriposPart) -> Int {
+        guard let part else { return TriposPart.allCases.count }
+        return orderedParts(currentPart: currentPart).firstIndex(of: part) ?? TriposPart.allCases.count
+    }
+
+    /// Sort rank for a Term within `part` relative to `currentPart` and `currentTerm`.
+    static func termRank(_ term: TermName, in part: TriposPart?, currentPart: TriposPart, currentTerm: TermName) -> Int {
+        let order = orderedTerms(for: part, currentPart: currentPart, currentTerm: currentTerm)
+        return order.firstIndex(of: term) ?? TermName.allCases.count
+    }
+
+    /// Resolves a course's Tripos Part from the course itself, catalogue, or its academic year.
+    static func resolvedPart(of course: Course, in manifest: LibraryManifest) -> TriposPart? {
+        course.knownPart
+            ?? manifest.year(id: course.yearID)?.startYear.flatMap { manifest.part(forStartYear: $0) }
+    }
+
+    /// Sorts courses with the current Part first, the current Term's courses first within the current Part,
+    /// standard Michaelmas → Lent → Easter within other Parts, and `(order, name)` within each group.
+    static func sortedCourses(_ courses: [Course], in manifest: LibraryManifest, on day: CalendarDate) -> [Course] {
+        let activePart = currentPart(on: day, manifest: manifest)
+        let activeTerm = currentTerm(on: day)
+        return courses.sorted { lhs, rhs in
+            let lp = resolvedPart(of: lhs, in: manifest)
+            let rp = resolvedPart(of: rhs, in: manifest)
+            let lpr = partRank(lp, currentPart: activePart)
+            let rpr = partRank(rp, currentPart: activePart)
+            if lpr != rpr { return lpr < rpr }
+
+            let ltr = termRank(lhs.term, in: lp, currentPart: activePart, currentTerm: activeTerm)
+            let rtr = termRank(rhs.term, in: rp, currentPart: activePart, currentTerm: activeTerm)
+            if ltr != rtr { return ltr < rtr }
+
+            if lhs.order != rhs.order { return lhs.order < rhs.order }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    static func sortedCourses(_ courses: [Course], in manifest: LibraryManifest, now: Date = Date(), calendar: Calendar = .current) -> [Course] {
+        sortedCourses(courses, in: manifest, on: CalendarDate(now, calendar: calendar))
+    }
 }

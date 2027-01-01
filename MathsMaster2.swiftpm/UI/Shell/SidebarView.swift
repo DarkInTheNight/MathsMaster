@@ -24,7 +24,12 @@ struct SidebarView: View {
     }
 
     var body: some View {
-        let year = SidebarLayout.year(in: library.manifest, startYear: startYear)
+        let currentStart = library.currentStartYear
+        let year = SidebarLayout.year(
+            in: library.manifest,
+            startYear: startYear,
+            prioritizingTerm: startYear == currentStart ? library.currentTerm : nil
+        )
         ScrollViewReader { proxy in
             // Plain, non-lazy ScrollView + VStack instead of List(selection:): eliminates UIKit
             // UICollectionView sidebar cell recycling/realization bugs in Swift Playgrounds 4.7 /
@@ -108,7 +113,7 @@ struct SidebarView: View {
     private var yearPicker: some View {
         let label = SidebarLayout.yearLabel(startYear: startYear, in: library.manifest)
         return Menu {
-            ForEach(SidebarLayout.startYears(in: library.manifest), id: \.self) { y in
+            ForEach(SidebarLayout.orderedStartYears(in: library.manifest, today: library.today), id: \.self) { y in
                 Button {
                     pickedStartYear = y
                 } label: {

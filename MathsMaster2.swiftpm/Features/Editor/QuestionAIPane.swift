@@ -35,7 +35,7 @@ struct QuestionAIPane: View {
     @State private var pendingTheoryCardForCoursePick: QuestionTheoryCard?
 
     private var activeCourses: [Course] {
-        library.manifest.courses.filter { !$0.archived }
+        library.activeCourses
     }
 
     var body: some View {

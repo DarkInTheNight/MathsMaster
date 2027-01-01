@@ -112,7 +112,7 @@ struct CardEditorView: View {
     private var metadata: some View {
         VStack(alignment: .leading, spacing: 10) {
             Picker("Course", selection: $card.courseID) {
-                ForEach(library.manifest.courses.filter { !$0.archived }) { Text($0.name).tag($0.id) }
+                ForEach(library.activeCourses) { Text($0.name).tag($0.id) }
             }
             Picker("Label", selection: $card.label) {
                 ForEach(CardLabel.allCases, id: \.self) { Text($0.displayName).tag($0) }

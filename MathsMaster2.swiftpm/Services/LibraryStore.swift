@@ -189,7 +189,24 @@ final class LibraryStore {
     }
 
     var currentTerm: TermName {
-        CambridgeCalendar.currentTerm(on: today, in: CambridgeCalendar.allTerms(libraryYears: manifest.years))
+        CambridgeCalendar.currentTerm(on: today)
+    }
+
+    var currentStartYear: Int {
+        SidebarLayout.currentStartYear(in: manifest, today: today)
+    }
+
+    var currentPart: TriposPart {
+        CambridgeCalendar.currentPart(on: today, manifest: manifest)
+    }
+
+    var orderedParts: [TriposPart] {
+        CambridgeCalendar.orderedParts(currentPart: currentPart)
+    }
+
+    /// Non-archived courses sorted with the current Part first and the current Term first within the current Part.
+    var activeCourses: [Course] {
+        CambridgeCalendar.sortedCourses(manifest.courses.filter { !$0.archived }, in: manifest, on: today)
     }
 
     // MARK: Courses
@@ -217,7 +234,7 @@ final class LibraryStore {
     /// `startYear`: the academic year (Michaelmas start) to add into; nil = the current year.
     /// A course already in that year is skipped; the same course in another year doesn't count.
     func addCourses(from templates: [CourseTemplate], startYear: Int? = nil) async {
-        let year = startYear ?? manifest.currentYear?.startYear ?? CambridgeCalendar.knownTerms.keys.min() ?? 2025
+        let year = startYear ?? currentStartYear
         let added = manifest.addCourses(from: templates, startYear: year)
         let now = Date()
         for c in added {

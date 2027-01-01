@@ -13,11 +13,12 @@ struct MasteryGridView: View {
     ]
 
     private var snapshot: MasteryGridSnapshot {
-        let coursesByID = Dictionary(safePairs: library.manifest.courses.map { ($0.id, $0) })
+        let orderedCourses = library.activeCourses
+        let coursesByID = Dictionary(safePairs: orderedCourses.map { ($0.id, $0) })
+        let courseRank = Dictionary(safePairs: orderedCourses.enumerated().map { ($0.element.id, $0.offset) })
         let inputs: [MasteryDocumentInput] = library.allDocuments.compactMap { doc in
             guard doc.kind.isQuestionDocument,
-                  let course = coursesByID[doc.courseID],
-                  !course.archived else { return nil }
+                  let course = coursesByID[doc.courseID] else { return nil }
             return MasteryDocumentInput(
                 documentID: doc.id,
                 courseID: doc.courseID,
@@ -29,7 +30,7 @@ struct MasteryGridView: View {
                 pastPaperMeta: doc.pastPaperMeta
             )
         }
-        return MasteryGridBuilder.build(documents: inputs, courseFilter: selectedCourseID)
+        return MasteryGridBuilder.build(documents: inputs, courseFilter: selectedCourseID, courseRank: courseRank)
     }
 
     var body: some View {
