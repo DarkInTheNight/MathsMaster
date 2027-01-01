@@ -584,6 +584,9 @@ final class CardStore {
                 config.currentPass = max(1, currentPass)
             }
         }
+        if resetPasses {
+            unburyAll(in: courseID)
+        }
     }
 
     func setPoolTier(_ tier: CardPoolTier, for card: Card, now: Date = Date()) async {
@@ -892,6 +895,13 @@ final class CardStore {
     func unburyAll(in courseID: UUID) {
         let ids = Set(cards.filter { $0.courseID == courseID }.map(\.id))
         unbury(ids)
+    }
+
+    /// Clears all stale `cards.buriedToday` entries from UserDefaults.
+    func clearAllBuried() {
+        buried = BuriedCards()
+        saveBuried()
+        bumpMutationGeneration()
     }
 
     func buriedTodayIDs(at now: Date = Date()) -> Set<UUID> {
