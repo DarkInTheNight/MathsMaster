@@ -279,3 +279,41 @@ def test_deck_chat_preserves_metadata_only_edits_deletes_relative_reorder_and_de
     assert ds["target_passes"] == 3
     assert ds["target_date"] == "2027-04-15"
     assert ds["current_pass"] == 1
+
+
+def test_reset_current_pass_passes_through_deck_chat_and_card_thread(client, auth, settings, fake_runner):
+    make_library(settings.mirror_dir)
+
+    # 1. Deck chat reset_current_pass
+    fake_runner.handler = lambda req: out({
+        "reply": "Resetting your current pass back to #1 while keeping pass history.",
+        "proposed_deck_settings": {
+            "summary": "Reset Pass 1 to #1",
+            "reset_current_pass": True,
+        },
+    })
+    resp = client.post("/v1/cards/deck-chat", headers=auth, json={
+        "course_name": "Methods",
+        "messages": [{"role": "user", "content": "Reset me to the start of the pass"}],
+        "cards": [{"id": "c1", "front": "Q1", "back": "A1", "tags": [], "suspended": False}],
+        "upcoming_events": [],
+        "today": "2027-01-01",
+    })
+    assert resp.status_code == 200
+    ds = resp.json()["proposed_deck_settings"]
+    assert ds["reset_current_pass"] is True
+
+    # 2. Card thread resetCurrentPass
+    inline_payload = json.dumps([
+        {"action": "deck", "courseId": COURSE_ID, "resetCurrentPass": True, "reason": "Restart current pass"}
+    ])
+    fake_runner.handler = lambda req: reply_events(
+        req, text=f"I've proposed resetting the current pass.\n\n<!-- mm:proposals {inline_payload} -->"
+    )
+    events = post(client, auth, message="Reset current pass to #1", intent="chat")
+    assert events[-1][0] == "done"
+    thread = client.get("/v1/threads/card-1", headers=auth).json()
+    proposals = thread["messages"][-1]["proposals"]
+    assert len(proposals) == 1
+    assert proposals[0]["action"] == "deck"
+    assert proposals[0]["resetCurrentPass"] is True

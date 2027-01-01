@@ -83,6 +83,7 @@ struct AIMutation: Codable, Hashable, Identifiable, Sendable {
     var targetPasses: Int? = nil
     var targetDate: CalendarDate? = nil
     var currentPass: Int? = nil
+    var resetCurrentPass: Bool = false
     var resetPasses: Bool = false
 
     // Explanation & server lint notes
@@ -119,6 +120,7 @@ struct AIMutationContext: Sendable {
     var cards: [Card]
     var masteryStates: [UUID: CardMasterySchedule] = [:]
     var masteryConfigs: [UUID: CourseMasteryConfig] = [:]
+    var buriedCardIDs: Set<UUID> = []
     var courses: [AIMutationCourseInfo] = []
     var documents: [AIMutationDocumentInfo] = []
     var settings: LibrarySettings = LibrarySettings()
@@ -250,6 +252,8 @@ struct AIMutationExecutionResult: Sendable {
     var updatedMasteryConfigs: [UUID: CourseMasteryConfig]
     var updatedSettings: LibrarySettings?
     var appendedReviewEntries: [ReviewEntry]
+    var cardIDsToUnbury: Set<UUID> = []
+    var courseIDsToUnbury: Set<UUID> = []
     var affectedCourseIDs: Set<UUID>
     var undoSnapshot: AIMutationUndoSnapshot
     var appliedCount: Int
@@ -389,6 +393,7 @@ enum AIMutationEngine {
             targetPasses: p.targetPasses,
             targetDate: p.targetDate.flatMap { CalendarDate(string: $0) },
             currentPass: p.currentPass,
+            resetCurrentPass: p.resetCurrentPass,
             resetPasses: p.resetPasses,
             reason: p.effectiveReason,
             serverLint: p.lint
@@ -542,6 +547,7 @@ enum AIMutationEngine {
                 targetPasses: ds.targetPasses,
                 targetDate: ds.targetDate.flatMap { CalendarDate(string: $0) },
                 currentPass: ds.currentPass,
+                resetCurrentPass: ds.resetCurrentPass,
                 resetPasses: ds.resetPasses,
                 reason: ds.summary.isEmpty ? nil : ds.summary
             ))
@@ -691,6 +697,27 @@ enum AIMutationEngine {
             if m.resetPasses {
                 let targetPass = max(1, m.currentPass ?? 1)
                 changes.append(.init(field: "Pass Cycle", before: "Pass \(current.currentPass) (epoch \(current.epoch))", after: "Reset to Pass \(targetPass) (fresh cycle)", tone: .warning))
+            } else if m.resetCurrentPass {
+                let targetPass = max(1, m.currentPass ?? current.currentPass)
+                let clearedCount = cid.map { courseID in
+                    context.cards.filter {
+                        $0.courseID == courseID && !$0.isDeleted && (context.masteryStates[$0.id]?.clearedThroughPass ?? 0) >= targetPass
+                    }.count
+                } ?? 0
+                let buriedCount = cid.map { courseID in
+                    context.cards.filter {
+                        $0.courseID == courseID && !$0.isDeleted && context.buriedCardIDs.contains($0.id)
+                    }.count
+                } ?? 0
+                var beforeParts: [String] = ["Pass \(current.currentPass)"]
+                if clearedCount > 0 { beforeParts.append("\(clearedCount) cleared") }
+                if buriedCount > 0 { beforeParts.append("\(buriedCount) skipped") }
+                changes.append(.init(
+                    field: "Current Pass",
+                    before: beforeParts.joined(separator: " · "),
+                    after: "Reset Pass \(targetPass) to #1 (keep pass history)",
+                    tone: .warning
+                ))
             } else if let cp = m.currentPass, max(1, cp) != current.currentPass {
                 changes.append(.init(field: "Current Pass", before: "Pass \(current.currentPass)", after: "Pass \(max(1, cp))", tone: .positive))
             }
@@ -823,7 +850,10 @@ enum AIMutationEngine {
         let scheduleState = context.masteryStates[card.id] ?? .empty
         let currentPass = max(1, context.masteryConfigs[card.courseID]?.currentPass ?? 1)
         let today = StudyDay.day(of: context.now, calendar: context.calendar)
-        let beforeSched = formatScheduleState(scheduleState, currentPass: currentPass, today: today, calendar: context.calendar)
+        let isBuried = context.buriedCardIDs.contains(card.id)
+        let beforeSched = isBuried
+            ? "Skipped / hidden today"
+            : formatScheduleState(scheduleState, currentPass: currentPass, today: today, calendar: context.calendar)
         if let days = m.spotRepeatDays {
             let due = today.adding(days: max(1, days), calendar: context.calendar)
             changes.append(.init(field: "Schedule", before: beforeSched, after: "Spot-repeat \(formatRelativeDay(due, today: today, calendar: context.calendar))", tone: .positive))
@@ -898,6 +928,8 @@ enum AIMutationEngine {
         var createdIDs: [UUID] = []
         var deletedIDs: [UUID] = []
         var reviewEntries: [ReviewEntry] = []
+        var cardIDsToUnbury = Set<UUID>()
+        var courseIDsToUnbury = Set<UUID>()
         var affectedCourses = Set<UUID>()
         var explicitPoolTierCardIDs = Set<UUID>()
         var coursesToInitialise = Set<UUID>()
@@ -975,6 +1007,24 @@ enum AIMutationEngine {
                     if m.resetPasses {
                         cfg.epoch += 1
                         cfg.currentPass = max(1, m.currentPass ?? 1)
+                        courseIDsToUnbury.insert(cid)
+                    } else if m.resetCurrentPass {
+                        let targetPass = max(1, m.currentPass ?? cfg.currentPass)
+                        cfg.currentPass = targetPass
+                        let epoch = max(1, cfg.epoch)
+                        for card in workingCards where card.courseID == cid && !card.isDeleted {
+                            let ms = context.masteryStates[card.id] ?? .empty
+                            if ms.clearedThroughPass >= targetPass {
+                                reviewEntries.append(ExamMastery.unclearPassEntry(
+                                    cardID: card.id,
+                                    epoch: epoch,
+                                    pass: targetPass,
+                                    source: "antigravity",
+                                    at: context.now
+                                ))
+                            }
+                        }
+                        courseIDsToUnbury.insert(cid)
                     } else if let cp = m.currentPass {
                         cfg.currentPass = max(1, cp)
                     }
@@ -1076,6 +1126,7 @@ enum AIMutationEngine {
                         cardID: card.id, epoch: epoch, pass: currentPass, intervalDays: d, dueDay: due,
                         ms: 0, session: nil, source: "antigravity", at: context.now
                     ))
+                    cardIDsToUnbury.insert(card.id)
                     didChangeSchedule = true
                 } else if let due = m.spotRepeatDate {
                     let d = max(1, today.days(to: due, calendar: context.calendar))
@@ -1083,6 +1134,7 @@ enum AIMutationEngine {
                         cardID: card.id, epoch: epoch, pass: currentPass, intervalDays: d, dueDay: due,
                         ms: 0, session: nil, source: "antigravity", at: context.now
                     ))
+                    cardIDsToUnbury.insert(card.id)
                     didChangeSchedule = true
                 } else if let rb = m.repeatBefore {
                     let dates = DeckAssistant.repeatDays(from: today, to: rb.target, reps: rb.reps, calendar: context.calendar)
@@ -1095,6 +1147,7 @@ enum AIMutationEngine {
                             cardID: card.id, epoch: epoch, pass: currentPass, intervalDays: d, dueDay: firstDue,
                             ms: 0, session: nil, source: "antigravity", at: context.now
                         ))
+                        cardIDsToUnbury.insert(card.id)
                         didChangeSchedule = true
                     }
                 } else if m.clearSpotRepeat {
@@ -1118,6 +1171,7 @@ enum AIMutationEngine {
                         reviewEntries.append(ExamMastery.unclearPassEntry(
                             cardID: card.id, epoch: epoch, pass: currentPass, source: "antigravity", at: context.now
                         ))
+                        cardIDsToUnbury.insert(card.id)
                     }
                     didChangeSchedule = true
                 }
@@ -1204,6 +1258,8 @@ enum AIMutationEngine {
             updatedMasteryConfigs: updatedConfigsOut,
             updatedSettings: workingSettings,
             appendedReviewEntries: reviewEntries,
+            cardIDsToUnbury: cardIDsToUnbury,
+            courseIDsToUnbury: courseIDsToUnbury,
             affectedCourseIDs: affectedCourses,
             undoSnapshot: snapshot,
             appliedCount: appliedCount

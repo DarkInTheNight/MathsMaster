@@ -52,6 +52,7 @@ extension CardStore {
             cards: cards,
             masteryStates: masteryStates,
             masteryConfigs: configs,
+            buriedCardIDs: buriedTodayIDs(at: now),
             courses: courses,
             documents: docs,
             settings: currentSettings(),
@@ -81,6 +82,13 @@ extension CardStore {
     ) async -> AIMutationExecutionResult {
         let ctx = makeAIMutationContext(library: library, defaultCourseID: defaultCourseID, now: now)
         let result = AIMutationEngine.execute(batch, context: ctx)
+
+        if !result.cardIDsToUnbury.isEmpty {
+            unbury(result.cardIDsToUnbury)
+        }
+        for courseID in result.courseIDsToUnbury {
+            unburyAll(in: courseID)
+        }
 
         if !result.createdCardIDs.isEmpty {
             recordAICreatedCardIDs(result.createdCardIDs)

@@ -27,6 +27,7 @@ struct CardThreadView: View {
     @State private var pendingConfirmation: CardProposal?
     @State private var pendingBatchConfirmMessageID: String?
     @State private var applyRefusedMessage: String?
+    @State private var confirmingClearChat = false
     @AppStorage(FlashcardWeaknessPolicy.majorOnlyKey) private var logMajorOnly = true
 
     var body: some View {
@@ -42,11 +43,26 @@ struct CardThreadView: View {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         Button { showCard.toggle() } label: { Label(showCard ? "Hide the card" : "Show the card", systemImage: "rectangle.on.rectangle") }
-                        Button(role: .destructive) { Task { await session?.forgetClaudeSession() } } label: {
+                        Button { Task { await session?.forgetClaudeSession() } } label: {
                             Label("Start a fresh Antigravity session", systemImage: "arrow.counterclockwise")
                         }
+                        Divider()
+                        Button(role: .destructive) {
+                            confirmingClearChat = true
+                        } label: {
+                            Label("Clear chat history", systemImage: "trash")
+                        }
+                        .disabled(session?.state.messages.isEmpty ?? true)
                     } label: { Image(systemName: "ellipsis.circle") }
                 }
+            }
+            .confirmationDialog("Clear chat history for this card?", isPresented: $confirmingClearChat, titleVisibility: .visible) {
+                Button("Clear Chat", role: .destructive) {
+                    Task { await session?.clearHistory() }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This clears your saved conversation for this card and starts a fresh Antigravity session. The card itself stays untouched.")
             }
         }
         .task {

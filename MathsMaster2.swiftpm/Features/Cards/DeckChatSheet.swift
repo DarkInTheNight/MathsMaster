@@ -12,17 +12,20 @@ struct DeckChatSheet: View {
     @Environment(ScheduleStore.self) private var scheduleStore
     @Environment(\.dismiss) private var dismiss
 
-    private struct Turn: Identifiable {
-        let id = UUID()
-        let role: String
-        let content: String
-        var response: VPSDeckChatResponse?
-    }
-
-    @State private var turns: [Turn] = []
+    @State private var history = DeckChatHistory()
+    @State private var loadedHistory = false
+    @State private var confirmingClear = false
     @State private var input = ""
     @State private var isSending = false
     @State private var errorMessage: String?
+
+    private var turns: [DeckChatTurn] { history.turns }
+
+    private var storage: DeckChatStorage? {
+        guard let fileStore = library.fileStore else { return nil }
+        let folder = course.flatMap { library.courseFolderURL($0) }
+        return DeckChatStorage(store: fileStore, courseFolder: folder)
+    }
 
     private let suggestions = [
         "Initialise this deck: keep starred & riders in Main Pool, move #1–#15 to Full-course only",
@@ -58,6 +61,16 @@ struct DeckChatSheet: View {
                     .onChange(of: turns.count) { _, _ in
                         if let last = turns.last { withAnimation { proxy.scrollTo(last.id, anchor: .bottom) } }
                     }
+                    .task {
+                        guard !loadedHistory else { return }
+                        if let storage {
+                            history = await storage.load()
+                        }
+                        loadedHistory = true
+                        if let last = turns.last {
+                            proxy.scrollTo(last.id, anchor: .bottom)
+                        }
+                    }
                 }
                 composer
             }
@@ -66,6 +79,27 @@ struct DeckChatSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        Button(role: .destructive) {
+                            confirmingClear = true
+                        } label: {
+                            Label("Clear chat history", systemImage: "trash")
+                        }
+                        .disabled(turns.isEmpty || isSending)
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .accessibilityLabel("Chat options")
+                }
+            }
+            .confirmationDialog("Clear Deck Chat history?", isPresented: $confirmingClear, titleVisibility: .visible) {
+                Button("Clear Chat", role: .destructive) {
+                    Task { await clearHistory() }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This clears your conversation log for \(course?.name ?? "all decks"). Your cards and schedule remain untouched.")
             }
         }
     }
@@ -105,7 +139,7 @@ struct DeckChatSheet: View {
         .background(Theme.background)
     }
 
-    @ViewBuilder private func turnView(_ turn: Turn) -> some View {
+    @ViewBuilder private func turnView(_ turn: DeckChatTurn) -> some View {
         if turn.role == "user" {
             HStack {
                 Spacer(minLength: 60)
@@ -130,21 +164,51 @@ struct DeckChatSheet: View {
                 if let r = turn.response {
                     let batch = AIMutationEngine.normalize(deckResponse: r, defaultCourseID: course?.id)
                     if !batch.isEmpty {
-                        UnifiedDeckProposalView(batch: batch, defaultCourseID: course?.id)
+                        UnifiedDeckProposalView(
+                            batch: batch,
+                            defaultCourseID: course?.id,
+                            persistedState: turn.proposalState
+                        ) { updatedState in
+                            updateProposalState(updatedState, forTurnID: turn.id)
+                        }
                     }
                 }
             }
         }
     }
 
-    // MARK: Sending
+    // MARK: Persistence & Sending
+
+    private func persistHistory() async {
+        guard let storage else { return }
+        await storage.save(history)
+    }
+
+    private func clearHistory() async {
+        errorMessage = nil
+        if let storage {
+            history = await storage.clear(existing: history)
+        } else {
+            history = history.cleared()
+        }
+    }
+
+    private func updateProposalState(_ state: DeckChatProposalState, forTurnID id: UUID) {
+        guard let idx = history.turns.firstIndex(where: { $0.id == id }) else { return }
+        history.turns[idx].proposalState = state
+        history.updatedAt = Date()
+        let snapshot = history
+        let targetStorage = storage
+        Task { await targetStorage?.save(snapshot) }
+    }
 
     private func send() async {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         input = ""
         errorMessage = nil
-        turns.append(Turn(role: "user", content: text))
+        history.turns.append(DeckChatTurn(role: "user", content: text))
+        await persistHistory()
         isSending = true
         defer { isSending = false }
         do {
@@ -173,7 +237,8 @@ struct DeckChatSheet: View {
                 otherCourses: otherCourses.isEmpty ? nil : otherCourses
             )
             let response = try await client.deckChat(request)
-            turns.append(Turn(role: "assistant", content: response.reply, response: response))
+            history.turns.append(DeckChatTurn(role: "assistant", content: response.reply, response: response))
+            await persistHistory()
         } catch {
             errorMessage = "Couldn't reach Antigravity: \(VPSError.from(error).userMessage)"
         }
@@ -185,17 +250,45 @@ struct DeckChatSheet: View {
 private struct UnifiedDeckProposalView: View {
     let batch: AIMutationBatch
     let defaultCourseID: UUID?
+    let persistedState: DeckChatProposalState?
+    let onProposalStateChange: (DeckChatProposalState) -> Void
 
     @Environment(CardStore.self) private var store
     @Environment(LibraryStore.self) private var library
 
-    @State private var skippedIDs: Set<String> = []
+    @State private var skippedIDs: Set<String>
     @State private var expandedIDs: Set<String> = []
     @State private var appliedCount: Int?
     @State private var undoSnapshot: AIMutationUndoSnapshot?
-    @State private var undone = false
+    @State private var undone: Bool
     @State private var isApplying = false
     @State private var confirmingLint = false
+    @State private var applyError: String?
+
+    init(
+        batch: AIMutationBatch,
+        defaultCourseID: UUID?,
+        persistedState: DeckChatProposalState? = nil,
+        onProposalStateChange: @escaping (DeckChatProposalState) -> Void = { _ in }
+    ) {
+        self.batch = batch
+        self.defaultCourseID = defaultCourseID
+        self.persistedState = persistedState
+        self.onProposalStateChange = onProposalStateChange
+        _skippedIDs = State(initialValue: Set(persistedState?.skippedIDs ?? []))
+        _appliedCount = State(initialValue: persistedState?.appliedCount)
+        _undoSnapshot = State(initialValue: persistedState?.undoSnapshot)
+        _undone = State(initialValue: persistedState?.undone ?? false)
+    }
+
+    private func publishState() {
+        onProposalStateChange(DeckChatProposalState(
+            skippedIDs: Array(skippedIDs).sorted(),
+            appliedCount: appliedCount,
+            undone: undone,
+            undoSnapshot: undoSnapshot
+        ))
+    }
 
     private var report: AIMutationReport {
         store.describeAIMutations(batch, library: library, defaultCourseID: defaultCourseID)
@@ -220,6 +313,7 @@ private struct UnifiedDeckProposalView: View {
                 if rep.items.count > 1 && appliedCount == nil {
                     Button(skippedIDs.isEmpty ? "Deselect all" : "Select all") {
                         skippedIDs = skippedIDs.isEmpty ? Set(rep.items.map(\.id)) : []
+                        publishState()
                     }
                     .font(.caption.weight(.semibold))
                 }
@@ -246,6 +340,7 @@ private struct UnifiedDeckProposalView: View {
                                     defer { isApplying = false }
                                     await store.undoAIMutations(snap)
                                     undone = true
+                                    publishState()
                                 }
                             }
                             .buttonStyle(.bordered)
@@ -255,8 +350,19 @@ private struct UnifiedDeckProposalView: View {
                 }
             } else {
                 let n = selectedItems.count
+                if let applyError {
+                    Label(applyError, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.again)
+                }
+                if rep.applicableCount == 0 && !rep.items.isEmpty {
+                    Label("Already up to date — no changes needed", systemImage: "info.circle")
+                        .font(.caption)
+                        .foregroundStyle(Theme.ink2)
+                }
                 Button {
                     guard !isApplying, n > 0 else { return }
+                    applyError = nil
                     if selectedItems.contains(where: \.needsLintConfirmation) {
                         confirmingLint = true
                     } else {
@@ -282,13 +388,19 @@ private struct UnifiedDeckProposalView: View {
 
     private func applySelected() {
         isApplying = true
+        applyError = nil
         let toApply = selectedBatch
         Task {
             defer { isApplying = false }
             let result = await store.applyAIMutations(toApply, library: library, defaultCourseID: defaultCourseID)
-            appliedCount = result.appliedCount
-            undoSnapshot = result.undoSnapshot
-            undone = false
+            if result.appliedCount > 0 {
+                appliedCount = result.appliedCount
+                undoSnapshot = result.undoSnapshot
+                undone = false
+                publishState()
+            } else {
+                applyError = "Couldn't apply those changes — the deck may already be in that state or the referenced card wasn't found."
+            }
         }
     }
 
@@ -300,6 +412,7 @@ private struct UnifiedDeckProposalView: View {
             if appliedCount == nil {
                 Button {
                     if isSkipped { skippedIDs.remove(item.id) } else { skippedIDs.insert(item.id) }
+                    publishState()
                 } label: {
                     Image(systemName: isSkipped ? "circle" : "checkmark.circle.fill")
                         .font(.title3)

@@ -11,20 +11,59 @@ struct AISupervisionBar: View {
 
     @State private var instruction = ""
     @State private var isLoading = false
-    @State private var proposal: VPSScheduleApplyNaturalResponse?
+    @State private var history = SupervisionChatHistory()
+    @State private var loadedHistory = false
+    @State private var showHistory = false
+    @State private var confirmingClear = false
     @State private var errorMessage: String?
     @State private var appliedBanner: String?
 
     private var vpsConfigured: Bool { VPSConnection.shared.isConfigured }
 
+    private var storage: SupervisionChatStorage? {
+        library.fileStore.map { SupervisionChatStorage(store: $0) }
+    }
+
+    private var pendingTurn: SupervisionChatTurn? {
+        history.turns.last(where: { $0.status == .pending })
+    }
+
+    private var pastTurns: [SupervisionChatTurn] {
+        history.turns.filter { $0.status != .pending }.reversed()
+    }
+
     var body: some View {
         Panel {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 8) {
-                    Label("Ask AI to add / move supervisions", systemImage: "sparkles")
+                    Label("Ask Antigravity to add / move supervisions", systemImage: "sparkles")
                         .font(compact ? .subheadline.weight(.semibold) : .headline)
                         .foregroundStyle(Theme.accent)
                     Spacer()
+                    if !pastTurns.isEmpty {
+                        Button {
+                            withAnimation(.snappy) { showHistory.toggle() }
+                        } label: {
+                            Label("History (\(pastTurns.count))", systemImage: showHistory ? "chevron.up" : "clock.arrow.circlepath")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                    if !history.turns.isEmpty {
+                        Menu {
+                            Button(role: .destructive) {
+                                confirmingClear = true
+                            } label: {
+                                Label("Clear chat history", systemImage: "trash")
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.ink2)
+                        }
+                        .accessibilityLabel("Supervision chat options")
+                    }
                     if !vpsConfigured {
                         Text("Server not configured")
                             .font(.caption2.weight(.semibold))
@@ -100,18 +139,69 @@ struct AISupervisionBar: View {
                     }
                 }
 
-                if let proposal {
-                    proposalPreview(proposal)
+                if let pending = pendingTurn {
+                    proposalPreview(pending)
+                }
+
+                if showHistory && !pastTurns.isEmpty {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(pastTurns.prefix(12)) { turn in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Text(turn.instruction)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(Theme.ink)
+                                        .lineLimit(2)
+                                    Spacer()
+                                    Text(turn.status == .applied ? "Applied" : "Dismissed")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(turn.status == .applied ? Theme.good : Theme.ink2)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background((turn.status == .applied ? Theme.good.opacity(0.14) : Theme.surface2), in: Capsule())
+                                }
+                                if let detail = turn.appliedSummary ?? (turn.response.summary.isEmpty ? nil : turn.response.summary) {
+                                    Text(detail)
+                                        .font(.caption2)
+                                        .foregroundStyle(Theme.ink2)
+                                        .lineLimit(2)
+                                }
+                            }
+                            .padding(8)
+                            .background(Theme.background, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                    }
                 }
             }
         }
+        .task {
+            guard !loadedHistory else { return }
+            if let storage {
+                history = await storage.load()
+            }
+            loadedHistory = true
+        }
+        .confirmationDialog("Clear Supervision Chat history?", isPresented: $confirmingClear, titleVisibility: .visible) {
+            Button("Clear Chat", role: .destructive) {
+                Task { await clearHistory() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This clears your supervision assistant history. Your scheduled events remain untouched.")
+        }
     }
 
-    private func proposalPreview(_ response: VPSScheduleApplyNaturalResponse) -> some View {
+    private func proposalPreview(_ turn: SupervisionChatTurn) -> some View {
+        let response = turn.response
         let previews = ScheduleAIApplier.preview(operations: response.operations, existing: scheduleStore.events)
 
         return VStack(alignment: .leading, spacing: 10) {
             Divider()
+
+            Text("“\(turn.instruction)”")
+                .font(.caption)
+                .foregroundStyle(Theme.ink2)
 
             if !response.summary.isEmpty {
                 Text(response.summary)
@@ -134,7 +224,7 @@ struct AISupervisionBar: View {
             HStack(spacing: 10) {
                 if !response.operations.isEmpty {
                     Button {
-                        Task { await applyProposal(response) }
+                        Task { await applyProposal(turn) }
                     } label: {
                         Label("Apply \(response.operations.count) change\(response.operations.count == 1 ? "" : "s")", systemImage: "checkmark")
                     }
@@ -143,7 +233,7 @@ struct AISupervisionBar: View {
                 }
 
                 Button("Dismiss") {
-                    proposal = nil
+                    Task { await dismissProposal(turn) }
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -233,15 +323,21 @@ struct AISupervisionBar: View {
                 instruction: trimmed,
                 courses: library.manifest.courses
             )
-            proposal = response
+            // Supersede any earlier unapplied pending turn so only the newest proposal is active.
+            for idx in history.turns.indices where history.turns[idx].status == .pending {
+                history.turns[idx].status = .dismissed
+            }
+            history.turns.append(SupervisionChatTurn(instruction: trimmed, response: response, status: .pending))
+            await storage?.save(history)
+            instruction = ""
         } catch {
             errorMessage = VPSError.from(error).userMessage
         }
     }
 
-    private func applyProposal(_ response: VPSScheduleApplyNaturalResponse) async {
+    private func applyProposal(_ turn: SupervisionChatTurn) async {
         let counts = await scheduleStore.applySupervisionChanges(
-            response.operations,
+            turn.response.operations,
             courses: library.manifest.courses
         )
         var parts: [String] = []
@@ -249,6 +345,11 @@ struct AISupervisionBar: View {
         if counts.updated > 0 { parts.append("\(counts.updated) updated") }
         if counts.deleted > 0 { parts.append("\(counts.deleted) removed") }
         let summary = parts.isEmpty ? "No changes applied" : parts.joined(separator: " · ")
+        if let idx = history.turns.firstIndex(where: { $0.id == turn.id }) {
+            history.turns[idx].status = .applied
+            history.turns[idx].appliedSummary = summary
+            await storage?.save(history)
+        }
         if vpsConfigured {
             let syncLabel = scheduleStore.gcalStatus?.configured == true
                 ? "Pushing to Google Calendar"
@@ -257,8 +358,24 @@ struct AISupervisionBar: View {
         } else {
             appliedBanner = summary
         }
-        proposal = nil
-        instruction = ""
+    }
+
+    private func dismissProposal(_ turn: SupervisionChatTurn) async {
+        if let idx = history.turns.firstIndex(where: { $0.id == turn.id }) {
+            history.turns[idx].status = .dismissed
+            await storage?.save(history)
+        }
+    }
+
+    private func clearHistory() async {
+        appliedBanner = nil
+        errorMessage = nil
+        showHistory = false
+        if let storage {
+            history = await storage.clear(existing: history)
+        } else {
+            history = history.cleared()
+        }
     }
 
     private func formatShort(_ date: Date) -> String {

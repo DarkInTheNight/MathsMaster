@@ -67,7 +67,7 @@ struct ReviewSessionView: View {
     private enum UndoAction {
         case masteryLogged(card: Card, entry: ReviewEntry, index: Int, wasCleared: Bool)
         case poolTierChanged(card: Card, previousTier: CardPoolTier?, previousSuspended: Bool, newTier: CardPoolTier, index: Int, wasInit: Bool)
-        case skipped(card: Card, index: Int, buriedInStore: Bool, previousFreeMark: FreeStudyProgress.Mark?)
+        case skipped(card: Card, index: Int, movedToEnd: Bool, previousFreeMark: FreeStudyProgress.Mark?)
         case freeMarked(card: Card, previousMark: FreeStudyProgress.Mark?, index: Int)
     }
 
@@ -445,15 +445,17 @@ struct ReviewSessionView: View {
                     .buttonStyle(.bordered)
                     .accessibilityLabel(card.starred ? "Remove star" : "Star card")
 
-                    Button {
-                        skipCurrent(card)
-                    } label: {
-                        Label("Skip", systemImage: "forward.end")
-                            .labelStyle(.titleAndIcon)
-                            .font(.subheadline)
+                    if isFreeStudy {
+                        Button {
+                            skipCurrent(card)
+                        } label: {
+                            Label("Skip", systemImage: "forward.end")
+                                .labelStyle(.titleAndIcon)
+                                .font(.subheadline)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("Skip card")
                     }
-                    .buttonStyle(.bordered)
-                    .accessibilityLabel(isFreeStudy ? "Skip card" : "Skip for today")
                 }
 
                 Button { Task { await undoLast() } } label: {
@@ -494,6 +496,14 @@ struct ReviewSessionView: View {
                 Task { await togglePoolTier(card) }
             } label: {
                 Label(isFullOnly ? "Move to Main Pool" : "Move to Full-course only", systemImage: isFullOnly ? "tray.and.arrow.up" : "archivebox")
+            }
+            if !isFreeStudy {
+                Divider()
+                Button {
+                    skipCurrent(card)
+                } label: {
+                    Label("Skip for now (keep in pass)", systemImage: "forward.end")
+                }
             }
             if isFreeStudy {
                 Divider()
@@ -1235,13 +1245,24 @@ struct ReviewSessionView: View {
         if isFreeStudy {
             let prev = freeProgress.mark(for: card.id)
             freeProgress.set(.skipped, for: card.id)
-            undoStack.append(.skipped(card: card, index: index, buriedInStore: false, previousFreeMark: prev))
+            undoStack.append(.skipped(card: card, index: index, movedToEnd: false, previousFreeMark: prev))
+            advance()
         } else {
-            store.buryForToday(card.id)
+            // Never record completion, never advance pass progress, and never bury out of the pass.
+            saveSnapshot(for: card)
+            let result = ExamMastery.skipCardForNow(queue: queue, at: index)
             skippedCount += 1
-            undoStack.append(.skipped(card: card, index: index, buriedInStore: true, previousFreeMark: nil))
+            undoStack.append(.skipped(card: card, index: index, movedToEnd: result.movedToEnd, previousFreeMark: nil))
+            if result.movedToEnd {
+                queue = result.queue
+                if let nextCard = current {
+                    restoreSnapshot(for: nextCard)
+                }
+                showSyncBanner("Moved to end of session (still in pass)")
+            } else {
+                advance()
+            }
         }
-        advance()
     }
 
     private func markFreeStudy(_ card: Card, mark: FreeStudyProgress.Mark) {
@@ -1335,14 +1356,21 @@ struct ReviewSessionView: View {
             }
             index = min(idx, max(0, queue.count - 1))
 
-        case .skipped(let card, let idx, let buriedInStore, let previousFreeMark):
-            if buriedInStore {
-                store.unbury(card.id)
-                skippedCount = max(0, skippedCount - 1)
-            } else {
+        case .skipped(let card, let idx, let movedToEnd, let previousFreeMark):
+            if isFreeStudy {
                 freeProgress.set(previousFreeMark, for: card.id)
+            } else {
+                skippedCount = max(0, skippedCount - 1)
+                if movedToEnd, let lastIdx = queue.lastIndex(where: { $0.id == card.id }) {
+                    let item = queue.remove(at: lastIdx)
+                    let clamped = min(max(0, idx), queue.count)
+                    queue.insert(item, at: clamped)
+                }
             }
             index = min(idx, max(0, queue.count - 1))
+            if let restoredCard = current {
+                restoreSnapshot(for: restoredCard)
+            }
 
         case .freeMarked(let card, let previousMark, let idx):
             freeProgress.set(previousMark, for: card.id)
@@ -1524,7 +1552,7 @@ struct ReviewSessionView: View {
                     .foregroundStyle(Theme.ink2)
             }
             if skippedCount > 0 {
-                Text("\(skippedCount) card\(skippedCount == 1 ? "" : "s") skipped for today")
+                Text("\(skippedCount) card\(skippedCount == 1 ? "" : "s") skipped for now (kept in pass)")
                     .font(.subheadline)
                     .foregroundStyle(Theme.ink2)
             }

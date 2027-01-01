@@ -25,11 +25,14 @@ enum LibraryLayout {
     static let coachingProfileFile = "AI/coaching-profile.json"
     static let serverConfigFileName = "server-config.json"
     static let serverConfigFile = "AI/server-config.json"
+    static let globalDeckChatFile = "AI/deck-chat.json"
+    static let supervisionChatFile = "AI/supervision-chat.json"
     static let trashDir = ".trash"
 
     // Inside a course folder
     static let courseFile = "course.json"
     static let deckFile = "cards.json"
+    static let deckChatFile = "deck-chat.json"
     static let cardsMediaDir = "cards-media"
     static let threadsDir = "threads"
     static let attemptsDir = "attempts"

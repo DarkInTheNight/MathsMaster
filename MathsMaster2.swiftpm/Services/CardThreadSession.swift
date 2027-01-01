@@ -323,9 +323,19 @@ final class CardThreadSession {
         return UIImage(data: data)
     }
 
-    /// Forget the server's Claude session for this card (the saved thread stays); the next message starts fresh.
+    /// Forget the server's Antigravity session for this card (the saved thread stays); the next message starts fresh.
     func forgetClaudeSession() async {
         try? await clientProvider().deleteThread(id: threadID)
+    }
+
+    /// Clears the saved local chat history and resets the server session for this card.
+    func clearHistory() async {
+        stopListening()
+        await storage?.clearThread(cardID: threadID)
+        state = ThreadState()
+        pendingWeaknesses = []
+        phase = .idle
+        await forgetClaudeSession()
     }
 
     // MARK: Live Card & Deck Context (§2.1)

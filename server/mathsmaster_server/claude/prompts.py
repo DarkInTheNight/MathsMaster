@@ -664,7 +664,8 @@ def thread_prompt(
         '"poolTier": "main_pool", "insertAfterCardId": "<uuid>", "insertBeforeCardId": "<uuid>", "courseOrder": 12, "reason": "..."}, '
         '{"action": "delete", "cardId": "<uuid>", "reason": "duplicate of #31"}, '
         '{"action": "deck", "courseId": "<uuid or omit>", "applyGlobally": false, "markInitialised": true, '
-        '"targetPasses": 3, "targetDate": "YYYY-MM-DD", "currentPass": 1, "resetPasses": false, "reason": "..."}] -->\n'
+        '"targetPasses": 3, "targetDate": "YYYY-MM-DD", "currentPass": 1, "resetCurrentPass": false, "resetPasses": false, "reason": "..."}] -->\n'
+        "Use `resetCurrentPass: true` to restart the current pass from #1 without losing prior pass history; use `resetPasses: true` only for a full pass-cycle reset; use `passClearance: \"unclear\"` to unmark specific cards. "
         "Omit unchanged optional keys from each proposal object, and omit the block entirely if you are not proposing anything."
     )
     return "\n\n".join(parts)

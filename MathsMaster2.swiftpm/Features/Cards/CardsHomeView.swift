@@ -981,10 +981,11 @@ struct ReviewHeroCard: View {
 
     var body: some View {
         let summaries = store.allCoursesMasterySummaries()
-        let todayCount = summaries.reduce(0) { $0 + $1.todayQueue.count }
-        let spotCount = summaries.reduce(0) { $0 + $1.dueSpotRepeat.count }
-        let anyInitialised = summaries.contains(where: \.isInitialised)
-        let uninitCourseCount = summaries.filter { !$0.isInitialised && $0.totalLiveCount > 0 }.count
+        let counts = ExamMastery.todayCounts(from: summaries)
+        let todayCount = counts.total
+        let spotCount = counts.spotRepeatsDue
+        let anyInitialised = counts.activeCourseCount > 0
+        let uninitCourseCount = counts.uninitialisedCourseCount
         let today = StudyDay.day(of: Date())
         let targetDate = store.examTargetDate ?? ExamMastery.defaultTargetDate(for: today)
         let streak = store.streak
