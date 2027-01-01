@@ -63,6 +63,20 @@ struct ReviewSessionRequest: Hashable, Sendable {
         let resolvedInOrder = inOrder ?? !shuffled
         return ReviewSessionRequest(scope: scope, mode: .freeStudy, filter: .custom(cardIDs), shuffled: shuffled, inOrder: resolvedInOrder, title: title)
     }
+
+    /// Opens a single card in non-destructive Free Study / practice view (used when tapping a card in Browse Cards).
+    static func singleCard(_ card: Card, courseName: String? = nil) -> ReviewSessionRequest {
+        let base = courseName.flatMap { $0.isEmpty ? nil : $0 } ?? "Card"
+        let title = card.courseOrder.map { "\(base) · #\($0)" } ?? base
+        return ReviewSessionRequest(
+            scope: .course(card.courseID),
+            mode: .freeStudy,
+            filter: .custom([card.id]),
+            shuffled: false,
+            inOrder: true,
+            title: title
+        )
+    }
 }
 
 /// Cards skipped ("buried") for the current study day (auto-resets at 4 AM rollover).

@@ -109,6 +109,10 @@ struct ReviewSessionView: View {
     @State private var splitDragStart: Double?
 
     private var isFreeStudy: Bool { sessionKind == .freeStudy }
+    private var isSingleCardPreview: Bool {
+        if case .custom(let ids) = request.filter, ids.count == 1, isFreeStudy { return true }
+        return false
+    }
     private var isPhase1Init: Bool {
         if case .phase1Init = sessionKind { return true }
         return false
@@ -445,7 +449,17 @@ struct ReviewSessionView: View {
                     .buttonStyle(.bordered)
                     .accessibilityLabel(card.starred ? "Remove star" : "Star card")
 
-                    if isFreeStudy {
+                    if isSingleCardPreview {
+                        Button {
+                            thread = ThreadRequest(cardID: card.id)
+                        } label: {
+                            Label("Antigravity", systemImage: "sparkles")
+                                .font(.subheadline)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(Theme.accent)
+                        .accessibilityLabel("Chat with Antigravity about this card")
+                    } else if isFreeStudy {
                         Button {
                             skipCurrent(card)
                         } label: {

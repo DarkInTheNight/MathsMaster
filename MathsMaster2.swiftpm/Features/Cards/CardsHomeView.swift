@@ -844,7 +844,9 @@ struct CardBrowserView: View {
                 .padding(.vertical, 2)
             }
             ForEach(visibleCards) { card in
-                CardBrowserRow(card: card, courseName: library.manifest.course(card.courseID)?.name ?? "",
+                let cName = library.manifest.course(card.courseID)?.name ?? ""
+                CardBrowserRow(card: card, courseName: cName,
+                               onOpen: { openRoute(.study(.singleCard(card, courseName: cName))) },
                                onEdit: { editing = card }, onThread: { thread = ThreadRequest(cardID: card.id) },
                                onDelete: { afterMenu in askDelete(actions.request(for: card), afterMenu: afterMenu) })
             }
@@ -898,10 +900,11 @@ struct CardBrowserView: View {
     }
 }
 
-/// One card in the browser: tap to edit; long-press for Delete (and the other actions); swipe for the same.
+/// One card in the browser: tap to open that single card in practice view; `•••` menu / long-press for Antigravity, pool tier, manual Edit, and Delete.
 private struct CardBrowserRow: View {
     let card: Card
     let courseName: String
+    let onOpen: () -> Void
     let onEdit: () -> Void
     let onThread: () -> Void
     let onDelete: (_ afterMenu: Bool) -> Void
@@ -912,45 +915,44 @@ private struct CardBrowserRow: View {
     var body: some View {
         let isFullOnly = card.isFullCourseOnly
         VStack(alignment: .leading, spacing: 6) {
-            Button(action: onEdit) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text(card.label.displayName).font(.caption.weight(.bold)).foregroundStyle(Theme.accent)
-                        if card.starred { Image(systemName: "star.fill").foregroundStyle(Theme.hard) }
-                        if card.flagged { Image(systemName: "flag.fill").foregroundStyle(Theme.hard) }
-                        if isFullOnly { Image(systemName: "archivebox").foregroundStyle(Theme.ink2) }
-                        if let n = card.courseOrder { CourseOrderBadge(order: n) }
-                        Spacer()
-                        Text(courseName).font(.caption).foregroundStyle(Theme.ink2)
+            HStack(alignment: .top, spacing: 8) {
+                Button(action: onOpen) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(card.label.displayName).font(.caption.weight(.bold)).foregroundStyle(Theme.accent)
+                            if card.starred { Image(systemName: "star.fill").foregroundStyle(Theme.hard) }
+                            if card.flagged { Image(systemName: "flag.fill").foregroundStyle(Theme.hard) }
+                            if isFullOnly { Image(systemName: "archivebox").foregroundStyle(Theme.ink2) }
+                            if let n = card.courseOrder { CourseOrderBadge(order: n) }
+                            Spacer()
+                            Text(courseName).font(.caption).foregroundStyle(Theme.ink2)
+                        }
+                        Text(CardText.plainPreview(card.front)).font(.headline).lineLimit(2)
+                        Text(CardText.plainPreview(card.back)).font(.subheadline).foregroundStyle(Theme.ink2).lineLimit(2)
                     }
-                    Text(CardText.plainPreview(card.front)).font(.headline).lineLimit(2)
-                    Text(CardText.plainPreview(card.back)).font(.subheadline).foregroundStyle(Theme.ink2).lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+
+                Menu {
+                    rowMenuItems(isFullOnly: isFullOnly)
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.body)
+                        .foregroundStyle(Theme.ink2)
+                        .padding(4)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Card options")
             }
-            .buttonStyle(.plain)
 
             if let anchor = card.source {
                 SourceJumpButton(anchor: anchor, compact: true)
             }
         }
         .contextMenu {
-            if let anchor = card.source, let doc = library.document(anchor.documentID) {
-                Button {
-                    openRoute(.documentPage(doc, pageID: anchor.pageID, pageIndex: nil))
-                } label: {
-                    let pageSuffix = library.cachedSourcePageNumber(for: anchor).map { " (p. \($0))" } ?? ""
-                    Label("Open in notes\(pageSuffix)", systemImage: "doc.text.magnifyingglass")
-                }
-            }
-            Button(action: onThread) { Label("Talk to Antigravity about this card", systemImage: "bubble.left.and.bubble.right") }
-            Button { toggle { $0.starred.toggle() } } label: { Label(card.starred ? "Remove star" : "Star", systemImage: card.starred ? "star.slash" : "star") }
-            Button { toggle { $0.flagged.toggle() } } label: { Label(card.flagged ? "Remove flag" : "Flag", systemImage: "flag") }
-            Button {
-                Task { await store.setPoolTier(isFullOnly ? .mainPool : .fullCourseOnly, for: card) }
-            } label: {
-                Label(isFullOnly ? "In Main Pool" : "Full-course only", systemImage: isFullOnly ? "tray.and.arrow.up" : "archivebox")
-            }
-            Button(role: .destructive) { onDelete(true) } label: { Label("Delete", systemImage: "trash") }
+            rowMenuItems(isFullOnly: isFullOnly)
         }
         .swipeActions {
             Button { onThread() } label: { Label("Antigravity", systemImage: "sparkles") }.tint(Theme.accent)
@@ -963,6 +965,31 @@ private struct CardBrowserRow: View {
             }
             Button { toggle { $0.starred.toggle() } } label: { Label("Star", systemImage: "star") }.tint(Theme.hard)
         }
+    }
+
+    @ViewBuilder
+    private func rowMenuItems(isFullOnly: Bool) -> some View {
+        Button(action: onOpen) { Label("Open card", systemImage: "rectangle.portrait.and.arrow.right") }
+        Button(action: onThread) { Label("Talk to Antigravity about this card", systemImage: "bubble.left.and.bubble.right") }
+        if let anchor = card.source, let doc = library.document(anchor.documentID) {
+            Button {
+                openRoute(.documentPage(doc, pageID: anchor.pageID, pageIndex: nil))
+            } label: {
+                let pageSuffix = library.cachedSourcePageNumber(for: anchor).map { " (p. \($0))" } ?? ""
+                Label("Open in notes\(pageSuffix)", systemImage: "doc.text.magnifyingglass")
+            }
+        }
+        Divider()
+        Button { toggle { $0.starred.toggle() } } label: { Label(card.starred ? "Remove star" : "Star", systemImage: card.starred ? "star.slash" : "star") }
+        Button { toggle { $0.flagged.toggle() } } label: { Label(card.flagged ? "Remove flag" : "Flag", systemImage: "flag") }
+        Button {
+            Task { await store.setPoolTier(isFullOnly ? .mainPool : .fullCourseOnly, for: card) }
+        } label: {
+            Label(isFullOnly ? "In Main Pool" : "Full-course only", systemImage: isFullOnly ? "tray.and.arrow.up" : "archivebox")
+        }
+        Divider()
+        Button(action: onEdit) { Label("Edit HTML manually", systemImage: "pencil") }
+        Button(role: .destructive) { onDelete(true) } label: { Label("Delete", systemImage: "trash") }
     }
 
     private func toggle(_ change: @escaping (inout Card) -> Void) {

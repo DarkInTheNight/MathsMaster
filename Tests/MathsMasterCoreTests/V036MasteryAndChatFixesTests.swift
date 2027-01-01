@@ -322,4 +322,28 @@ import Testing
         let cleared = merged.cleared(at: t2)
         #expect(SupervisionChatHistory.merge(cleared, h1).turns.isEmpty)
     }
+
+    // MARK: 5. Single-Card Browse Preview Request
+
+    @Test func singleCardBrowseRequestIsolatesOnlyThatCardInFreeStudyMode() {
+        let courseID = UUID()
+        let c1 = makeCard(courseID: courseID, order: 1, poolTier: .mainPool)
+        let c2 = makeCard(courseID: courseID, order: 2, poolTier: .fullCourseOnly)
+        let c3 = makeCard(courseID: courseID, order: 3, poolTier: .uninitialised)
+
+        let req = ReviewSessionRequest.singleCard(c2, courseName: "Methods")
+        #expect(req.mode == .freeStudy)
+        #expect(req.title == "Methods · #2")
+        #expect(req.scope == .course(courseID))
+
+        let queue = FreeStudyBuilder.build(
+            cards: [c1, c2, c3],
+            states: [:],
+            scope: req.scope,
+            filter: req.filter,
+            shuffled: req.shuffled,
+            inOrder: req.inOrder
+        )
+        #expect(queue.map(\.id) == [c2.id])
+    }
 }
