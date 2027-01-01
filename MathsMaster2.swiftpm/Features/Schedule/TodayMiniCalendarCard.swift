@@ -376,49 +376,67 @@ struct TodayMiniCalendarCard: View {
         calendar: Calendar
     ) -> some View {
         let isToday = selectedDay == today
-        let todayCounts = cardStore.counts(scope: .all)
-        let dueForDay = isToday
-            ? todayCounts.total
-            : MiniCalendarLogic.dueCardCount(on: selectedDay, cards: cardStore.cards, states: cardStore.states, calendar: calendar)
+        let todayMastery = ExamMastery.todayCounts(from: cardStore.allCoursesMasterySummaries())
+        let futureSpotCount = isToday
+            ? todayMastery.total
+            : cardStore.scheduledSpotRepeatCount(on: selectedDay, calendar: calendar)
         let matchingSheets = sheets(on: selectedDay)
         let fallbackSupo = plan.upcomingSupervisions.first
 
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) {
-                dueCardsTile(isToday: isToday, dueCount: dueForDay, reviewCount: todayCounts.learning + todayCounts.review, newCount: todayCounts.new)
+                dueCardsTile(isToday: isToday, todayMastery: todayMastery, futureSpotCount: futureSpotCount)
                 sheetFocusTile(matchingSheets: matchingSheets, fallbackSupo: fallbackSupo)
             }
             VStack(spacing: 10) {
-                dueCardsTile(isToday: isToday, dueCount: dueForDay, reviewCount: todayCounts.learning + todayCounts.review, newCount: todayCounts.new)
+                dueCardsTile(isToday: isToday, todayMastery: todayMastery, futureSpotCount: futureSpotCount)
                 sheetFocusTile(matchingSheets: matchingSheets, fallbackSupo: fallbackSupo)
             }
         }
     }
 
-    private func dueCardsTile(isToday: Bool, dueCount: Int, reviewCount: Int, newCount: Int) -> some View {
-        HStack(spacing: 10) {
+    private func dueCardsTile(isToday: Bool, todayMastery: TodayMasteryCounts, futureSpotCount: Int) -> some View {
+        let todaySummaryText: String = {
+            if todayMastery.total > 0 {
+                if todayMastery.spotRepeatsDue > 0 && todayMastery.dailyPassQuota > 0 {
+                    return "\(todayMastery.total) to study (\(todayMastery.dailyPassQuota) pass · \(todayMastery.spotRepeatsDue) spot-repeat)"
+                } else if todayMastery.spotRepeatsDue > 0 {
+                    return "\(todayMastery.total) to study (\(todayMastery.spotRepeatsDue) spot-repeat\(todayMastery.spotRepeatsDue == 1 ? "" : "s"))"
+                } else {
+                    return "\(todayMastery.total) to study (daily pass)"
+                }
+            } else if todayMastery.activeCourseCount > 0 {
+                return "All caught up for today"
+            } else if todayMastery.uninitialisedCourseCount > 0 {
+                return "No active decks initialised yet"
+            } else {
+                return "All caught up for today"
+            }
+        }()
+
+        return HStack(spacing: 10) {
             Image(systemName: "rectangle.on.rectangle.angled")
                 .font(.title3)
                 .foregroundStyle(Theme.accent)
                 .frame(width: 28)
             VStack(alignment: .leading, spacing: 2) {
-                Text(isToday ? "Due Flashcards" : "Scheduled Reviews")
+                Text(isToday ? "Today's Flashcards" : "Scheduled Spot-Repeats")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(Theme.ink2)
                 if isToday {
-                    Text(dueCount > 0 ? "\(dueCount) to study (\(reviewCount) due · \(newCount) new)" : "All caught up for today")
+                    Text(todaySummaryText)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Theme.ink)
                         .lineLimit(2)
                 } else {
-                    Text(dueCount > 0 ? "\(dueCount) card\(dueCount == 1 ? "" : "s") due on this day" : "No reviews scheduled yet")
+                    Text(futureSpotCount > 0 ? "\(futureSpotCount) spot-repeat\(futureSpotCount == 1 ? "" : "s") scheduled" : "No spot-repeats scheduled yet")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Theme.ink)
                         .lineLimit(2)
                 }
             }
             Spacer(minLength: 4)
-            if isToday && dueCount > 0 {
+            if isToday && todayMastery.total > 0 {
                 Button("Study") {
                     openRoute(.review(.all))
                 }

@@ -96,6 +96,16 @@ struct CourseMasterySummary: Hashable, Sendable {
     var uninitialisedCount: Int { uninitialisedCards.count }
 }
 
+/// Aggregated Today study counts derived strictly from active Phase 2 Two-Phase Exam Mastery queues.
+/// Guaranteed to match `todayMasteryQueue(scope: .all).count` (never inflated by uninitialised courses or legacy FSRS).
+struct TodayMasteryCounts: Hashable, Sendable {
+    var total: Int
+    var spotRepeatsDue: Int
+    var dailyPassQuota: Int
+    var activeCourseCount: Int
+    var uninitialisedCourseCount: Int
+}
+
 /// Pure Two-Phase Exam Mastery pass state machine, spot-repeat scheduler, and Zeno-free pacing engine (v0.34 §4).
 enum ExamMastery {
 
@@ -563,6 +573,71 @@ enum ExamMastery {
     }
 
     // MARK: Queue & Bootstrap Helpers
+
+    /// Aggregates Today's exact Two-Phase Exam Mastery study counts across courses.
+    /// Only active Phase 2 (`isInitialised`) courses contribute to `total`, `spotRepeatsDue`, and `dailyPassQuota`.
+    static func todayCounts(from summaries: [CourseMasterySummary]) -> TodayMasteryCounts {
+        var total = 0
+        var spotDue = 0
+        var passQuota = 0
+        var activeCourses = 0
+        var uninitCourses = 0
+        for s in summaries {
+            if s.isInitialised {
+                activeCourses += 1
+                let qIDs = Set(s.todayQueue.map(\.id))
+                let qCount = s.todayQueue.count
+                let sCount = s.dueSpotRepeat.filter { qIDs.contains($0.id) }.count
+                total += qCount
+                spotDue += sCount
+                passQuota += max(0, qCount - sCount)
+            } else if s.totalLiveCount > 0 {
+                uninitCourses += 1
+            }
+        }
+        return TodayMasteryCounts(
+            total: total,
+            spotRepeatsDue: spotDue,
+            dailyPassQuota: passQuota,
+            activeCourseCount: activeCourses,
+            uninitialisedCourseCount: uninitCourses
+        )
+    }
+
+    /// Counts Main Pool spot-repeat cards scheduled on a specific future/past `day` across initialised courses.
+    static func scheduledSpotRepeatCount(
+        on day: CalendarDate,
+        cards: [Card],
+        masteryStates: [UUID: CardMasterySchedule],
+        fsrsStates: [UUID: CardSchedule] = [:],
+        masteryConfigs: [UUID: CourseMasteryConfig],
+        calendar: Calendar = .current
+    ) -> Int {
+        var count = 0
+        for card in cards where !card.isDeleted {
+            guard masteryConfigs[card.courseID]?.isInitialised == true else { continue }
+            guard card.effectivePoolTier(courseIsInitialised: true) == .mainPool else { continue }
+            let ms = masteryStates[card.id] ?? .empty
+            let fs = fsrsStates[card.id] ?? .new
+            if let spotDue = ms.effectiveSpotDue(for: card, lastReview: fs.lastReview, calendar: calendar),
+               spotDue == day {
+                count += 1
+            }
+        }
+        return count
+    }
+
+    /// Moves the card at `index` to the end of the session queue without recording any completion or burying it.
+    /// Returns `(updatedQueue, movedToEnd)`. When `index` is already the last card, `movedToEnd` is `false` so
+    /// the session can finish cleanly while leaving the card untouched in the pass.
+    static func skipCardForNow(queue: [Card], at index: Int) -> (queue: [Card], movedToEnd: Bool) {
+        guard index >= 0 && index < queue.count else { return (queue, false) }
+        guard index < queue.count - 1 else { return (queue, false) }
+        var updated = queue
+        let card = updated.remove(at: index)
+        updated.append(card)
+        return (updated, true)
+    }
 
     /// Returns the next `count` unseen cards in the current pass in `#1 → #N` course order (for "Continue (+10 in order)").
     static func continuePassQueue(

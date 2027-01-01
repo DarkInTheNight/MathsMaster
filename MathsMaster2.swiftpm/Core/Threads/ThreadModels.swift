@@ -68,6 +68,7 @@ struct CardProposal: Codable, Hashable, Identifiable, Sendable {
     var targetPasses: Int? = nil
     var targetDate: String? = nil
     var currentPass: Int? = nil
+    var resetCurrentPass: Bool = false
     var resetPasses: Bool = false
 
     init(
@@ -113,6 +114,7 @@ struct CardProposal: Codable, Hashable, Identifiable, Sendable {
         targetPasses: Int? = nil,
         targetDate: String? = nil,
         currentPass: Int? = nil,
+        resetCurrentPass: Bool = false,
         resetPasses: Bool = false
     ) {
         self.id = id
@@ -157,6 +159,7 @@ struct CardProposal: Codable, Hashable, Identifiable, Sendable {
         self.targetPasses = targetPasses
         self.targetDate = targetDate
         self.currentPass = currentPass
+        self.resetCurrentPass = resetCurrentPass
         self.resetPasses = resetPasses
     }
 
@@ -165,7 +168,7 @@ struct CardProposal: Codable, Hashable, Identifiable, Sendable {
         case setTags, addTags, removeTags, lecture, clearLecture, sourcePage, section, sourceDocument, clearSource
         case starred, flagged, poolTier, courseOrder, insertAfterCardId, insertBeforeCardId, moveBeforeCardId, moveAfterCardId
         case targetCourseId, targetCourseName, spotRepeatDays, spotRepeatDate, clearSpotRepeat, passClearance
-        case courseId, applyGlobally, markInitialised, targetPasses, targetDate, currentPass, resetPasses
+        case courseId, applyGlobally, markInitialised, targetPasses, targetDate, currentPass, resetCurrentPass, resetPasses
     }
 
     init(from decoder: Decoder) throws {
@@ -217,6 +220,7 @@ struct CardProposal: Codable, Hashable, Identifiable, Sendable {
         targetPasses = try? c.decodeIfPresent(Int.self, forKey: .targetPasses)
         targetDate = try? c.decodeIfPresent(String.self, forKey: .targetDate)
         currentPass = try? c.decodeIfPresent(Int.self, forKey: .currentPass)
+        resetCurrentPass = (try? c.decodeIfPresent(Bool.self, forKey: .resetCurrentPass)) ?? false
         resetPasses = (try? c.decodeIfPresent(Bool.self, forKey: .resetPasses)) ?? false
     }
 
@@ -339,6 +343,7 @@ struct CardProposal: Codable, Hashable, Identifiable, Sendable {
             targetPasses: intVal("targetPasses", "target_passes"),
             targetDate: text("targetDate", "target_date"),
             currentPass: intVal("currentPass", "current_pass"),
+            resetCurrentPass: boolVal("resetCurrentPass", "reset_current_pass") ?? false,
             resetPasses: boolVal("resetPasses", "reset_passes") ?? false
         )
     }

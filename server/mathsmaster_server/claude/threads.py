@@ -462,6 +462,7 @@ class ThreadManager:
                 "targetPasses": _opt_int("targetPasses", "target_passes", min_val=1),
                 "targetDate": _opt_str("targetDate", "target_date"),
                 "currentPass": _opt_int("currentPass", "current_pass", min_val=1),
+                "resetCurrentPass": _opt_bool("resetCurrentPass", "reset_current_pass"),
                 "resetPasses": _opt_bool("resetPasses", "reset_passes"),
             }
             for k, v in passthrough.items():

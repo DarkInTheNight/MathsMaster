@@ -623,6 +623,7 @@ struct VPSProposedDeckSettings: Codable, Hashable, Sendable {
     var targetPasses: Int?
     var targetDate: String?
     var currentPass: Int?
+    var resetCurrentPass: Bool
     var resetPasses: Bool
 
     enum CodingKeys: String, CodingKey {
@@ -633,6 +634,7 @@ struct VPSProposedDeckSettings: Codable, Hashable, Sendable {
         case targetPasses = "target_passes"
         case targetDate = "target_date"
         case currentPass = "current_pass"
+        case resetCurrentPass = "reset_current_pass"
         case resetPasses = "reset_passes"
     }
 
@@ -644,6 +646,7 @@ struct VPSProposedDeckSettings: Codable, Hashable, Sendable {
         targetPasses: Int? = nil,
         targetDate: String? = nil,
         currentPass: Int? = nil,
+        resetCurrentPass: Bool = false,
         resetPasses: Bool = false
     ) {
         self.summary = summary
@@ -653,6 +656,7 @@ struct VPSProposedDeckSettings: Codable, Hashable, Sendable {
         self.targetPasses = targetPasses
         self.targetDate = targetDate
         self.currentPass = currentPass
+        self.resetCurrentPass = resetCurrentPass
         self.resetPasses = resetPasses
     }
 
@@ -665,11 +669,12 @@ struct VPSProposedDeckSettings: Codable, Hashable, Sendable {
         targetPasses = try? c.decodeIfPresent(Int.self, forKey: .targetPasses)
         targetDate = try? c.decodeIfPresent(String.self, forKey: .targetDate)
         currentPass = try? c.decodeIfPresent(Int.self, forKey: .currentPass)
+        resetCurrentPass = (try? c.decodeIfPresent(Bool.self, forKey: .resetCurrentPass)) ?? false
         resetPasses = (try? c.decodeIfPresent(Bool.self, forKey: .resetPasses)) ?? false
     }
 
     var hasAnySetting: Bool {
-        markInitialised != nil || targetPasses != nil || targetDate != nil || currentPass != nil || resetPasses
+        markInitialised != nil || targetPasses != nil || targetDate != nil || currentPass != nil || resetCurrentPass || resetPasses
     }
 }
 

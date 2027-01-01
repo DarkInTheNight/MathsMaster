@@ -429,7 +429,24 @@ final class CardStore {
     // MARK: Two-Phase Exam Mastery (v0.34)
 
     func masteryConfig(for courseID: UUID) -> CourseMasteryConfig {
-        deckFiles[courseID]?.mastery ?? CourseMasteryConfig()
+        _ = mutationGeneration
+        return deckFiles[courseID]?.mastery ?? CourseMasteryConfig()
+    }
+
+    func scheduledSpotRepeatCount(on day: CalendarDate, calendar: Calendar = .current) -> Int {
+        _ = mutationGeneration
+        var configs: [UUID: CourseMasteryConfig] = [:]
+        for (cid, deck) in deckFiles {
+            if let m = deck.mastery { configs[cid] = m }
+        }
+        return ExamMastery.scheduledSpotRepeatCount(
+            on: day,
+            cards: cards,
+            masteryStates: masteryStates,
+            fsrsStates: states,
+            masteryConfigs: configs,
+            calendar: calendar
+        )
     }
 
     func masteryState(of card: Card) -> CardMasterySchedule {
@@ -566,6 +583,9 @@ final class CardStore {
             } else if let currentPass {
                 config.currentPass = max(1, currentPass)
             }
+        }
+        if resetPasses {
+            unburyAll(in: courseID)
         }
     }
 
@@ -860,6 +880,28 @@ final class CardStore {
     func unbury(_ cardID: UUID) {
         buried.unbury(cardID)
         saveBuried()
+        bumpMutationGeneration()
+    }
+
+    func unbury(_ cardIDs: Set<UUID>) {
+        guard !cardIDs.isEmpty else { return }
+        for id in cardIDs {
+            buried.unbury(id)
+        }
+        saveBuried()
+        bumpMutationGeneration()
+    }
+
+    func unburyAll(in courseID: UUID) {
+        let ids = Set(cards.filter { $0.courseID == courseID }.map(\.id))
+        unbury(ids)
+    }
+
+    /// Clears all stale `cards.buriedToday` entries from UserDefaults.
+    func clearAllBuried() {
+        buried = BuriedCards()
+        saveBuried()
+        bumpMutationGeneration()
     }
 
     func buriedTodayIDs(at now: Date = Date()) -> Set<UUID> {

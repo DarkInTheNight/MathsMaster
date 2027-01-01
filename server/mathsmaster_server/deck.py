@@ -174,6 +174,7 @@ DECK_SCHEMA = {
             "target_passes": {"type": ["integer", "null"], "minimum": 1, "maximum": 20},
             "target_date": {"type": ["string", "null"]},
             "current_pass": {"type": ["integer", "null"], "minimum": 1},
+            "reset_current_pass": {"type": ["boolean", "null"]},
             "reset_passes": {"type": ["boolean", "null"]}}},
     },
     "required": ["reply"],
@@ -245,7 +246,7 @@ def deck_prompt(
         "- `proposed_edits`: edit content AND/OR metadata on existing cards (`new_front`/`new_back` are OPTIONAL — omit or leave null for metadata-only edits!). Supports `kind` (`Definition`/`Theorem`/`Practice`/`Synthesis`/`Other`/`Bookwork`/`Rider`), `set_tags`, `add_tags`, `remove_tags`, `lecture_number`, `clear_lecture`, `source_page`, `section`, `source_document`, `clear_source`, `starred`, `flagged`, `pool_tier` (`main_pool` | `full_course_only` | `uninitialised`), `target_course_id`/`target_course_name`.\n"
         "- `proposed_schedule`: per-card actions in `set_due | repeat_before | pause | resume | full_course_only | main_pool | uninitialised | clear_pass | unclear_pass | clear_spot_repeat | star | unstar`. (`pause` aliases `full_course_only`; `resume` aliases `main_pool`; `set_due` schedules a spot-repeat on `due_date`). All dates ISO YYYY-MM-DD.\n"
         "- `proposed_deletes`: soft-delete duplicate/obsolete cards to Trash (`card_id`, `reason`).\n"
-        "- `proposed_deck_settings`: configure Two-Phase Exam Mastery lifecycle & goals (`mark_initialised`, `target_passes`, `target_date`, `current_pass`, `reset_passes`, `apply_globally`).\n"
+        "- `proposed_deck_settings`: configure Two-Phase Exam Mastery lifecycle & goals (`mark_initialised`, `target_passes`, `target_date`, `current_pass`, `reset_current_pass`, `reset_passes`, `apply_globally`). Use `reset_current_pass: true` to restart the current pass from card #1 (clears current pass completion markers & unburies skipped cards without losing prior pass history). Use `reset_passes: true` (with `current_pass: 1`) ONLY for a full pass-cycle reset back to Pass 1. To unmark specific cards from the current pass, use `proposed_schedule` with `action: \"unclear_pass\"`.\n"
         "- Never invent card ids.",
     ]
     if mastery_context:
@@ -451,9 +452,11 @@ def normalize_deck_response(payload: dict, cards: list[dict]) -> dict:
         cp = ds.get("current_pass")
         if isinstance(cp, int) and not isinstance(cp, bool) and cp >= 1:
             parsed_ds["current_pass"] = cp
+        if isinstance(ds.get("reset_current_pass"), bool) and ds["reset_current_pass"]:
+            parsed_ds["reset_current_pass"] = True
         if isinstance(ds.get("reset_passes"), bool) and ds["reset_passes"]:
             parsed_ds["reset_passes"] = True
-        if any(k in parsed_ds for k in ("mark_initialised", "target_passes", "target_date", "current_pass", "reset_passes")):
+        if any(k in parsed_ds for k in ("mark_initialised", "target_passes", "target_date", "current_pass", "reset_current_pass", "reset_passes")):
             parsed_ds["summary"] = _s(ds.get("summary"), 400) or "Update deck Exam Mastery settings"
             deck_settings = parsed_ds
 

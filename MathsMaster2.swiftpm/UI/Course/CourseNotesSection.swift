@@ -318,15 +318,39 @@ struct CourseNotesSection: View {
             if !linked.isEmpty {
                 ForEach(linked.prefix(showingAllCards ? linked.count : 6)) { card in
                     HStack(spacing: 10) {
-                        Text(CardText.plainPreview(card.front, limit: 90)).lineLimit(1).foregroundStyle(Theme.ink)
-                        Spacer()
-                        if let section = card.section { Text(section).font(.caption).foregroundStyle(Theme.ink2).lineLimit(1) }
+                        Button {
+                            openRoute(.study(.singleCard(card, courseName: course.name)))
+                        } label: {
+                            HStack(spacing: 8) {
+                                if let order = card.courseOrder {
+                                    CourseOrderBadge(order: order)
+                                }
+                                Text(CardText.plainPreview(card.front, limit: 90))
+                                    .lineLimit(1)
+                                    .foregroundStyle(Theme.ink)
+                                    .multilineTextAlignment(.leading)
+                                Spacer(minLength: 4)
+                                if let section = card.section {
+                                    Text(section)
+                                        .font(.caption)
+                                        .foregroundStyle(Theme.ink2)
+                                        .lineLimit(1)
+                                }
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Theme.ink2.opacity(0.6))
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Open card \(CardText.plainPreview(card.front, limit: 60))")
                         if let page = LectureCards.notePage(of: card) {
                             Button { openRoute(.documentPage(main, pageID: nil, pageIndex: page - 1)) } label: {
                                 Label("p. \(page)", systemImage: "link").font(.caption.weight(.semibold))
                             }.buttonStyle(.bordered).controlSize(.mini)
                         }
                     }
+                    .padding(.vertical, 2)
                 }
                 if linked.count > 6 {
                     Button { showingAllCards.toggle() } label: { Text(showingAllCards ? "Show fewer" : "Show all \(linked.count)") }
